@@ -60,6 +60,7 @@ THREAD_FILE = "thread.json"
 IGNORE_NAME = ".gitignore"
 IGNORE_BYTES = b"*\n"
 SEVERITIES = (("blocker", "B"), ("major", "M"), ("minor", "m"))
+STATUSES = ("ok", "parse-failed", "invocation-failed", "permission-denied")
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELPERS = os.path.join(PLUGIN_ROOT, "lib", "ledger-helpers.sh")
@@ -159,7 +160,8 @@ def emit(*fields):
 
 
 def warn(message):
-    sys.stderr.write("review-ledger: " + message + "\n")
+    if sys.stderr is not None:
+        sys.stderr.write("review-ledger: " + message + "\n")
 
 
 # -- reading -------------------------------------------------------------------
@@ -200,6 +202,22 @@ def _member(obj, name, kind):
     if not good:
         raise Damaged("member %s is missing or has another type" % name)
     return value
+
+
+def check_result(result):
+    """What show and recall read from a stored result has the types the
+    wrappers' reader gives it, or the file is damaged: never half-used."""
+    status = _member(result, "status", str)
+    if status not in STATUSES:
+        raise Damaged("result.status is not a status the ledger knows")
+    if status == "ok":
+        _member(result, "verdict", str)
+    findings = _member(result, "findings", dict)
+    for key, _letter in SEVERITIES:
+        value = findings.get(key)
+        if value is not None and not (isinstance(value, list)
+                                      and all(isinstance(item, str) for item in value)):
+            raise Damaged("result.findings.%s is neither null nor a list of strings" % key)
 
 
 def load_published(path, kind, thread):
@@ -250,7 +268,7 @@ def load_published(path, kind, thread):
         paths = _member(obj, "paths", dict)
         for name in ("log", "final", "result"):
             _member(paths, name, str)
-        _member(_member(obj, "result", dict), "status", str)
+        check_result(_member(obj, "result", dict))
         _member(obj, "recorded_at", str)
         expected_name = record_id + RECORD_SUFFIX
     rest = {key: value for key, value in obj.items() if key != "self_sha256"}
@@ -317,7 +335,10 @@ def locator(args):
     if args.ledger_dir is not None:
         if not args.ledger_dir:
             raise LedgerError(EXIT_USAGE, "--ledger-dir needs a path")
-        return os.path.abspath(args.ledger_dir)
+        # Not os.path.abspath, which drops "x/.." before a link at x is
+        # resolved: the same spelling in DEV_TRIO_LEDGER_DIR would then name
+        # another directory.
+        return os.path.join(os.getcwd(), args.ledger_dir)
     from_env = os.environ.get("DEV_TRIO_LEDGER_DIR", "")
     if from_env:
         if not os.path.isabs(from_env):
@@ -336,8 +357,9 @@ def locator(args):
 
 
 def private_problem(path):
-    """None when path is a real directory owned by the caller with no group
-    or other bits; else what is wrong with it."""
+    """None when path is a real directory owned by the caller with mode
+    700; else what is wrong with it. The owner's own bits are required too: a
+    directory its owner cannot list would stop a scan half way."""
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -346,9 +368,10 @@ def private_problem(path):
         return "it is a symbolic link"
     if not stat.S_ISDIR(info.st_mode):
         return "it is not a directory"
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-        return ("it is not private to you (mode %03o); run: chmod 700 %s"
-                % (stat.S_IMODE(info.st_mode), shlex.quote(path)))
+    mode = stat.S_IMODE(info.st_mode)
+    if info.st_uid != os.getuid() or mode & 0o777 != 0o700:
+        return ("it is not a directory of yours with mode 700 (mode %03o); run: chmod 700 %s"
+                % (mode, shown(shlex.quote(path))))
     return None
 
 
@@ -395,6 +418,9 @@ def check_ignore(root, create):
             continue
         except (NotRegular, TooLong):
             data = None
+        except OSError as exc:
+            raise LedgerError(EXIT_USAGE, "%s cannot be read (%s); it must be a regular "
+                              "file holding one line: *" % (shown(path), exc.strerror))
         if data != IGNORE_BYTES:
             raise LedgerError(EXIT_USAGE, "%s must be a regular file holding one line: *"
                               % shown(path))
@@ -409,6 +435,9 @@ def publish(directory, name, data):
     False when the name was already there, in which case nothing is written
     and the caller reads what exists. Nothing is ever renamed over a file."""
     final = os.path.join(directory, name)
+    if os.path.lexists(final):
+        # A repeat must not need room on the disk to find its file.
+        return False
     temporary = os.path.join(
         directory, ".%s.%d.%s.tmp" % (name, os.getpid(), secrets.token_hex(4)))
     try:
@@ -434,8 +463,9 @@ def publish(directory, name, data):
     finally:
         try:
             os.unlink(temporary)
-        except OSError:
-            pass
+        except OSError as exc:
+            warn("could not remove %s (%s); delete it by hand, no command reads it"
+                 % (shown(temporary), exc.strerror))
 
 
 def existing(path, kind, thread):
@@ -516,6 +546,9 @@ def checked_thread_for_write(root, name):
         raise LedgerError(EXIT_USAGE, "thread directory %s is not the directory its name says"
                           % shown(path))
     require_private(path, "thread directory")
+    # The helper creates what is missing, so a directory that was moved away
+    # after the first look is back, empty. Look again before writing into it.
+    open_thread_path(root, name)
     return path
 
 
@@ -542,32 +575,50 @@ class ThreadFiles(object):
             try:
                 obj = load_published(os.path.join(path, entry), kind, name)
             except FileNotFoundError:
-                continue
+                # Listed and then gone: what it said is not known, so the read
+                # is incomplete, not clean.
+                obj = Damaged("it disappeared while the thread was being read")
             except Damaged as exc:
-                self.damaged.append((entry, str(exc)))
+                obj = exc
+            if isinstance(obj, Damaged):
+                self.damaged.append((entry, str(obj)))
                 if kind == "void":
-                    broken_markers.add(entry[:-len(VOID_SUFFIX)])
+                    broken_markers.add(entry[:-len(VOID_SUFFIX)].casefold())
                 continue
             target[obj["record_id"]] = obj
-        # Nobody can say whether a record is void when its marker cannot be read.
-        for record_id in sorted(broken_markers):
-            if self.records.pop(record_id, None) is not None:
+        # Nobody can say whether a record is void when its marker cannot be
+        # read. Names are compared without case: on a case-insensitive volume a
+        # marker renamed in case only is still the file its record's name opens.
+        for record_id in sorted(self.records):
+            if record_id.casefold() in broken_markers:
+                del self.records[record_id]
                 self.damaged.append((record_id + RECORD_SUFFIX, "its void marker is damaged"))
-        damaged_ids = set(self.damaged_ids())
         for record_id, marker in sorted(markers.items()):
             if record_id in self.records:
                 self.voids[record_id] = marker
-            elif record_id not in damaged_ids:
+            elif not self.damage_for(record_id):
                 self.leftovers.append(record_id + VOID_SUFFIX)
         self.leftovers.sort()
         self.damaged.sort()
 
+    def damage_for(self, record_id):
+        """The damaged files that are this record's, or would be opened as its
+        own on a case-insensitive volume."""
+        wanted = record_id.casefold()
+        found = []
+        for file_name, reason in self.damaged:
+            for suffix in (RECORD_SUFFIX, VOID_SUFFIX):
+                if file_name.endswith(suffix) and file_name[:-len(suffix)].casefold() == wanted:
+                    found.append((file_name, reason))
+        return found
+
     def damaged_ids(self):
+        """One id per record that damage touches, however its files are spelled."""
         ids = set()
         for file_name, _reason in self.damaged:
             for suffix in (RECORD_SUFFIX, VOID_SUFFIX):
                 if file_name.endswith(suffix):
-                    ids.add(file_name[:-len(suffix)])
+                    ids.add(file_name[:-len(suffix)].casefold())
         return sorted(ids)
 
     def ordered(self):
@@ -673,8 +724,10 @@ def checked_summary(doc):
         refuse("summary_version is not 1")
     if doc.get("result") is None:
         refuse("it carries no result (error: %s)" % shown(json.dumps(doc.get("error"))))
-    if doc.get("error") is not None:
-        refuse("its error is set (%s)" % shown(json.dumps(doc.get("error"))))
+    if "error" not in doc:
+        refuse("it has no error member")
+    if doc["error"] is not None:
+        refuse("its error is set (%s)" % shown(json.dumps(doc["error"])))
     if not isinstance(doc["result"], dict):
         refuse("result is not an object")
     if not is_int(doc.get("exit_code")):
@@ -692,6 +745,19 @@ def checked_summary(doc):
         refuse("paths.result is not an absolute path named <stem>.review.json")
     kept = {key: paths[key] for key in ("log", "final", "result")}
     return stem, model, kept, doc["result"], doc["exit_code"]
+
+
+def files_without_damage(path, name, record_id):
+    """The thread's files, or exit 4 when a file of this record, the record
+    itself or its void marker, is damaged: a record whose marker cannot be
+    read is not a sound record, and nothing is written beside it."""
+    files = ThreadFiles(path, name)
+    damage = files.damage_for(record_id)
+    if damage:
+        raise LedgerError(EXIT_CONFLICT, "%s; %s" % ("; ".join(
+            "%s is damaged (%s)" % (shown(os.path.join(path, file_name)), reason)
+            for file_name, reason in damage), REPAIR))
+    return files
 
 
 def cmd_record(args):
@@ -722,6 +788,7 @@ def cmd_record(args):
         raise LedgerError(EXIT_SOURCE, "not recorded: the record would be %d bytes, over "
                           "the 1 MiB the ledger reads back" % len(data))
     file_path = os.path.join(path, record_id + RECORD_SUFFIX)
+    files_without_damage(path, name, record_id)
     created = publish(path, record_id + RECORD_SUFFIX, data)
     if not created:
         old = existing(file_path, "record", name)
@@ -758,14 +825,8 @@ def cmd_void(args):
         raise LedgerError(EXIT_USAGE, "--reason needs some text")
     root = root_for_write(args, create=False)
     path = checked_thread_for_write(root, name)
-    record_path = os.path.join(path, record_id + RECORD_SUFFIX)
-    try:
-        load_published(record_path, "record", name)
-    except FileNotFoundError:
+    if record_id not in files_without_damage(path, name, record_id).records:
         raise LedgerError(EXIT_USAGE, "thread %s has no record %s" % (name, record_id))
-    except Damaged as exc:
-        raise LedgerError(EXIT_CONFLICT, "%s is damaged (%s); %s"
-                          % (shown(record_path), exc, REPAIR))
     marker = sealed({"schema_version": 1, "thread": name, "record_id": record_id,
                      "reason": reason, "voided_at": now()})
     if publish(path, record_id + VOID_SUFFIX, file_bytes(marker)):
@@ -796,25 +857,20 @@ def cmd_show(args):
         return EXIT_SOURCE if unread else 0
     name = thread_name(args.thread)
     path = open_thread_path(root, name)
+    files = ThreadFiles(path, name)
     if args.record is not None:
         record_id = record_id_arg(args.record)
-        try:
-            record = load_published(os.path.join(path, record_id + RECORD_SUFFIX),
-                                    "record", name)
-            try:
-                marker = load_published(os.path.join(path, record_id + VOID_SUFFIX),
-                                        "void", name)
-            except FileNotFoundError:
-                marker = None
-        except FileNotFoundError:
-            raise LedgerError(EXIT_USAGE, "thread %s has no record %s" % (name, record_id))
-        except Damaged as exc:
-            warn("damaged, not used: %s/%s: %s" % (name, record_id, exc))
+        damage = files.damage_for(record_id)
+        for file_name, reason in damage:
+            warn("damaged, not used: %s/%s: %s" % (name, shown(file_name), reason))
+        if damage:
             return EXIT_SOURCE
-        sys.stdout.write(json.dumps({"record": record, "void": marker},
+        if record_id not in files.records:
+            raise LedgerError(EXIT_USAGE, "thread %s has no record %s" % (name, record_id))
+        sys.stdout.write(json.dumps({"record": files.records[record_id],
+                                     "void": files.voids.get(record_id)},
                                     indent=2, sort_keys=True) + "\n")
         return 0
-    files = ThreadFiles(path, name)
     duplicates = files.duplicates()
     emit("round", "record", "model", "verdict", "blocker", "major", "minor", "flags")
     for record_id, record in files.ordered():
@@ -895,12 +951,21 @@ def bounded_int(low, high):
     return parse
 
 
+class Parser(argparse.ArgumentParser):
+    """argparse echoes what it could not parse, and that is caller text too."""
+
+    def _print_message(self, message, file=None):
+        stream = file or sys.stderr
+        if message and stream is not None:
+            stream.write("\n".join(shown(line) for line in message.split("\n")))
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--ledger-dir", metavar="PATH",
                         help="the ledger directory (default: DEV_TRIO_LEDGER_DIR, then "
                              ".dev-trio/ledger in this repository's main worktree)")
-    parser = argparse.ArgumentParser(
+    parser = Parser(
         prog="review-ledger.sh",
         description="Keep review runs as private, immutable records, by thread and round.")
     commands = parser.add_subparsers(dest="command", metavar="command")
@@ -923,7 +988,8 @@ def build_parser():
     sub.set_defaults(run=cmd_record)
 
     sub = commands.add_parser("void", parents=[common],
-                              help="take a record out of recall and out of the counts")
+                              help="take a record out of recall; show still lists it, "
+                                   "flagged void")
     sub.add_argument("--thread", required=True, metavar="T")
     sub.add_argument("--record", required=True, metavar="ID")
     sub.add_argument("--reason", required=True, metavar="TEXT")
@@ -955,11 +1021,26 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args(argv)
+    if sys.stdout is None:
+        warn("stdout is closed, so nothing was done")
+        return EXIT_IO
     try:
-        return args.run(args)
+        code = args.run(args)
+        # Inside the boundary: output that cannot be written is exit 1 here,
+        # not a traceback when the interpreter exits.
+        sys.stdout.flush()
+        return code
     except LedgerError as exc:
         warn(exc.message)
         return exc.code
+    except BrokenPipeError:
+        # The reader went away. Point stdout at nothing, so the interpreter's
+        # own flush at exit has nowhere to fail.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
+        return EXIT_IO
     except OSError as exc:
         warn("file-system error: %s%s" % (
             exc.strerror or exc,

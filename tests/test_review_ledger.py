@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -154,6 +155,34 @@ class LedgerCase(unittest.TestCase):
         return summary_doc(result_doc(verdict="NEEDS-FIX", findings=findings), stem=stem)
 
 
+    def child_command(self, patch, *args):
+        """One ledger command in a Python process whose os is patched first."""
+        script = (
+            "import importlib.util, errno, os, sys, time\n"
+            "spec = importlib.util.spec_from_file_location('review_ledger', sys.argv[1])\n"
+            "ledger = importlib.util.module_from_spec(spec); spec.loader.exec_module(ledger)\n"
+            + patch +
+            "sys.exit(ledger.main(sys.argv[2:]))\n")
+        return [sys.executable, "-c", script, str(MODULE), *args, "--ledger-dir", str(self.ledger)]
+
+    def child(self, patch, *args):
+        return subprocess.run(self.child_command(patch, *args), cwd=self.root, env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def record_args(self):
+        return ("record", "--thread", "gate", "--round", "1", "--summary",
+                str(self.summary_file(summary_doc())), "--exit-status", "0")
+
+    def run_main(self, *args):
+        """The module's main() in this process, for tests that patch it."""
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = LEDGER.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+
 class RecordTests(LedgerCase):
     def test_the_real_wrappers_summary_is_recorded(self):
         wrapper = hosts.HostTests("test_native_windows_shells_are_refused_with_wsl_hint")
@@ -221,6 +250,7 @@ class RecordTests(LedgerCase):
                                    '"final_text":null,"error":"summary-unavailable"}',
             "model missing": json.dumps({k: v for k, v in good.items() if k != "model"}),
             "model empty": json.dumps(changed(model="")),
+            "no error member": json.dumps({k: v for k, v in good.items() if k != "error"}),
             "relative result path": json.dumps(with_path("log/%s.review.json" % STEM)),
             "result path with another suffix": json.dumps(with_path("/log/%s.json" % STEM)),
             "stem outside the pattern": json.dumps(with_path("/log/-x.review.json")),
@@ -439,7 +469,7 @@ class PublicationTests(LedgerCase):
                          ("writer %d\n" % winners[0]).encode())
         self.assertEqual([p.name for p in directory.iterdir()], ["x.record.json"])
 
-    def test_concurrent_identical_records_make_one_file_and_readers_never_see_half(self):
+    def test_concurrent_identical_records_make_one_file(self):
         self.open()
         summary = str(self.summary_file(self.finding_summary("a.py:1 — x")))
         command = [str(SHIM), "record", "--thread", "gate", "--round", "1", "--summary",
@@ -447,32 +477,47 @@ class PublicationTests(LedgerCase):
         writers = [subprocess.Popen(command, cwd=self.root, env=self.env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                    for _ in range(6)]
-        reads = []
-        while any(writer.poll() is None for writer in writers):
-            reads.append(self.cmd("show", "--thread", "gate"))
-        outputs = [writer.communicate(timeout=60) for writer in writers]
+        outputs = [writer.communicate(timeout=120) for writer in writers]
         self.assertEqual([writer.returncode for writer in writers], [0] * 6, outputs)
         self.assertEqual(len(self.record_files()), 1)
         self.assertEqual(len(set(out.split()[0] for out, _err in outputs)), 1)
-        for read in reads:
-            self.assertEqual(read.returncode, 0, read.stderr)
-            self.assertNotIn("damaged", read.stdout)
+        self.assertEqual(sorted(p.name for p in (self.ledger / "gate").iterdir()),
+                         sorted(self.record_files() + ["thread.json"]))
 
-    def child(self, patch, *args):
-        """Run one ledger command in a Python process whose os is patched first."""
-        script = (
-            "import importlib.util, errno, os, sys\n"
-            "spec = importlib.util.spec_from_file_location('review_ledger', sys.argv[1])\n"
-            "ledger = importlib.util.module_from_spec(spec); spec.loader.exec_module(ledger)\n"
-            + patch +
-            "sys.exit(ledger.main(sys.argv[2:]))\n")
-        return subprocess.run([sys.executable, "-c", script, str(MODULE), *args,
-                               "--ledger-dir", str(self.ledger)], cwd=self.root, env=self.env,
-                              capture_output=True, text=True, timeout=60)
-
-    def record_args(self):
-        return ("record", "--thread", "gate", "--round", "1", "--summary",
-                str(self.summary_file(summary_doc())), "--exit-status", "0")
+    def test_a_reader_sees_nothing_of_a_record_until_its_link(self):
+        self.open()
+        ready, release = self.root / "at the link", self.root / "go on"
+        held = (
+            "real_link = os.link\n"
+            "def held(source, target, **k):\n"
+            "    open(%r, 'w').close()\n"
+            "    while not os.path.exists(%r):\n"
+            "        time.sleep(0.02)\n"
+            "    return real_link(source, target, **k)\n"
+            "os.link = held\n" % (str(ready), str(release)))
+        writer = subprocess.Popen(self.child_command(held, *self.record_args()), cwd=self.root,
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True)
+        try:
+            for _ in range(1500):
+                if ready.exists() or writer.poll() is not None:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(ready.exists(), "the writer never reached its link")
+            before = self.cmd("show", "--thread", "gate")
+            recall = self.cmd("recall", "--", "")
+        finally:
+            release.touch()
+            _out, err = writer.communicate(timeout=60)
+        self.assertEqual(writer.returncode, 0, err)
+        self.assertEqual(before.returncode, 0, before.stderr)
+        rows = self.rows(before)
+        self.assertEqual([row[0] for row in rows], ["round", "leftover"])
+        self.assertTrue(rows[1][1].endswith(".tmp"))
+        self.assertEqual(recall.returncode, 0, recall.stderr)
+        self.assertIn("records searched 0", recall.stdout)
+        after = self.rows(self.cmd("show", "--thread", "gate"))
+        self.assertEqual([row[0] for row in after], ["round", "1"])
 
     def test_a_writer_killed_around_the_link_leaves_a_state_a_repeat_finishes(self):
         self.open()
@@ -524,6 +569,11 @@ class PublicationTests(LedgerCase):
                 self.assertEqual([p.name for p in (self.ledger / "gate").iterdir()],
                                  ["thread.json"])
         self.assertEqual(self.cmd(*args).returncode, 0)
+        # Once the record is there, a repeat stages nothing: a full disk does
+        # not turn the no-op into a failure.
+        repeat = self.child(fail_write, *args)
+        self.assertEqual(repeat.returncode, 0, repeat.stderr)
+        self.assertIn("already existed", repeat.stdout)
 
     def test_two_inputs_under_one_short_id_are_a_conflict_not_damage(self):
         self.open()
@@ -862,29 +912,46 @@ class PrivacyTests(LedgerCase):
         self.assertEqual(sorted(path.name for path in thread.iterdir()), before)
 
     def test_a_thread_symlink_is_never_followed(self):
-        subprocess.run(["git", "init", "-q", str(self.root / "repo")], check=True,
-                       capture_output=True)
         repo = self.root / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         self.ledger = repo / ".dev-trio" / "ledger"
         self.open("real")
-        outside = repo / "outside"
-        outside.mkdir(mode=0o700)
-        shutil.copy2(self.ledger / "real" / "thread.json", outside / "thread.json")
-        (self.ledger / "linked").symlink_to(outside, target_is_directory=True)
-        record_id = STEM + "." + "0" * 12
-        for args in (("record", "--thread", "linked", "--round", "1", "--summary",
-                      str(self.summary_file(summary_doc())), "--exit-status", "0"),
+        # A sound thread of the same name, holding a record, in another ledger
+        # of the same repository: a command that followed the link would find
+        # nothing wrong with what it reached.
+        outside = repo / "outside ledger"
+        opened = self.run_ledger("open", "--ledger-dir", str(outside), "linked")
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        recorded = self.run_ledger(
+            "record", "--ledger-dir", str(outside), "--thread", "linked", "--round", "1",
+            "--summary", str(self.summary_file(self.finding_summary("a.py:1 — outside"))),
+            "--exit-status", "0")
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        record_id = recorded.stdout.split()[0]
+        (self.ledger / "linked").symlink_to(outside / "linked", target_is_directory=True)
+
+        def state():
+            status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                                    cwd=repo, check=True, capture_output=True, text=True).stdout
+            return status, sorted(p.name for p in (outside / "linked").iterdir())
+
+        before = state()
+        for args in (("record", "--thread", "linked", "--round", "2", "--summary",
+                      str(self.summary_file(summary_doc(stem="reviewer-q-2"))),
+                      "--exit-status", "0"),
                      ("void", "--thread", "linked", "--record", record_id, "--reason", "x"),
                      ("show", "--thread", "linked"),
-                     ("recall", "--thread", "linked", "--", "x")):
+                     ("recall", "--thread", "linked", "--", "outside")):
             with self.subTest(args[0]):
                 result = self.cmd(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("symbolic link", result.stderr)
-        self.assertEqual([p.name for p in outside.iterdir()], ["thread.json"])
-        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
-                                cwd=repo, check=True, capture_output=True, text=True).stdout
-        self.assertEqual(status.splitlines(), ["?? outside/thread.json"])
+                self.assertNotIn("a.py:1", result.stdout)
+        every = self.cmd("recall", "--", "outside")
+        self.assertEqual(every.returncode, 3, every.stderr)
+        self.assertIn("not read: linked", every.stderr)
+        self.assertEqual(len(every.stdout.splitlines()), 1)
+        self.assertEqual(state(), before)
 
     def test_the_root_ignore_file_keeps_the_ledger_out_of_git(self):
         repo = self.root / "repo"
@@ -1123,10 +1190,233 @@ class OutputTests(LedgerCase):
         self.assertEqual(stored["record"]["result"]["findings"]["major"],
                          doc["result"]["findings"]["major"])
         self.assertEqual(stored["void"]["reason"], "reason" + nasty)
-        plain = raw("recall", "--include-void", "--", "한글",
-                    env=dict(self.env, LC_ALL="C", LANG="C"))
-        self.assertEqual(plain.stdout, raw("recall", "--include-void", "--", "한글").stdout)
+        # With Python's own UTF-8 mode and locale coercion off, only the module's
+        # choice of encoding is left to make these bytes the same.
+        hostile = dict(self.env, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        plain = raw("recall", "--include-void", "--", "real", env=hostile)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertEqual(plain.stdout, outputs["recall"].stdout)
         self.assertIn("한글".encode(), plain.stdout)
+
+class RefusalTests(LedgerCase):
+    def test_a_thread_moved_away_while_it_is_checked_gets_no_record(self):
+        thread = self.open()
+        away = self.root / "moved away"
+        real_prepare = LEDGER.prepare_dir
+
+        def moving(path):
+            # The helper creates what is missing: move the thread out just
+            # before it looks, as another process could.
+            if path == str(thread) and not away.exists():
+                thread.rename(away)
+            return real_prepare(path)
+
+        with mock.patch.object(LEDGER, "prepare_dir", moving):
+            code, out, err = self.run_main(*self.record_args(), "--ledger-dir", str(self.ledger))
+        self.assertEqual(code, 2, err)
+        self.assertIn("is not open", err)
+        self.assertEqual(out, "")
+        self.assertEqual(list(thread.iterdir()), [])
+        self.assertEqual([p.name for p in away.iterdir()], ["thread.json"])
+
+    def test_a_record_is_not_accepted_or_published_beside_a_damaged_marker(self):
+        self.open()
+        doc = summary_doc()
+        record_id = self.recorded(doc)
+        record = self.ledger / "gate" / (record_id + ".record.json")
+        marker = self.ledger / "gate" / (record_id + ".void.json")
+        marker.write_text('{"schema_version":1,')
+        repeat = self.record(doc)
+        self.assertEqual(repeat.returncode, 4, repeat.stderr)
+        self.assertIn(marker.name, repeat.stderr)
+        self.assertIn("move it out of the ledger by hand", repeat.stderr)
+        record.unlink()
+        fresh = self.record(doc)
+        self.assertEqual(fresh.returncode, 4, fresh.stderr)
+        self.assertFalse(record.exists())
+        marker.unlink()
+        self.assertEqual(self.record(doc).returncode, 0)
+
+    def test_a_locator_names_one_directory_however_it_is_given(self):
+        (self.root / "a").mkdir()
+        (self.root / "b" / "child").mkdir(parents=True)
+        (self.root / "a" / "link").symlink_to(self.root / "b" / "child", target_is_directory=True)
+        spelled = "a/link/../ledger"
+        by_flag = self.run_ledger("open", "--ledger-dir", spelled, "gate")
+        self.assertEqual(by_flag.returncode, 0, by_flag.stderr)
+        self.assertTrue((self.root / "b" / "ledger" / "gate" / "thread.json").is_file())
+        self.assertFalse((self.root / "a" / "ledger").exists())
+        env = dict(self.env, DEV_TRIO_LEDGER_DIR=str(self.root / spelled))
+        again = self.run_ledger("open", "gate", env=env)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already open", again.stdout)
+        for result in (self.run_ledger("show", env=env),
+                       self.run_ledger("show", "--ledger-dir", spelled)):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([row[0] for row in self.rows(result)], ["thread", "gate"])
+        self.assertFalse((self.root / "a" / "ledger").exists())
+
+    def test_a_thread_directory_its_owner_cannot_list_is_unread_not_fatal(self):
+        self.open("good")
+        dark = self.open("dark")
+        self.recorded(self.finding_summary("a.py:1 — needle"), thread="good")
+        self.recorded(self.finding_summary("b.py:1 — needle", stem="reviewer-n-2"), thread="dark")
+        dark.chmod(0o300)
+        self.addCleanup(dark.chmod, 0o700)
+        recall = self.cmd("recall", "--", "needle")
+        self.assertEqual(recall.returncode, 3, recall.stderr)
+        rows = self.rows(recall)
+        self.assertEqual([row[0] for row in rows[:-1]], ["good"])
+        self.assertIn("root entries not read 1", rows[-1][0])
+        self.assertIn("not read: dark", recall.stderr)
+        listing = self.cmd("show")
+        self.assertEqual(listing.returncode, 3, listing.stderr)
+        self.assertEqual([row[1] for row in self.rows(listing) if row[0] == "unread"], ["dark"])
+        named = self.cmd("show", "--thread", "dark")
+        self.assertEqual(named.returncode, 2, named.stderr)
+        self.assertIn("chmod 700", named.stderr)
+
+    def test_a_listed_file_that_is_gone_makes_the_read_incomplete(self):
+        thread = self.open()
+        kept = self.recorded(summary_doc(stem="reviewer-o-1"))
+        gone = self.recorded(summary_doc(stem="reviewer-o-2"))
+        self.assertEqual(self.cmd("void", "--thread", "gate", "--record", kept,
+                                  "--reason", "x").returncode, 0)
+        real_load = LEDGER.load_published
+        cases = ((gone + ".record.json", [gone + ".record.json"], gone),
+                 (kept + ".void.json", [kept + ".record.json", kept + ".void.json"], kept))
+        for vanished, damaged, lost in cases:
+            with self.subTest(vanished=vanished):
+                def loading(path, kind, name, vanished=vanished):
+                    if os.path.basename(path) == vanished:
+                        raise FileNotFoundError(path)
+                    return real_load(path, kind, name)
+
+                with mock.patch.object(LEDGER, "load_published", loading):
+                    files = LEDGER.ThreadFiles(str(thread), "gate")
+                self.assertEqual(sorted(name for name, _reason in files.damaged), damaged)
+                self.assertNotIn(lost, files.records)
+
+    def test_a_marker_renamed_in_case_only_damages_its_record_in_every_view(self):
+        thread = self.open()
+        # A stem with capitals: an id that is all lowercase would equal its own
+        # case-folded form, and the comparison under test would not matter.
+        doc = self.finding_summary("a.py:1 — cased", stem="Reviewer-MiXed-1")
+        record_id = self.recorded(doc)
+        self.assertNotEqual(record_id, record_id.lower())
+        self.assertEqual(self.cmd("void", "--thread", "gate", "--record", record_id,
+                                  "--reason", "x").returncode, 0)
+        renamed = thread / (record_id.swapcase() + ".void.json")
+        (thread / (record_id + ".void.json")).rename(renamed)
+        shown = self.cmd("show", "--thread", "gate")
+        self.assertEqual(shown.returncode, 3, shown.stderr)
+        self.assertEqual([row[1] for row in self.rows(shown) if row[0] == "damaged"],
+                         [record_id + ".record.json", renamed.name])
+        one = self.cmd("show", "--thread", "gate", "--record", record_id)
+        self.assertEqual((one.returncode, one.stdout), (3, ""))
+        recall = self.cmd("recall", "--include-void", "--", "cased")
+        self.assertEqual(recall.returncode, 3, recall.stderr)
+        self.assertEqual(len(recall.stdout.splitlines()), 1)
+        self.assertIn("skipped damaged 1", recall.stdout)
+        for result in (self.cmd("void", "--thread", "gate", "--record", record_id,
+                                "--reason", "y"), self.record(doc)):
+            self.assertEqual(result.returncode, 4, result.stderr)
+        # The same for a record file renamed in case only: it is damage of the
+        # record its old name asks for, not "no such record" and not a repeat.
+        second = summary_doc(stem="Reviewer-MiXed-2")
+        other = self.recorded(second)
+        moved = thread / (other.swapcase() + ".record.json")
+        (thread / (other + ".record.json")).rename(moved)
+        one = self.cmd("show", "--thread", "gate", "--record", other)
+        self.assertEqual((one.returncode, one.stdout), (3, ""))
+        self.assertIn(moved.name, one.stderr)
+        self.assertEqual(self.record(second).returncode, 4)
+
+    def test_a_stored_result_of_other_types_is_damage(self):
+        self.open()
+        cases = {
+            "a number among the findings": lambda r: r["findings"].update(major=[42]),
+            "an unknown status": lambda r: r.update(status="fine"),
+            "ok without a verdict": lambda r: r.update(verdict=None),
+            "findings that are a list": lambda r: r.update(findings=[]),
+        }
+        for number, (label, change) in enumerate(cases.items(), 1):
+            with self.subTest(label):
+                record_id = self.recorded(self.finding_summary(
+                    "a.py:1 — typed", stem="reviewer-p-%d" % number))
+                path = self.ledger / "gate" / (record_id + ".record.json")
+                stored = json.loads(path.read_text())
+                change(stored["result"])
+                del stored["self_sha256"]
+                os.chmod(path, 0o600)
+                path.write_bytes(LEDGER.file_bytes(LEDGER.sealed(stored)))
+                shown = self.cmd("show", "--thread", "gate")
+                self.assertEqual(shown.returncode, 3, shown.stderr)
+                self.assertEqual([row[1] for row in self.rows(shown) if row[0] == "damaged"],
+                                 [path.name])
+                recall = self.cmd("recall", "--", "")
+                self.assertEqual(recall.returncode, 3, recall.stderr)
+                self.assertEqual(len(recall.stdout.splitlines()), 1)
+                path.unlink()
+
+    def test_caller_text_in_a_refusal_is_escaped_too(self):
+        def raw(*args):
+            return subprocess.run([str(SHIM), *args], cwd=self.root, env=self.env,
+                                  capture_output=True, timeout=60)
+
+        usage = raw("show", "--ledger-dir", str(self.ledger), "--", "x\x1b[2Ky")
+        self.assertEqual(usage.returncode, 2, usage.stderr)
+        self.assertIn(b"x\\u001b[2Ky", usage.stderr)
+        loose = self.root / "lo\x1b[2Kose\rdir"
+        loose.mkdir(mode=0o755)
+        refusal = raw("show", "--ledger-dir", str(loose))
+        self.assertEqual(refusal.returncode, 2, refusal.stderr)
+        self.assertIn(b"chmod 700", refusal.stderr)
+        self.assertIn(b"lo\\u001b[2Kose\\u000ddir", refusal.stderr)
+        for result in (usage, refusal):
+            self.assertEqual([byte for byte in result.stderr
+                              if (byte < 0x20 and byte != 0x0A) or byte == 0x7F], [])
+
+    def test_a_closed_stdout_is_exit_1_not_a_traceback(self):
+        self.open()
+        for args in (("show",), ("open", "second")):
+            with self.subTest(args[0]):
+                result = subprocess.run(
+                    ["bash", "-c", '"$@" >&-', "_", str(SHIM), args[0], "--ledger-dir",
+                     str(self.ledger), *args[1:]],
+                    cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("stdout is closed", result.stderr)
+        self.assertFalse((self.ledger / "second").exists())
+
+    @unittest.skipIf(os.getuid() == 0, "root reads any file")
+    def test_an_ignore_file_that_cannot_be_read_is_a_refusal(self):
+        self.open()
+        ignore = self.ledger / ".gitignore"
+        ignore.chmod(0o000)
+        self.addCleanup(ignore.chmod, 0o600)
+        for result in (self.record(), self.cmd("open", "second")):
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("one line: *", result.stderr)
+            self.assertIn(str(ignore), result.stderr)
+        self.assertFalse((self.ledger / "second").exists())
+
+    def test_a_temporary_that_cannot_be_removed_is_said(self):
+        self.open()
+        keep = (
+            "real_unlink = os.unlink\n"
+            "def unlinking(path, *a, **k):\n"
+            "    if str(path).endswith('.tmp'):\n"
+            "        raise OSError(errno.EACCES, os.strerror(errno.EACCES))\n"
+            "    return real_unlink(path, *a, **k)\n"
+            "os.unlink = unlinking\n")
+        left = self.child(keep, *self.record_args())
+        self.assertEqual(left.returncode, 0, left.stderr)
+        self.assertIn("could not remove", left.stderr)
+        self.assertIn(".tmp", left.stderr)
+        rows = self.rows(self.cmd("show", "--thread", "gate"))
+        self.assertEqual([row[0] for row in rows], ["round", "1", "leftover"])
 
 
 if __name__ == "__main__":

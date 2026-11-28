@@ -659,19 +659,25 @@ of written by hand. It stores records and nothing else: which findings are fresh
 unit they land in and which fix caused them stay your count.
 
 ```bash
-ask-reviewer.sh --summary -- 'focus' > summary.json 2> review.err; status=$?
+out=$(mktemp -d)   # private (0700) and outside the checkout
+ask-reviewer.sh --summary -- 'focus' > "$out/summary.json" 2> "$out/review.err"; status=$?
 review-ledger.sh open auth-rework-code --title 'Code review of the auth rework'
-review-ledger.sh record --thread auth-rework-code --round 1 --summary summary.json --exit-status "$status"
+review-ledger.sh record --thread auth-rework-code --round 1 --summary "$out/summary.json" --exit-status "$status"
 review-ledger.sh show --thread auth-rework-code
 review-ledger.sh recall -- 'src/agent.py'
+rm -r "$out"       # once the record exists
 ```
+
+The summary holds the reviewer's whole final message, and your shell creates both files
+before the wrapper can set a umask of its own. Send them to a private directory outside the
+checkout, where `git add -A` cannot pick them up, and delete them once the record exists.
 
 | Command | What it does |
 |---|---|
 | `open <thread> [--title TEXT]` | Opens a thread: one review loop, such as the plan gate of a change or its code review. A name is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter or a digit. Opening an open thread changes nothing. This is the only command that creates a ledger |
 | `record --thread T --round N --summary PATH --exit-status S` | Records one `ask-reviewer.sh --summary` call. `PATH` holds that call's stdout and nothing else; `S` is the exit status you saw. Prints the record id. Recording the same summary again under the same thread and round changes nothing |
-| `void --thread T --record ID --reason TEXT` | Takes a record out of `recall` and out of the counts. The record file is not touched |
-| `show` | The open threads, then anything else in the ledger directory |
+| `void --thread T --record ID --reason TEXT` | Takes a record out of `recall`. `show --thread` still lists it with its counts, flagged `void`, and the record file is not touched |
+| `show` | The open threads, each with the number of record files it holds (void ones included), then anything else in the ledger directory |
 | `show --thread T` | One row per record, by round: record id, model, verdict (or the status of a failed attempt), Blocker / Major / Minor counts (`?` for a section the review did not have, `-` for a failed attempt) and flags (`void`, `duplicate-source`); then damaged files and leftovers |
 | `show --thread T --record ID` | One JSON object: `{"record": {…}, "void": {…}}`, with `void` `null` when the record is not void |
 | `recall [--thread T] [--include-void] -- TEXT` | Every stored finding that contains `TEXT` (literal, case-sensitive), each on one line with thread, round, record id, model and position (`B1`, `M3`, `m1`). The last line says what was searched |
