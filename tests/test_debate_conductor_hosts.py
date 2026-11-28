@@ -2085,6 +2085,69 @@ stream_header() {
         self.assertEqual(self.recorded(), calls)
         self.assertFalse(self.lock_of(debate).is_symlink())
 
+    def unknown_rotation_refusal(self, debate):
+        return (f'debate: {debate}/models.json has no "rotate": true or false, and no rotated '
+                'round file shows it was on; set "rotate" in it or start a fresh debate\n')
+
+    def test_continue_refuses_when_rotation_cannot_be_known(self):
+        def drop(metadata):
+            del metadata["rotate"]
+            return json.dumps(metadata).encode()
+
+        def invalid_utf8_key(metadata):
+            # jq replaces the byte, so the file parses and the key is not "rotate" (#311).
+            del metadata["rotate"]
+            return json.dumps(metadata)[:-1].encode() + b', "r\xffotate": true}'
+
+        damage = (
+            ("absent", drop),
+            ("string", lambda m: json.dumps(m | {"rotate": "yes"}).encode()),
+            ("null", lambda m: json.dumps(m | {"rotate": None}).encode()),
+            ("invalid UTF-8 key", invalid_utf8_key),
+        )
+        # (label, fresh-run args, extra continue args, round files kept)
+        fixtures = (
+            # The issue's case: a rotated debate whose round 1 failed, no round file left.
+            ("rotated, no round file", ("--rotate", "-n", "2"), (), False),
+            ("rotated, no round file, --rotate passed", ("--rotate", "-n", "2"), ("--rotate",), False),
+            # Unrotated round files do not show that rotation was off: refused as well.
+            ("unrotated, round files kept", ("-n", "2"), (), True),
+        )
+        link = self.workspace / ".debate-conductor/log/host-test/latest-debate"
+        selection = link.parent / "latest-debate.json"
+        for fixture, fresh, extra, keep_rounds in fixtures:
+            for label, rewrite in damage:
+                with self.subTest(fixture=fixture, rotate=label):
+                    result = self.run_cli("debate.sh", *fresh, "t", STUB_RC="9")
+                    # The failed first round, not an earlier subtest's debate, is the fixture.
+                    self.assertEqual(result.returncode, 9, result.stderr)
+                    debate = self.latest_debate()
+                    metadata = json.loads((debate / "models.json").read_text())
+                    self.assertIs(metadata["rotate"], "--rotate" in fresh)
+                    (debate / "models.json").write_bytes(rewrite(metadata))
+                    if not keep_rounds:
+                        for f in debate.glob("round-*.md"):
+                            f.unlink()
+                    else:
+                        self.assertTrue(list(debate.glob("round-*-gen.md")))
+                    # A refusal placed after stream setup would recreate this file.
+                    (debate / "stream-crit.log").unlink()
+                    # Another debate owns the selection, so a late refusal would move it back.
+                    result = self.run_cli("debate.sh", "-n", "1", "other topic")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    link_target, selected = os.readlink(link), selection.read_bytes()
+                    before, calls = self.snapshot(debate), self.recorded()
+
+                    result = self.run_cli("debate.sh", "--continue-from", str(debate), *extra,
+                                          "-n", "1", "t")
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(self.unknown_rotation_refusal(debate), result.stderr)
+                    self.assertEqual(self.snapshot(debate), before)
+                    self.assertEqual(self.recorded(), calls)
+                    self.assertEqual(os.readlink(link), link_target)
+                    self.assertEqual(selection.read_bytes(), selected)
+                    self.assertFalse(self.lock_of(debate).is_symlink())
+
     def test_unreadable_models_json_refuses_continuation(self):
         debate = self.completed_debate("-n", "1")
         for label, text in (("empty", ""), ("whitespace", " \n\t\n"), ("not JSON", '{"generator":'),

@@ -472,7 +472,8 @@ infer_rotation_from_files() {
 
 # The two readers of a saved models.json. An absent file is no metadata; a field
 # that is missing or of the wrong type is an empty value, and the caller infers
-# it from the round files. A file that does not hold exactly one JSON object
+# it from the round files (a "rotate" that no rotated round file can supply
+# refuses the continue). A file that does not hold exactly one JSON object
 # (empty, unparseable, several documents), or a jq that fails, returns 2: with no
 # round file yet, models.json is the only record of --rotate, so guessing past an
 # unreadable one would continue the debate with the wrong generator.
@@ -571,6 +572,15 @@ fi
 if [ -n "$CONTINUE_FROM" ] && [ -z "$PERSISTED_ROTATE" ]; then
   PERSISTED_ROTATE="$(infer_rotation_from_files)"
   [ -n "$PERSISTED_ROTATE" ] && PERSISTED_ROTATE_SOURCE="round-files"
+fi
+# Every models.json this script has written holds a boolean "rotate". One that
+# exists without it, with no rotated round file to say rotation was on, cannot
+# tell a rotated debate from an unrotated one, and guessing "off" would give
+# round 3 the wrong generator. An absent models.json keeps the existing
+# fallback (round markers and filenames, then defaults).
+if [ -n "$CONTINUE_FROM" ] && [ -z "$PERSISTED_ROTATE" ] && [ -f "$DEBATE_DIR/models.json" ]; then
+  echo "debate: $DEBATE_DIR/models.json has no \"rotate\": true or false, and no rotated round file shows it was on; set \"rotate\" in it or start a fresh debate" >&2
+  exit 2
 fi
 if [ -n "$CONTINUE_FROM" ] && [ "$ROTATE_SET" = "1" ] && [ "$PERSISTED_ROTATE" != "true" ]; then
   echo "debate: --rotate cannot be added while continuing a non-rotated debate; start a fresh debate instead" >&2
