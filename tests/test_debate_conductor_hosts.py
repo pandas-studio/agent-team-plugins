@@ -2177,6 +2177,8 @@ stream_header() {
         spelled = ["1e1", "2.0", "1.00000000000000001"]
         cases = [("good", good, expected), ("string round", good + ['"3"'], expected)]
         cases += [(f"portable {v}", good + [v], None) for v in portable]
+        # Alone, so the refused round is the first line of the output, not a later one.
+        cases.append(("portable 0 alone", ["0"], None))
         for v in spelled:
             text = self.raw_print(v)
             plain = text.isdigit() and not text.startswith("0") and len(text) <= 15
@@ -2201,8 +2203,8 @@ stream_header() {
         before, calls = self.snapshot(debate), self.recorded()
         result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t")
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn(f"debate: {ledger} has a completed round that is not a decimal integer "
-                      "from 1 to 999999999999999\n", result.stderr)
+        self.assertEqual(result.stderr.count(f"debate: {ledger} has a completed round that is not a decimal "
+                                             "integer from 1 to 999999999999999\n"), 1, result.stderr)
         self.assertEqual(self.snapshot(debate), before)
         self.assertEqual(self.recorded(), calls)
         self.assertFalse(self.lock_of(debate).is_symlink())
