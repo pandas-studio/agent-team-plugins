@@ -34,8 +34,11 @@ if [ ! -f "$SPEC_VERIFICATION_TEST" ]; then
 fi
 python3 "$SPEC_VERIFICATION_TEST" --check-config
 
+# .dev-trio holds a checkout's own run logs and review ledger: private files
+# that are not source, and a record a crash cut short must not fail this check.
 find_sources() {
-  find "$ROOT" -type f -name "$1" -not -path '*/.venv/*' -not -path '*/.git/*' | sort
+  find "$ROOT" -type f -name "$1" -not -path '*/.venv/*' -not -path '*/.git/*' \
+    -not -path '*/.dev-trio/*' | sort
 }
 
 static_checks() {

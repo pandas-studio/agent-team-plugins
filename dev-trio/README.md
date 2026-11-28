@@ -650,6 +650,101 @@ termination can leave private `*.manifest.json.tmp.*`, `*.run.json.tmp.*`, or
 `review-receipt.*.tmp.*` staging files there; remove them after confirming that
 the run is no longer active.
 
+## Review ledger
+
+`review-ledger.sh` keeps the review runs you choose as private, immutable records, filed
+under a named thread and a round number. With them, "what did past reviews say about this
+file?" is a text lookup, and the per-round table of verdicts and counts is printed instead
+of written by hand. It stores records and nothing else: which findings are fresh, which
+unit they land in and which fix caused them stay your count.
+
+```bash
+ask-reviewer.sh --summary -- 'focus' > summary.json 2> review.err; status=$?
+review-ledger.sh open auth-rework-code --title 'Code review of the auth rework'
+review-ledger.sh record --thread auth-rework-code --round 1 --summary summary.json --exit-status "$status"
+review-ledger.sh show --thread auth-rework-code
+review-ledger.sh recall -- 'src/agent.py'
+```
+
+| Command | What it does |
+|---|---|
+| `open <thread> [--title TEXT]` | Opens a thread: one review loop, such as the plan gate of a change or its code review. A name is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter or a digit. Opening an open thread changes nothing. This is the only command that creates a ledger |
+| `record --thread T --round N --summary PATH --exit-status S` | Records one `ask-reviewer.sh --summary` call. `PATH` holds that call's stdout and nothing else; `S` is the exit status you saw. Prints the record id. Recording the same summary again under the same thread and round changes nothing |
+| `void --thread T --record ID --reason TEXT` | Takes a record out of `recall` and out of the counts. The record file is not touched |
+| `show` | The open threads, then anything else in the ledger directory |
+| `show --thread T` | One row per record, by round: record id, model, verdict (or the status of a failed attempt), Blocker / Major / Minor counts (`?` for a section the review did not have, `-` for a failed attempt) and flags (`void`, `duplicate-source`); then damaged files and leftovers |
+| `show --thread T --record ID` | One JSON object: `{"record": {…}, "void": {…}}`, with `void` `null` when the record is not void |
+| `recall [--thread T] [--include-void] -- TEXT` | Every stored finding that contains `TEXT` (literal, case-sensitive), each on one line with thread, round, record id, model and position (`B1`, `M3`, `m1`). The last line says what was searched |
+
+Rows and lines are tab-separated. Every command takes `--ledger-dir PATH`.
+
+**What a record is.** The wrapper prints its summary only after it has published the result
+and read it back, and it then exits with the result's `exit_code`. So `record` needs two
+things that agree: the summary, and the exit status of the call. When they differ, the call
+did not end the way its summary says (a wrapper killed after printing it, for example) and
+nothing is recorded. A failed attempt (`parse-failed`, `invocation-failed`,
+`permission-denied`) is recorded with its status and never contributes findings. The ledger
+opens none of the run's own files, so a record can be made, and made again, after the log
+directory is gone.
+
+**Where it is.** `--ledger-dir PATH`, else `DEV_TRIO_LEDGER_DIR` (absolute), else
+`.dev-trio/ledger` in this repository's **main** worktree, so every linked worktree shares
+one ledger and it outlives them.
+
+```
+<ledger>/.gitignore                         # one line: *
+<ledger>/<thread>/thread.json
+<ledger>/<thread>/<record_id>.record.json   # record_id = <run stem>.<12 hex digits>
+<ledger>/<thread>/<record_id>.void.json
+```
+
+**Privacy.** The ledger holds review text, so its directories get the checks a log
+directory gets (owner, group and other write on every ancestor, and on macOS the ACL
+check), and each must be yours with mode `0700`. A directory that fails is refused with the
+`chmod` to run; nothing is repaired for you. Under a Linux default ACL the first `open` can
+create the ledger directory group-writable and then refuse it, leaving it empty: run the
+`chmod 700` and `open` again. Files are `0600` whatever your umask. The
+`.gitignore` keeps the ledger out of `git add -A` in a repository whose own ignore file
+does not mention it; it must stay a regular file holding `*`.
+
+**Exit codes.** 0 done, a repeat that changed nothing included. 1 a file-system error: run
+the same command again. 2 usage, an unsupported platform, a thread or record that is not
+there, a ledger that is missing or not private. 3 the summary cannot be recorded, or a read
+was incomplete: `show` and `recall` print what they could read, name each damaged file and
+each directory they did not read on stderr, and exit 3, so an empty answer with exit 0
+means the whole ledger was searched. 4 the file that is already there is damaged, or is
+another record.
+
+**Repairs, all by hand.**
+
+- A damaged file (cut short, edited, or copied in from another thread) is named and never
+  used or overwritten. Move it out of the ledger, then run `record` again with the summary.
+- A thread directory with no `thread.json` (an `open` that was killed): run `open` again.
+- A leftover `*.tmp`: delete it. No command reads one.
+- A record under the wrong round: `void` it and record it again under the right one. Until
+  then both are flagged `duplicate-source`.
+- Undo a `void`: delete its `.void.json`.
+
+**Limits.**
+
+- A summary written or edited by hand is recorded like any other, and `--exit-status` is
+  your statement: the ledger cannot see the process. When a reviewer's own exit status
+  equals the status the wrapper's death gives (137, 143, 130), the pair still agrees; what
+  is recorded then is a failed attempt, which is what the call was.
+- A run made without `--summary`, or whose stdout was not kept apart from stderr, cannot be
+  recorded. The review skills share one output file for both; cut the line that starts with
+  `{"summary_version":1` into a file of its own first.
+- The record holds the result, the model and the three paths. It does not hold the focus,
+  the attachments or the final's text; `paths.log` and `paths.final` point at them while
+  the log directory lasts.
+- The round number is your label. Nothing checks it.
+- Nothing is fsynced, as nothing is in the wrappers' own files. A file a crash cut short is
+  reported as damaged.
+- `show` and `recall` check the owner and mode of the directories they read, and not their
+  ACL entries; that check runs when a command writes.
+- An ignore rule does not untrack: ledger files someone force-added to a repository stay
+  tracked.
+
 ## Live dashboard
 
 Two side panes run a flicker-free dashboard showing **distilled key points only** — the full raw output stays in the Claude (PM) pane and on disk. Each side pane shows:
@@ -760,6 +855,7 @@ dev-trio/
 │   ├── ask-researcher.sh             # Researcher wrapper
 │   ├── ask-reviewer.sh           # Reviewer wrapper
 │   ├── pr-context.sh          # PR → review range + context file (gh, no fetch)
+│   ├── review-ledger.sh       # review runs kept as private records, by thread and round
 │   ├── agent-team-models.sh   # shared model-registry CLI (vendored)
 │   ├── dashboard.sh           # live dashboard (researcher|reviewer)
 │   ├── team-layout.sh         # tmux 3-pane splitter
@@ -768,6 +864,8 @@ dev-trio/
 │   ├── manifest.sh            # RFC 0004 run-manifest helper (byte-identical copy of ralph-trio's)
 │   ├── registry.sh            # shared model registry + runner (vendored)
 │   ├── host.sh                # host defaults and CLI/login checks
+│   ├── ledger-helpers.sh      # the shell functions review_ledger.py calls
+│   ├── review_ledger.py       # the review ledger's logic
 │   ├── pm.md                  # Claude PM policy
 │   ├── pm-codex.md            # Codex PM policy
 │   └── roles/

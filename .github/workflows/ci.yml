@@ -30,8 +30,9 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      # jq ships on ubuntu-latest; shellcheck does not.
-      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      # jq ships on ubuntu-latest; shellcheck does not. acl is for the review
+      # ledger's default-ACL test, which skips without setfacl.
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck acl
       - run: uv sync --directory runtime --frozen --python 3.12 --extra dev
       - run: bash scripts/check.sh
         env:
@@ -64,6 +65,15 @@ jobs:
           grep -F 'native Windows shells (Git Bash, MSYS2, Cygwin) are not supported; run Claude Code inside WSL' err.txt
           [ ! -e "$RUNNER_TEMP/calls" ] || { echo 'the reviewer stub was called' >&2; exit 1; }
           [ ! -e "$RUNNER_TEMP/log" ] || { echo 'a log directory was created' >&2; exit 1; }
+      - name: review-ledger.sh exits 2 with the WSL hint and creates nothing
+        run: |
+          rc=0
+          bash dev-trio/bin/review-ledger.sh open windows-ci \
+            --ledger-dir "$RUNNER_TEMP/ledger" < /dev/null 2> ledger-err.txt || rc=$?
+          cat ledger-err.txt
+          [ "$rc" = 2 ] || { echo "want rc 2, got $rc" >&2; exit 1; }
+          grep -F 'native Windows shells (Git Bash, MSYS2, Cygwin) are not supported; run Claude Code inside WSL' ledger-err.txt
+          [ ! -e "$RUNNER_TEMP/ledger" ] || { echo 'a ledger directory was created' >&2; exit 1; }
 
   # macOS catches what the Ubuntu job cannot: bash 3.2, BSD userland, and the
   # darwin-only tests (#153). /bin/bash is 3.2 there, but the runner image puts
