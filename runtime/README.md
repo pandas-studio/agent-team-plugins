@@ -21,9 +21,14 @@ uv run --project "$RUNTIME" agent-team-graph run \
 
 플러그인으로 설치했다면(0.1.17부터) 플러그인의 `bin/langgraph-conduct-setup`과
 `bin/langgraph-conduct`가 위의 `uv sync`와 `uv run --project … agent-team-graph`를
-자기 위치에서 찾은 플러그인 루트로 실행합니다. 현재 디렉터리는 바꾸지 않습니다. Claude Code는
-`bin/`을 PATH에 넣으므로 이름만 쓰면 되고, Antigravity에서는 절대 경로로 호출합니다.
-플러그인을 업데이트한 뒤에는 `langgraph-conduct-setup`을 한 번 다시 실행하세요.
+자기 위치에서 찾은 플러그인 루트로 실행합니다. 현재 디렉터리는 바꾸지 않습니다. 플러그인을
+업데이트한 뒤에는 setup을 한 번 다시 실행하세요.
+
+- Claude Code: `bin/`이 PATH에 있으므로 `langgraph-conduct-setup`, `langgraph-conduct status …`처럼
+  이름만 씁니다. 단, 설치 경로에 `'`나 `$`가 있으면 Claude Code가 `bin/`을 PATH에 넣지 않습니다
+  (Claude Code 2.1.331에서 측정). 이 경우 skill은 멈추며, 0.1.17부터 그런 경로는 지원하지 않습니다.
+- Antigravity: PATH에 없으므로 `'<플러그인 루트>/bin/langgraph-conduct-setup'`처럼 절대 경로를
+  작은따옴표로 감싸 호출합니다.
 
 `--allow-path`는 **저장소 루트 기준** 경로이며 반복 지정할 수 있습니다.
 `--exclude-path`도 저장소 루트 기준·반복 지정이며, 지정한 경로를 범위 검사와 변경

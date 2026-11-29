@@ -1,13 +1,31 @@
 #!/usr/bin/env bash
-# Run the agent-team-graph CLI from this plugin's uv project. The plugin root is
-# taken from this file's own location, so it never passes through shell source
-# text: any byte in the install path stays data. The caller's working directory
-# is left as it is, because --workspace and --state-dir resolve against it.
+# Run the agent-team-graph CLI from this plugin's uv project.
+# The plugin root is taken from this file's own location, following a symlink to
+# the file, so it never passes through shell source text: any byte in the install
+# path stays data. The caller's working directory is left as it is, because
+# --workspace and --state-dir resolve against it.
 set -u
-root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P && printf x) || {
-  echo "langgraph-conduct: cannot resolve the plugin root from ${BASH_SOURCE[0]}" >&2
+fail() {
+  echo "langgraph-conduct: cannot resolve the plugin root from ${BASH_SOURCE[0]:-<no source path>}" >&2
   exit 2
 }
+src=${BASH_SOURCE[0]:-}
+[ -n "$src" ] || fail
+# The kernel already followed this chain to open the file, so it ends.
+while [ -L "$src" ]; do
+  link=$(readlink -- "$src" && printf x) || fail
+  link=${link%x}
+  link=${link%$'\n'}
+  case $link in
+    /*) src=$link ;;
+    *) case $src in */*) src=${src%/*}/$link ;; *) src=$link ;; esac ;;
+  esac
+done
+case $src in
+  */*) dir=${src%/*} ;;
+  *) dir=. ;;
+esac
+root=$(CDPATH= cd -P -- "${dir:-/}/.." 2>/dev/null && pwd -P && printf x) || fail
 root=${root%x}
 root=${root%$'\n'}
 exec uv run --project "$root" agent-team-graph "$@"

@@ -13,8 +13,8 @@ location: `langgraph-conduct` runs `uv run --project <plugin root> agent-team-gr
 with your arguments, and `langgraph-conduct-setup` creates its environment. The
 plugin root never appears in a command you write. If the shell cannot find
 `langgraph-conduct`, stop and tell the user: Claude Code leaves a plugin's `bin/`
-off PATH when its install path contains `'` or `$` (Claude Code 2.1.331). Do not
-build a `uv` command with the path yourself. The runtime never calls a
+off PATH when its install path contains `'` or `$` (Claude Code 2.1.331), and
+such paths are not supported. Do not build a `uv` command with the path yourself. The runtime never calls a
 provider API directly — every role goes through the shared `models.json`
 registry, same as the bash plugins.
 

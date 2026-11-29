@@ -112,3 +112,37 @@ def test_setup_refuses_arguments(tmp_path):
     assert done.returncode == 2
     assert done.stderr == b"usage: langgraph-conduct-setup\n"
     assert not (tmp_path / "uv.rec").exists()
+
+
+@pytest.mark.parametrize("script", ["langgraph-conduct", "langgraph-conduct-setup"])
+@pytest.mark.parametrize("target", ["absolute", "relative", "chain"])
+def test_a_symlink_to_the_wrapper_uses_the_wrappers_own_root(tmp_path, script, target):
+    root = _plugin(tmp_path, "it's a b")
+    links = tmp_path / "links"
+    (links / "sub").mkdir(parents=True)
+    real = root / "bin" / script
+    if target == "absolute":
+        (links / script).symlink_to(real)
+    elif target == "relative":
+        (links / script).symlink_to(os.path.relpath(real, links))
+    else:
+        (links / "sub" / "hop").symlink_to(os.path.relpath(real, links / "sub"))
+        (links / script).symlink_to("sub/hop")
+    done = subprocess.run(
+        ["/bin/bash", str(links / script)],
+        cwd=tmp_path, env=_env(tmp_path, CDPATH=str(tmp_path)), capture_output=True, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert _record(tmp_path)[1][1:3] == ["--project", str(root.resolve())]
+
+
+@pytest.mark.parametrize("script", ["langgraph-conduct", "langgraph-conduct-setup"])
+def test_without_a_source_path_the_wrapper_stops_with_one_line(tmp_path, script):
+    root = _plugin(tmp_path, "plain")
+    done = subprocess.run(
+        ["/bin/bash", "-s"], stdin=(root / "bin" / script).open("rb"),
+        cwd=tmp_path, env=_env(tmp_path), capture_output=True, check=False,
+    )
+    assert done.returncode == 2
+    assert done.stderr == f"{script}: cannot resolve the plugin root from <no source path>\n".encode()
+    assert not (tmp_path / "uv.rec").exists()

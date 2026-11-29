@@ -54,6 +54,8 @@ CONDUCT_EXECUTABLES = {
     ),
 }
 # The only frontmatter keys allowed to differ between the two copies.
+# Both copies are user-invoked only; interactive Antigravity still reaches /conduct.
+CONDUCT_FLAG = {"claude": True, "agy": True}
 CONDUCT_HOST_FRONTMATTER = {
     "claude": {"allowed-tools": "Bash(langgraph-conduct:*) Bash(langgraph-conduct-setup) Read"},
     "agy": {},
@@ -71,9 +73,11 @@ def _split(skill):
     return yaml.safe_load(front), body
 
 
-def _bash_lines(body):
-    for block in re.findall(r"(?ms)^```bash\n(.*?)^```", body):
-        yield from block.splitlines()
+def _shell_blocks(body):
+    """Every fenced block that is not marked as some other language."""
+    for lang, block in re.findall(r"(?ms)^```([\w-]*)\n(.*?)^```", body):
+        if lang in ("", "bash", "sh", "shell", "zsh", "console"):
+            yield block.splitlines()
 
 
 def test_conduct_manifests_load_one_copy_each():
@@ -90,13 +94,16 @@ def test_conduct_commands_use_the_wrappers(host):
     text = skill.read_text()
     assert "CLAUDE_PLUGIN_ROOT" not in text
     setup, run = CONDUCT_EXECUTABLES[host]
-    continued = False
     commands = 0
-    for line in _bash_lines(_split(skill)[1]):
-        if not continued:
-            assert line == setup or line.startswith(run), (host, line)
-            commands += 1
-        continued = line.endswith("\\")
+    for block in _shell_blocks(_split(skill)[1]):
+        continued = False
+        for line in block:
+            assert not re.search(r"(^|[\s;&|(])uv\s", line), (host, line)
+            if not continued:
+                assert line == setup or line.startswith(run), (host, line)
+                commands += 1
+            continued = line.endswith("\\")
+        assert not continued, (host, block)
     assert commands == 6, (host, commands)
 
 
@@ -104,6 +111,7 @@ def test_conduct_copies_differ_only_where_the_host_does():
     parsed = {}
     for host, manifest in (("claude", ".claude-plugin"), ("agy", ".antigravity-plugin")):
         front, body = _split(_manifest_skill(manifest))
+        assert front.get("disable-model-invocation") is CONDUCT_FLAG[host], host
         for key, value in CONDUCT_HOST_FRONTMATTER[host].items():
             assert front.pop(key) == value, (host, key)
         assert len(ROOT_PARAGRAPH.findall(body)) == 1, host
