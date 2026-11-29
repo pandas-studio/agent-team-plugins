@@ -2,19 +2,21 @@
 name: conduct
 description: Drive the langgraph-conductor durable runtime — start a bounded planner/researcher/coder/reviewer run against a spec, check its status, and approve or reject the ship interrupt. Use when the user asks to run, resume, inspect, or approve an agent-team graph run.
 disable-model-invocation: true
-allowed-tools: Bash(langgraph-conduct:*) Bash(langgraph-conduct-setup) Read
+allowed-tools: Bash('${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct':*) Bash('${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct-setup') Read
 ---
 
 # Drive a langgraph-conductor run
 
-The runtime is this plugin's own `uv` project. Two commands on the plugin's
-`bin/`, which Claude Code puts on the Bash tool's PATH, find it from their own
-location: `langgraph-conduct` runs `uv run --project <plugin root> agent-team-graph`
-with your arguments, and `langgraph-conduct-setup` creates its environment. The
-plugin root never appears in a command you write. If the shell cannot find
-`langgraph-conduct`, stop and tell the user: Claude Code leaves a plugin's `bin/`
-off PATH when its install path contains `'` or `$` (Claude Code 2.1.331), and
-such paths are not supported. Do not build a `uv` command with the path yourself. The runtime never calls a
+The runtime is this plugin's own `uv` project. Two commands in this plugin's
+`bin/` find it from their own location: `langgraph-conduct` runs
+`uv run --project <plugin root> agent-team-graph` with your arguments, and
+`langgraph-conduct-setup` creates its environment. Call them by this plugin's
+absolute path, `${CLAUDE_PLUGIN_ROOT}/bin/…`, exactly as the commands below write
+it — inside single quotes, so this plugin's copy runs even when another install
+of it is on PATH. Claude Code replaced that token with the install path when it
+loaded this skill. If the path shown here contains a `'`, stop and tell the user:
+such install paths are not supported. Do not build a `uv` command with the path
+yourself. The runtime never calls a
 provider API directly — every role goes through the shared `models.json`
 registry, same as the bash plugins.
 
@@ -34,7 +36,7 @@ Runs started before 0.1.7 have no filesystem baseline: resuming, approving or
 rejecting one records `needs-human` without calling a role.
 
 ```bash
-langgraph-conduct-setup
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct-setup'
 ```
 
 ## Start a run
@@ -45,7 +47,7 @@ Every argument below is required except `--max-attempts`, `--strict-ignored`,
 coder changes outside it fails the gate.
 
 ```bash
-langgraph-conduct run \
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' run \
   --project-id demo --workspace . --spec SPEC.md \
   --task 'implement the first vertical slice' \
   --test-command 'pytest -q' \
@@ -71,11 +73,11 @@ other subcommand takes it.
 ## Inspect, resume, approve
 
 ```bash
-langgraph-conduct status  --thread-id '<id>'
-langgraph-conduct resume  --thread-id '<id>'   # continue after a crash
-langgraph-conduct approve --thread-id '<id>' --decision approve \
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id '<id>'
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id '<id>'   # continue after a crash
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision approve \
   --reviewed-digest '<reviewed_change_sha256 from status>'
-langgraph-conduct approve --thread-id '<id>' --decision reject
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision reject
 ```
 
 Approving requires the `reviewed_change_sha256` you showed the user, from `status`. A

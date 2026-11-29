@@ -47,7 +47,10 @@ ROOT_PARAGRAPH = re.compile(
     r"The runtime is this plugin's own `uv` project\..*?(?= The runtime never calls)", re.DOTALL
 )
 CONDUCT_EXECUTABLES = {
-    "claude": ("langgraph-conduct-setup", "langgraph-conduct "),
+    "claude": (
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct-setup'",
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' ",
+    ),
     "agy": (
         "'<plugin-root>/bin/langgraph-conduct-setup'",
         "'<plugin-root>/bin/langgraph-conduct' ",
@@ -57,7 +60,10 @@ CONDUCT_EXECUTABLES = {
 # Both copies are user-invoked only; interactive Antigravity still reaches /conduct.
 CONDUCT_FLAG = {"claude": True, "agy": True}
 CONDUCT_HOST_FRONTMATTER = {
-    "claude": {"allowed-tools": "Bash(langgraph-conduct:*) Bash(langgraph-conduct-setup) Read"},
+    "claude": {
+        "allowed-tools": "Bash('${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct':*) "
+        "Bash('${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct-setup') Read"
+    },
     "agy": {},
 }
 
@@ -78,9 +84,9 @@ def _split(skill):
 # changing this list on purpose. No shell parsing: any extra fence, in any
 # spelling or container, changes the fence lines and fails.
 CONDUCT_CLAUDE_BLOCKS = [
-    "langgraph-conduct-setup",
+    "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct-setup'",
     (
-        "langgraph-conduct run \\\n"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' run \\\n"
         "  --project-id demo --workspace . --spec SPEC.md \\\n"
         "  --task 'implement the first vertical slice' \\\n"
         "  --test-command 'pytest -q' \\\n"
@@ -88,11 +94,11 @@ CONDUCT_CLAUDE_BLOCKS = [
         "  --exclude-path .reviewer-cache"
     ),
     (
-        "langgraph-conduct status  --thread-id '<id>'\n"
-        "langgraph-conduct resume  --thread-id '<id>'   # continue after a crash\n"
-        "langgraph-conduct approve --thread-id '<id>' --decision approve \\\n"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id '<id>'\n"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id '<id>'   # continue after a crash\n"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision approve \\\n"
         "  --reviewed-digest '<reviewed_change_sha256 from status>'\n"
-        "langgraph-conduct approve --thread-id '<id>' --decision reject"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision reject"
     ),
 ]
 
@@ -130,7 +136,8 @@ def test_conduct_manifests_load_one_copy_each():
 def test_conduct_commands_are_exactly_the_documented_wrapper_calls(host):
     skill = _manifest_skill(".claude-plugin" if host == "claude" else ".antigravity-plugin")
     text = skill.read_text()
-    assert "CLAUDE_PLUGIN_ROOT" not in text
+    # Claude Code replaces the braced token at load; Antigravity does not.
+    assert ("CLAUDE_PLUGIN_ROOT" in text) is (host == "claude")
     assert _fenced_blocks(text) == _expected_blocks(host)
 
 
