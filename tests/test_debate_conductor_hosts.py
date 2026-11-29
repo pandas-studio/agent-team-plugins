@@ -2248,6 +2248,69 @@ stream_header() {
                                         'printf "%s|%s" "$rc" "$out"', **env)
                 self.assertEqual(r.stdout, "2|")
 
+    # ── A completed round the callers cannot read as a decimal (#313) ──────
+
+    def ledger_of(self, name, rounds):
+        """A debate dir whose ledger holds one rc=0 gen end per round, each written as raw JSON text."""
+        debate = self.root / name
+        debate.mkdir()
+        (debate / "index.jsonl").write_text("".join(
+            f'{{"v":1,"t":"end","id":"x","round":{r},"role":"gen","file":"f.md","rc":0}}\n' for r in rounds))
+        return debate
+
+    def raw_print(self, literal):
+        return subprocess.run(["jq", "-r", ".r"], input=f'{{"r":{literal}}}', text=True,
+                              capture_output=True, check=True).stdout.rstrip("\n")
+
+    def rounds_read(self, shell, debate):
+        r = self.library(shell, f'rc=0; out="$(completed_rounds "{debate}")" || rc=$?; printf "%s|%s" "$rc" "$out"; '
+                                f'rc=0; round_is_complete "{debate}" 10 || rc=$?; printf "|%s" "$rc"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout, r.stderr
+
+    def test_completed_rounds_accept_only_plain_decimal_rounds(self):
+        good = ["1", "2", "10", "1e0", "999999999999999"]
+        expected = "1\n1\n2\n10\n999999999999999"
+        refusal = ("debate: {}/index.jsonl has a completed round that is not a decimal integer "
+                   "from 1 to 999999999999999\n")
+        # Refused by every jq: not positive, not an integer, or 16 digits however it is printed.
+        portable = ["2.5", "0", "-1", "1000000000000000", "9007199254740993", "1e15"]
+        # Printed in their own spelling by jq 1.7 (refused), as a plain decimal by jq 1.6 (read).
+        spelled = ["1e1", "2.0", "1.00000000000000001"]
+        cases = [("good", good, expected), ("string round", good + ['"3"'], expected)]
+        cases += [(f"portable {v}", good + [v], None) for v in portable]
+        # Alone, so the refused round is the first line of the output, not a later one.
+        cases.append(("portable 0 alone", ["0"], None))
+        for v in spelled:
+            text = self.raw_print(v)
+            plain = text.isdigit() and not text.startswith("0") and len(text) <= 15
+            lines = sorted(expected.split("\n") + [text], key=int) if plain else None
+            cases.append((f"spelled {v} -> {text}", good + [v], "\n".join(lines) if plain else None))
+        for i, (label, rounds, want) in enumerate(cases):
+            debate = self.ledger_of(f"ledger {i}", rounds)
+            for shell in SHELLS:
+                with self.subTest(case=label, shell=shell):
+                    out, err = self.rounds_read(shell, debate)
+                    if want is None:
+                        self.assertEqual((out, err), ("2||2", refusal.format(debate) * 2))
+                    else:
+                        self.assertEqual((out, err), (f"0|{want}|0", ""))
+
+    def test_continue_refuses_a_non_integral_completed_round(self):
+        debate = self.completed_debate("-n", "2")
+        ledger = debate / "index.jsonl"
+        text = ledger.read_text()
+        self.assertIn('"round":2,', text)
+        ledger.write_text(text.replace('"round":2,', '"round":2.5,'))
+        before, calls = self.snapshot(debate), self.recorded()
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count(f"debate: {ledger} has a completed round that is not a decimal "
+                                             "integer from 1 to 999999999999999\n"), 1, result.stderr)
+        self.assertEqual(self.snapshot(debate), before)
+        self.assertEqual(self.recorded(), calls)
+        self.assertFalse(self.lock_of(debate).is_symlink())
+
     def test_doctor_smoke_fails_when_its_ledger_read_fails(self):
         tools = self.root / "tools"
         tools.mkdir()
