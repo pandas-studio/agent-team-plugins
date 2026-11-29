@@ -869,6 +869,13 @@ class PrivacyTests(LedgerCase):
                                capture_output=True, text=True)
         if grant.returncode != 0:
             self.skipTest("this file system refuses a default ACL: " + grant.stderr.strip())
+        # Where the mode must be corrected, a refusal is exit 1 and leaves nothing.
+        refuse = ("def fchmod(*_a): raise PermissionError(errno.EPERM, 'refused')\n"
+                  "os.fchmod = fchmod\n")
+        refused = self.child(refuse, *self.record_args())
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn("cannot set mode 600", refused.stderr)
+        self.assertEqual(sorted(path.name for path in thread.iterdir()), ["thread.json"])
         record_id = self.recorded()
         void = self.cmd("void", "--thread", "gate", "--record", record_id, "--reason", "x")
         self.assertEqual(void.returncode, 0, void.stderr)

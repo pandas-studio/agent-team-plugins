@@ -467,18 +467,19 @@ def publish(directory, name, data):
             # ACL on the directory can take the owner's own bits away. Changed
             # only when it differs, so a file system that refuses chmod still
             # takes a file that came out right.
-            if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
-                os.fchmod(fd, 0o600)
-        except OSError as exc:
-            os.close(fd)
-            raise LedgerError(EXIT_IO, "cannot set mode 600 on %s: %s"
-                              % (shown(temporary), exc.strerror))
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-        except OSError as exc:
-            raise LedgerError(EXIT_IO, "cannot write %s: %s" % (shown(temporary), exc.strerror))
+            try:
+                if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
+                    os.fchmod(fd, 0o600)
+            except OSError as exc:
+                raise LedgerError(EXIT_IO, "cannot set mode 600 on %s: %s"
+                                  % (shown(temporary), exc.strerror))
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            except OSError as exc:
+                raise LedgerError(EXIT_IO, "cannot write %s: %s"
+                                  % (shown(temporary), exc.strerror))
         finally:
             os.close(fd)
         try:
