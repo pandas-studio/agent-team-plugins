@@ -164,6 +164,10 @@ PM_HOST="$(debate_conductor_host)" || exit $?
 case "$ROUNDS" in
   ''|*[!0-9]*) echo "ROUNDS must be a positive integer (got: $ROUNDS)" >&2; exit 2 ;;
 esac
+# Decided by the shell's own integer test: past 2^63-1 it fails (rc 2), while
+# arithmetic would wrap the value without a word.
+[ "$ROUNDS" -le 9223372036854775807 ] 2>/dev/null \
+  || { echo "ROUNDS must be at most 9223372036854775807 (got: $ROUNDS)" >&2; exit 2; }
 [ "$ROUNDS" -lt 1 ] && { echo "ROUNDS must be >= 1" >&2; exit 2; }
 
 # In converge mode without an explicit -n, raise the cap from the 4-round
@@ -187,6 +191,18 @@ round_model() {
     crit:0) echo "$PRIMARY_GEN" ;;
     *) echo "round_model: bad combination r=$r role=$role" >&2; exit 1 ;;
   esac
+}
+
+# round_range FIRST LAST: the integers FIRST..LAST, one per line. Not seq: macOS
+# seq prints 1000000 as 1e+06 (#321).
+round_range() {
+  local r="$1"
+  while [ "$r" -le "$2" ]; do
+    echo "$r"
+    # Never step past LAST: at 2^63-1 the increment would wrap.
+    [ "$r" -lt "$2" ] || break
+    r=$((r + 1))
+  done
 }
 
 round_file() {
@@ -392,6 +408,15 @@ else
   DEBATE_DIR="$LOG_DIR/debate-$TS"
   START_ROUND=1
   END_ROUND="$ROUNDS"
+fi
+# Every scheduled round must be one the ledger reads back: _index_completed_rounds
+# (lib/index.sh) refuses a completed round above 999999999999999, so a round past
+# it, once written, would leave a debate that cannot be continued. The first test
+# also catches LAST_ROUND + ROUNDS wrapping past 2^63-1, which would schedule no
+# round and still report success.
+if ! [ "$END_ROUND" -ge "$START_ROUND" ] 2>/dev/null || ! [ "$END_ROUND" -le 999999999999999 ] 2>/dev/null; then
+  echo "debate: cannot schedule rounds $START_ROUND..$END_ROUND (-n $ROUNDS is too large: the last round can be at most 999999999999999)" >&2
+  exit 2
 fi
 # The generator and critic keep their role logs, and the latest-gen.log /
 # latest-crit.log links, in the directory this run settled on. Left to work it
@@ -646,8 +671,12 @@ fi
 # transcript directory, so a failed preflight cannot steal latest-debate. Limit
 # the probe to role/model pairs that will actually run in START_ROUND..END_ROUND.
 scheduled_uses() {
-  local role="$1" model="$2" r
-  for r in $(seq "$START_ROUND" "$END_ROUND"); do
+  local role="$1" model="$2" r last=$((START_ROUND + 3))
+  # round_model repeats every 4 rounds, so the first 4 scheduled rounds hold every
+  # role/model pair the range uses; listing the whole range costs seconds per
+  # million rounds.
+  [ "$last" -le "$END_ROUND" ] || last="$END_ROUND"
+  for r in $(round_range "$START_ROUND" "$last"); do
     if [ $((r % 2)) -eq 1 ]; then
       [ "$role" = "gen" ] && [ "$(round_model "$r" gen)" = "$model" ] && return 0
     else
@@ -734,7 +763,7 @@ fi
 # round files (GNU `tail -F` drops bytes on an in-place truncate that is
 # rewritten past its old offset) and remains harmless for any external
 # follower of round files.
-for _r in $(seq "$START_ROUND" "$END_ROUND"); do
+for _r in $(round_range "$START_ROUND" "$END_ROUND"); do
   if [ $((_r % 2)) -eq 1 ]; then
     _f="$(round_file "$_r" gen "$(round_model "$_r" gen)")"
   else
@@ -1186,7 +1215,7 @@ trap 'on_signal HUP 129' HUP
 gen_args()  { printf -- "--model %s" "$1"; }
 crit_args() { printf -- "--model %s" "$1"; }
 
-for r in $(seq "$START_ROUND" "$END_ROUND"); do
+for r in $(round_range "$START_ROUND" "$END_ROUND"); do
   if [ $((r % 2)) -eq 1 ]; then
     GEN_MODEL=$(round_model "$r" gen)
     OUT=$(round_file "$r" gen "$GEN_MODEL")
@@ -1266,7 +1295,7 @@ done
 if [ "$UNTIL_CONVERGED" = "1" ]; then
   if [ -n "$CONVERGED" ]; then
     if [ "$CONVERGED" -lt "$END_ROUND" ]; then
-      for _r in $(seq $((CONVERGED + 1)) "$END_ROUND"); do
+      for _r in $(round_range $((CONVERGED + 1)) "$END_ROUND"); do
         if [ $((_r % 2)) -eq 1 ]; then
           _f="$(round_file "$_r" gen "$(round_model "$_r" gen)")"
         else
