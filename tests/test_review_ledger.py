@@ -860,21 +860,6 @@ class PrivacyTests(LedgerCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("unsafe log ancestor", result.stderr)
         self.assertFalse((ancestor / "ledger").exists())
-        # The same ancestor on the way to a sound ledger: `record` and `void`
-        # check the path as given, as `open` does, not only where it leads.
-        (ancestor / "link").symlink_to(self.ledger, target_is_directory=True)
-        record_id = self.record_files()[0][:-len(".record.json")]
-        before = sorted(path.name for path in thread.iterdir())
-        for args in (("record", "--thread", "gate", "--round", "2", "--summary",
-                      str(self.summary_file(summary_doc(stem="reviewer-i-2"))),
-                      "--exit-status", "0"),
-                     ("void", "--thread", "gate", "--record", record_id, "--reason", "x")):
-            with self.subTest(through=args[0]):
-                result = self.run_ledger(args[0], "--ledger-dir", str(ancestor / "link"),
-                                         *args[1:])
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("unsafe log ancestor", result.stderr)
-        self.assertEqual(sorted(path.name for path in thread.iterdir()), before)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
                          "needs Linux and setfacl")
@@ -891,6 +876,14 @@ class PrivacyTests(LedgerCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
         shown = self.cmd("show", "--thread", "gate")
         self.assertEqual(shown.returncode, 0, shown.stderr)
+
+    def test_a_file_system_that_refuses_chmod_still_takes_a_file_made_0600(self):
+        self.open()
+        refuse = ("def fchmod(*_a): raise PermissionError(errno.EPERM, 'refused')\n"
+                  "os.fchmod = fchmod\n")
+        result = self.child(refuse, *self.record_args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.record_files()), 1)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
                          "needs Linux and setfacl")

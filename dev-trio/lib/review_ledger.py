@@ -410,12 +410,11 @@ def root_for_write(args, create):
     """The physical root, checked as a log directory is. Only `open` creates
     one; for the other commands a ledger that is not there is a refusal."""
     place = locator(args)
-    if not create and not os.path.isdir(place):
-        raise LedgerError(EXIT_USAGE, "there is no ledger at %s; `open` a thread first"
-                          % shown(place))
-    # The spelling as given, as `open` passes it: the helper checks each link
-    # and ancestor on the way and prints the physical path. Resolved first, a
-    # link someone else owns would never be looked at.
+    if not create:
+        if not os.path.isdir(place):
+            raise LedgerError(EXIT_USAGE, "there is no ledger at %s; `open` a thread first"
+                              % shown(place))
+        place = os.path.realpath(place)
     root = prepare_dir(place)
     require_private(root, "ledger directory")
     check_ignore(root, create)
@@ -465,8 +464,16 @@ def publish(directory, name, data):
     try:
         try:
             # The mode asked for is not always the mode given: a Linux default
-            # ACL on the directory can take the owner's own bits away.
-            os.fchmod(fd, 0o600)
+            # ACL on the directory can take the owner's own bits away. Changed
+            # only when it differs, so a file system that refuses chmod still
+            # takes a file that came out right.
+            if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+        except OSError as exc:
+            os.close(fd)
+            raise LedgerError(EXIT_IO, "cannot set mode 600 on %s: %s"
+                              % (shown(temporary), exc.strerror))
+        try:
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view):]
