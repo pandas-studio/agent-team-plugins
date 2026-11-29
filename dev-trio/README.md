@@ -659,6 +659,7 @@ of written by hand. It stores records and nothing else: which findings are fresh
 unit they land in and which fix caused them stay your count.
 
 ```bash
+export DEV_TRIO_LOG_DIR="$HOME/.dev-trio/log"   # the wrapper's run files, kept, outside the checkout
 out=$(mktemp -d) || exit   # private (0700); it follows TMPDIR, which must be outside the checkout
 ask-reviewer.sh --summary -- 'focus' > "$out/summary.json" 2> "$out/review.err"; status=$?
 review-ledger.sh open auth-rework-code --title 'Code review of the auth rework'
@@ -671,11 +672,11 @@ review-ledger.sh recall -- 'src/agent.py'
 The summary can hold the reviewer's whole final message, and your shell creates both files
 before the wrapper can set a umask of its own. Send them to a private directory outside the
 checkout, where `git add -A` cannot pick them up. Delete them only after `record` has
-succeeded: when it fails, `$out/summary.json` is what you retry with. The wrapper's own run
-files (transcript, final, result) go to `$PWD/.dev-trio/log` unless `DEV_TRIO_LOG_DIR`
-names another place. This repository ignores `.dev-trio/`; in one that does not, set
-`DEV_TRIO_LOG_DIR` to a private directory outside the checkout, and keep it for as long as
-you want a record's `paths.log` to lead somewhere.
+succeeded: when it fails, `$out/summary.json` is what you retry with. Without
+`DEV_TRIO_LOG_DIR` the wrapper writes its transcript, final and result under
+`$PWD/.dev-trio/log`, which only a repository with an ignore rule for it (this one has
+`.dev-trio/log/`) keeps out of `git add -A`. Keep that directory for as long as you want a
+record's `paths.log` to lead somewhere.
 
 | Command | What it does |
 |---|---|
@@ -732,8 +733,10 @@ another record.
 - A damaged file (cut short, edited, or copied in from another thread) is named and never
   used or overwritten. Move it out of the ledger, then put back what it held:
   - a damaged `*.record.json`: run `record` again with the summary;
-  - a damaged `*.void.json`: run `void` again for that record, with the reason if you can
-    still read it. Until you do, the record is back in `recall`;
+  - a damaged `*.void.json`: its record is named as well ("its void marker is damaged"),
+    and that record is sound. Leave it in place, move only the marker out, and run `void`
+    again for the record, with the old reason if you can still read it. Until you do, the
+    record is back in `recall`;
   - a damaged `thread.json`: run `open` again for the thread, with its title.
 - A thread directory with no `thread.json` (an `open` that was killed): run `open` again.
 - A leftover `*.tmp`: delete it. No command reads one.

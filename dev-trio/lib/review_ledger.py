@@ -814,7 +814,7 @@ def cmd_record(args):
         raise LedgerError(EXIT_SOURCE, "not recorded: the record would be %d bytes, over "
                           "the 1 MiB the ledger reads back" % len(data))
     file_path = os.path.join(path, record_id + RECORD_SUFFIX)
-    files = files_without_damage(path, name, record_id)
+    files_without_damage(path, name, record_id)
     created = publish(path, record_id + RECORD_SUFFIX, data)
     if not created:
         old = existing(file_path, "record", name)
@@ -824,19 +824,6 @@ def cmd_record(args):
     emit(record_id)
     if not created:
         emit("note: this record already existed; nothing changed")
-    # Read again after the link: a record of the same run that another session
-    # linked while this one was writing is then seen by whichever links last.
-    files = ThreadFiles(path, name)
-    files.records.setdefault(record_id, record)
-    if record_id in files.duplicates():
-        source = inputs["source"]
-        for other, record in files.ordered():
-            other_source = record["inputs"]["source"]
-            if (other != record_id and other not in files.voids
-                    and other_source["result_path"] == source["result_path"]
-                    and other_source["result_sha256"] == source["result_sha256"]):
-                emit("note: the same run is also recorded as %s (round %d); "
-                     "void the wrong one" % (other, record["inputs"]["round"]))
     return 0
 
 
@@ -867,6 +854,9 @@ def cmd_void(args):
     return 0
 
 
+RECORD_HEADER = ("round", "record", "model", "verdict", "blocker", "major", "minor", "flags")
+
+
 def cmd_show(args):
     root = root_for_read(args)
     if args.thread is None:
@@ -890,14 +880,16 @@ def cmd_show(args):
         return EXIT_SOURCE if unread else 0
     name = thread_name(args.thread)
     path = open_thread_path(root, name)
+    record_id = None if args.record is None else record_id_arg(args.record)
     try:
         files = ThreadFiles(path, name)
     except OSError as exc:
         # An incomplete read, like an unread thread in the scan of them all.
+        if record_id is None:
+            emit(*RECORD_HEADER)
         report_unread([(name, "it could not be listed (%s)" % exc.strerror)])
         return EXIT_SOURCE
-    if args.record is not None:
-        record_id = record_id_arg(args.record)
+    if record_id is not None:
         damage = files.damage_for(record_id)
         for file_name, reason in damage:
             warn("damaged, not used: %s/%s: %s" % (name, shown(file_name), reason))
@@ -910,7 +902,7 @@ def cmd_show(args):
                                     indent=2, sort_keys=True) + "\n")
         return 0
     duplicates = files.duplicates()
-    emit("round", "record", "model", "verdict", "blocker", "major", "minor", "flags")
+    emit(*RECORD_HEADER)
     for record_id, record in files.ordered():
         result = record["result"]
         if result.get("status") == "ok":

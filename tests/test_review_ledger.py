@@ -803,7 +803,8 @@ class VoidAndFlagTests(LedgerCase):
         first = self.recorded(doc, round_number=2)
         second = self.record(doc, round_number=3)
         self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertIn("also recorded as %s (round 2)" % first, second.stdout)
+        # record says nothing about it: show and recall are where it is flagged.
+        self.assertEqual(second.stdout.splitlines(), [second.stdout.splitlines()[0]])
         rows = self.rows(self.cmd("show", "--thread", "gate"))[1:]
         self.assertEqual([row[7] for row in rows], ["duplicate-source"] * 2)
         recall = self.rows(self.cmd("recall", "--", "twice"))[:-1]
@@ -1515,13 +1516,18 @@ class RefusalTests(LedgerCase):
             self.assertIn("not read: other", named[2])
             self.assertIn("findings matched 0, records searched 0, threads searched 0",
                           named[1])
-            for extra in ((), ("--record", STEM + ".0123456789ab")):
-                with self.subTest(show=extra):
-                    shown = self.run_main("show", "--ledger-dir", ledger, "--thread", "other",
-                                          *extra)
-                    self.assertEqual(shown[0], 3, shown[2])
-                    self.assertIn("not read: other", shown[2])
-                    self.assertEqual(shown[1], "")
+            table = self.run_main("show", "--ledger-dir", ledger, "--thread", "other")
+            self.assertEqual(table[0], 3, table[2])
+            self.assertIn("not read: other", table[2])
+            self.assertEqual(table[1].splitlines(), ["\t".join(LEDGER.RECORD_HEADER)])
+            one = self.run_main("show", "--ledger-dir", ledger, "--thread", "other",
+                                "--record", STEM + ".0123456789ab")
+            self.assertEqual(one[0], 3, one[2])
+            self.assertIn("not read: other", one[2])
+            self.assertEqual(one[1], "")
+            malformed = self.run_main("show", "--ledger-dir", ledger, "--thread", "other",
+                                      "--record", "no-hex")
+            self.assertEqual(malformed[0], 2, malformed[2])
 
     def test_a_query_and_a_title_are_read_as_utf8_in_every_locale(self):
         self.open()
@@ -1559,29 +1565,6 @@ class RefusalTests(LedgerCase):
                 self.assertNotIn(b"\x1b", result.stdout + result.stderr)
                 self.assertNotIn(b"a.py:1", result.stdout)
                 self.assertIn(b"run_stem does not have the form", result.stderr)
-
-    def test_a_record_linked_by_another_session_mid_write_is_noted(self):
-        self.open()
-        doc = self.finding_summary("a.py:1 — raced")
-        summary = str(self.summary_file(doc))
-        real_publish = LEDGER.publish
-        raced = []
-
-        def other_session_first(path, file_name, data):
-            # The other round is linked after this command scanned the thread
-            # and before its own link: only a read after the link can see it.
-            if file_name.endswith(LEDGER.RECORD_SUFFIX) and not raced:
-                raced.append(self.recorded(doc, round_number=1))
-            return real_publish(path, file_name, data)
-
-        with mock.patch.object(LEDGER, "publish", other_session_first):
-            code, out, err = self.run_main(
-                "record", "--ledger-dir", str(self.ledger), "--thread", "gate", "--round", "2",
-                "--summary", summary, "--exit-status", "0")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(raced), 1)
-        self.assertEqual(len(self.record_files()), 2)
-        self.assertIn("also recorded as %s (round 1)" % raced[0], out)
 
     def test_the_summary_is_opened_once_and_its_first_bytes_are_recorded(self):
         self.open()
