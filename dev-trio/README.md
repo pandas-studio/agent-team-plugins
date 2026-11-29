@@ -659,18 +659,19 @@ of written by hand. It stores records and nothing else: which findings are fresh
 unit they land in and which fix caused them stay your count.
 
 ```bash
-out=$(mktemp -d)   # private (0700) and outside the checkout
+out=$(mktemp -d) || exit   # private (0700); it follows TMPDIR, which must be outside the checkout
 ask-reviewer.sh --summary -- 'focus' > "$out/summary.json" 2> "$out/review.err"; status=$?
 review-ledger.sh open auth-rework-code --title 'Code review of the auth rework'
-review-ledger.sh record --thread auth-rework-code --round 1 --summary "$out/summary.json" --exit-status "$status"
+review-ledger.sh record --thread auth-rework-code --round 1 --summary "$out/summary.json" --exit-status "$status" &&
+  rm -r "$out"             # only when the record exists
 review-ledger.sh show --thread auth-rework-code
 review-ledger.sh recall -- 'src/agent.py'
-rm -r "$out"       # once the record exists
 ```
 
-The summary holds the reviewer's whole final message, and your shell creates both files
+The summary can hold the reviewer's whole final message, and your shell creates both files
 before the wrapper can set a umask of its own. Send them to a private directory outside the
-checkout, where `git add -A` cannot pick them up, and delete them once the record exists.
+checkout, where `git add -A` cannot pick them up. Delete them only after `record` has
+succeeded: when it fails, `$out/summary.json` is what you retry with.
 
 | Command | What it does |
 |---|---|
@@ -706,8 +707,9 @@ one ledger and it outlives them.
 
 **Privacy.** The ledger holds review text, so its directories get the checks a log
 directory gets (owner, group and other write on every ancestor, and on macOS the ACL
-check), and each must be yours with mode `0700`. A directory that fails is refused with the
-`chmod` to run; nothing is repaired for you. Under a Linux default ACL the first `open` can
+check), and each must be yours with permission bits `0700`; a setgid bit inherited from the
+parent directory is not looked at. A directory that fails is refused with the `chmod` to
+run; nothing is repaired for you. Under a Linux default ACL the first `open` can
 create the ledger directory group-writable and then refuse it, leaving it empty: run the
 `chmod 700` and `open` again. Files are `0600` whatever your umask. The
 `.gitignore` keeps the ledger out of `git add -A` in a repository whose own ignore file
@@ -743,6 +745,14 @@ another record.
 - The record holds the result, the model and the three paths. It does not hold the focus,
   the attachments or the final's text; `paths.log` and `paths.final` point at them while
   the log directory lasts.
+- The tool names every file and directory of a ledger, and one that is renamed by hand is
+  outside what it promises. A record or a void marker renamed in case only is reported as
+  damaged, and `show` lists what it does not recognize; nothing more is promised for a
+  ledger that was rearranged by hand.
+- `record` and `void` look at the thread directory before and after the directory checks.
+  If you move or replace that directory later, while the command is still running, the
+  file can land in the replacement. Nobody else can do that: the directory is yours alone.
+- A title, a void reason and the text given to `recall` are read as UTF-8.
 - The round number is your label. Nothing checks it.
 - Nothing is fsynced, as nothing is in the wrappers' own files. A file a crash cut short is
   reported as damaged.

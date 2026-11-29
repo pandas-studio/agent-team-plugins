@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1331,6 +1332,18 @@ class RefusalTests(LedgerCase):
         self.assertEqual((one.returncode, one.stdout), (3, ""))
         self.assertIn(moved.name, one.stderr)
         self.assertEqual(self.record(second).returncode, 4)
+        # And for a suffix renamed in case only: the marker is still read and
+        # found misnamed, and its record is damage, not an active record.
+        last = self.recorded(self.finding_summary("a.py:9 — suffix", stem="reviewer-s-3"))
+        self.assertEqual(self.cmd("void", "--thread", "gate", "--record", last,
+                                  "--reason", "x").returncode, 0)
+        (thread / (last + ".void.json")).rename(thread / (last + ".VOID.JSON"))
+        recall = self.cmd("recall", "--include-void", "--", "suffix")
+        self.assertEqual(recall.returncode, 3, recall.stderr)
+        self.assertNotIn("a.py:9", recall.stdout)
+        self.assertIn(last + ".VOID.JSON", recall.stderr)
+        self.assertEqual(self.cmd("void", "--thread", "gate", "--record", last,
+                                  "--reason", "y").returncode, 4)
 
     def test_a_stored_result_of_other_types_is_damage(self):
         self.open()
@@ -1364,9 +1377,12 @@ class RefusalTests(LedgerCase):
             return subprocess.run([str(SHIM), *args], cwd=self.root, env=self.env,
                                   capture_output=True, timeout=60)
 
-        usage = raw("show", "--ledger-dir", str(self.ledger), "--", "x\x1b[2Ky")
+        plain = raw("show", "--ledger-dir", str(self.ledger), "--", "x")
+        usage = raw("show", "--ledger-dir", str(self.ledger), "--", "x\x1b[2Ky\nsecond\tline")
         self.assertEqual(usage.returncode, 2, usage.stderr)
-        self.assertIn(b"x\\u001b[2Ky", usage.stderr)
+        self.assertIn(b"x\\u001b[2Ky\\u000asecond\\u0009line", usage.stderr)
+        # The same number of lines as for an argument with nothing in it.
+        self.assertEqual(usage.stderr.count(b"\n"), plain.stderr.count(b"\n"))
         loose = self.root / "lo\x1b[2Kose\rdir"
         loose.mkdir(mode=0o755)
         refusal = raw("show", "--ledger-dir", str(loose))
@@ -1376,19 +1392,40 @@ class RefusalTests(LedgerCase):
         for result in (usage, refusal):
             self.assertEqual([byte for byte in result.stderr
                               if (byte < 0x20 and byte != 0x0A) or byte == 0x7F], [])
+        # A repair command is given only where it is the command to run:
+        # escaping a quoted path that holds a backslash would name another path.
+        odd = self.root / "back\\slash"
+        odd.mkdir(mode=0o755)
+        said = raw("show", "--ledger-dir", str(odd)).stderr.decode()
+        self.assertIn("run chmod 700 on that directory", said)
+        self.assertNotIn("run: chmod", said)
+        tidy = self.root / "tidy"
+        tidy.mkdir(mode=0o755)
+        said = raw("show", "--ledger-dir", str(tidy)).stderr.decode()
+        self.assertIn("run: chmod 700 " + shlex.quote(str(tidy)), said)
 
-    def test_a_closed_stdout_is_exit_1_not_a_traceback(self):
+    def test_a_stdout_that_cannot_be_written_is_exit_1_not_a_traceback(self):
         self.open()
-        for args in (("show",), ("open", "second")):
-            with self.subTest(args[0]):
-                result = subprocess.run(
-                    ["bash", "-c", '"$@" >&-', "_", str(SHIM), args[0], "--ledger-dir",
-                     str(self.ledger), *args[1:]],
-                    cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
+
+        def shell(redirect, *args):
+            return subprocess.run(["bash", "-c", '"$@" ' + redirect, "_", str(SHIM), *args],
+                                  cwd=self.root, env=self.env, capture_output=True, text=True,
+                                  timeout=60)
+
+        for args in (("show", "--ledger-dir", str(self.ledger)),
+                     ("open", "--ledger-dir", str(self.ledger), "second"), ("--help",)):
+            with self.subTest(closed=args[0]):
+                result = shell(">&-", *args)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("usage:", result.stderr)
                 self.assertIn("stdout is closed", result.stderr)
         self.assertFalse((self.ledger / "second").exists())
+        unwritable = shell("1</dev/null", "show", "--ledger-dir", str(self.ledger))
+        self.assertEqual(unwritable.returncode, 1, unwritable.stderr)
+        self.assertIn("cannot write to stdout", unwritable.stderr)
+        self.assertNotIn("Exception ignored", unwritable.stderr)
+        self.assertNotIn("Traceback", unwritable.stderr)
 
     @unittest.skipIf(os.getuid() == 0, "root reads any file")
     def test_an_ignore_file_that_cannot_be_read_is_a_refusal(self):
@@ -1417,6 +1454,120 @@ class RefusalTests(LedgerCase):
         self.assertIn(".tmp", left.stderr)
         rows = self.rows(self.cmd("show", "--thread", "gate"))
         self.assertEqual([row[0] for row in rows], ["round", "1", "leftover"])
+
+    def test_a_locator_must_lead_to_a_directory_as_it_is_spelled(self):
+        self.open()
+        summary = str(self.summary_file(summary_doc()))
+        (self.root / "plain file").write_text("x")
+        through_file = str(self.root / "plain file" / ".." / "the ledger")
+        through_nothing = str(self.root / "no such place" / ".." / "the ledger")
+        commands = (("show",), ("recall", "--", "x"),
+                    ("record", "--thread", "gate", "--round", "1", "--summary", summary,
+                     "--exit-status", "0"),
+                    ("void", "--thread", "gate", "--record", STEM + "." + "0" * 12,
+                     "--reason", "x"))
+        for label, place in (("a file", through_file), ("nothing", through_nothing)):
+            for args in commands + ((("open", "second"),) if label == "a file" else ()):
+                with self.subTest(through=label, command=args[0]):
+                    result = self.run_ledger(args[0], "--ledger-dir", place, *args[1:])
+                    self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.record_files(), [])
+        self.assertFalse((self.ledger / "second").exists())
+        self.assertFalse((self.root / "no such place").exists())
+
+    def test_an_entry_that_vanishes_during_a_scan_is_unread_not_fatal(self):
+        self.open("good")
+        self.open("other")
+        self.recorded(self.finding_summary("a.py:1 — needle"), thread="good")
+        self.recorded(self.finding_summary("b.py:1 — needle", stem="reviewer-t-2"), thread="other")
+        ledger = str(self.ledger)
+        real_listdir = os.listdir
+
+        def phantom(place="."):
+            names = real_listdir(place)
+            return names + ["ghost"] if str(place) == ledger else names
+
+        with mock.patch.object(LEDGER.os, "listdir", phantom):
+            for command in (("recall", "--ledger-dir", ledger, "--", "needle"),
+                            ("show", "--ledger-dir", ledger)):
+                code, out, err = self.run_main(*command)
+                self.assertEqual(code, 3, err)
+                self.assertIn("not read: ghost", err)
+        code, out, err = self.run_main("recall", "--ledger-dir", ledger, "--", "needle")
+        self.assertEqual(code, 0, err)
+        self.assertIn("findings matched 2", out)
+        real_files = LEDGER.ThreadFiles
+
+        def failing(place, name):
+            if name == "other":
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), place)
+            return real_files(place, name)
+
+        with mock.patch.object(LEDGER, "ThreadFiles", failing):
+            code, out, err = self.run_main("recall", "--ledger-dir", ledger, "--", "needle")
+            self.assertEqual(code, 3, err)
+            self.assertIn("not read: other", err)
+            self.assertIn("findings matched 1, records searched 1, threads searched 1", out)
+            self.assertIn("root entries not read 1", out)
+            named = self.run_main("recall", "--ledger-dir", ledger, "--thread", "other",
+                                  "--", "needle")
+            self.assertEqual(named[0], 1, named[2])
+
+    def test_a_query_and_a_title_are_read_as_utf8_in_every_locale(self):
+        self.open()
+        self.recorded(self.finding_summary("b.py:1 — 한글 needle"))
+        # Python's own UTF-8 mode and locale coercion are off: on Linux it then
+        # decodes arguments as ASCII with escapes, and the module has to undo it.
+        hostile = dict(self.env, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        recall = self.cmd("recall", "--", "한글", env=hostile)
+        self.assertEqual(recall.returncode, 0, recall.stderr)
+        self.assertIn("findings matched 1", recall.stdout)
+        opened = self.cmd("open", "korean", "--title", "한글 제목", env=hostile)
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        self.assertIn(["korean", "한글 제목"],
+                      [[row[0], row[3]] for row in self.rows(self.cmd("show"))])
+
+    def test_a_stored_id_of_another_form_is_damage_and_is_never_printed_raw(self):
+        thread = self.open()
+        record_id = self.recorded(self.finding_summary("a.py:1 — formed"))
+        path = thread / (record_id + ".record.json")
+        stored = json.loads(path.read_text())
+        del stored["self_sha256"]
+        stem = "evil\x1b[2Kstem"
+        stored["inputs"]["source"]["run_stem"] = stem
+        stored["inputs_sha256"] = LEDGER.digest(stored["inputs"])
+        stored["record_id"] = stem + "." + stored["inputs_sha256"][:12]
+        path.unlink()
+        forged = thread / (stored["record_id"] + ".record.json")
+        forged.write_bytes(LEDGER.file_bytes(LEDGER.sealed(stored)))
+        for args in (("show", "--thread", "gate"), ("recall", "--", "formed")):
+            with self.subTest(args[0]):
+                result = subprocess.run(
+                    [str(SHIM), args[0], "--ledger-dir", str(self.ledger), *args[1:]],
+                    cwd=self.root, env=self.env, capture_output=True, timeout=60)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertNotIn(b"\x1b", result.stdout + result.stderr)
+                self.assertNotIn(b"a.py:1", result.stdout)
+                self.assertIn(b"run_stem does not have the form", result.stderr)
+
+    def test_record_reads_the_thread_once(self):
+        self.open()
+        doc = self.finding_summary("a.py:1 — once")
+        self.recorded(doc, round_number=1)
+        scans = []
+        real_files = LEDGER.ThreadFiles
+
+        def counting(place, name):
+            scans.append(name)
+            return real_files(place, name)
+
+        with mock.patch.object(LEDGER, "ThreadFiles", counting):
+            code, out, err = self.run_main(
+                "record", "--ledger-dir", str(self.ledger), "--thread", "gate", "--round", "2",
+                "--summary", str(self.summary_file(doc)), "--exit-status", "0")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(scans, ["gate"])
+        self.assertIn("also recorded as", out)
 
 
 if __name__ == "__main__":

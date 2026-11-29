@@ -252,17 +252,24 @@ def load_published(path, kind, thread):
         _member(obj, "reason", str)
         _member(obj, "voided_at", str)
         location = _member(obj, "thread", str)
-        expected_name = _member(obj, "record_id", str) + VOID_SUFFIX
+        marker_id = _member(obj, "record_id", str)
+        if not RECORD_ID_RE.fullmatch(marker_id):
+            raise Damaged("record_id does not have the form of a record id")
+        expected_name = marker_id + VOID_SUFFIX
     else:
         inputs = _member(obj, "inputs", dict)
         location = _member(inputs, "thread", str)
         _member(inputs, "round", int)
         source = _member(inputs, "source", dict)
         run_stem = _member(source, "run_stem", str)
+        if not STEM_RE.fullmatch(run_stem):
+            raise Damaged("run_stem does not have the form of a run stem")
         _member(source, "result_path", str)
         _member(source, "result_sha256", str)
         inputs_sha256 = _member(obj, "inputs_sha256", str)
         record_id = _member(obj, "record_id", str)
+        if not RECORD_ID_RE.fullmatch(record_id):
+            raise Damaged("record_id does not have the form of a record id")
         _member(obj, "exit_status", int)
         _member(obj, "model", str)
         paths = _member(obj, "paths", dict)
@@ -369,9 +376,16 @@ def private_problem(path):
     if not stat.S_ISDIR(info.st_mode):
         return "it is not a directory"
     mode = stat.S_IMODE(info.st_mode)
+    # The permission bits only. A setgid bit is not looked at: on Linux a
+    # directory inherits it from its parent, and chmod 700 does not clear it.
     if info.st_uid != os.getuid() or mode & 0o777 != 0o700:
-        return ("it is not a directory of yours with mode 700 (mode %03o); run: chmod 700 %s"
-                % (mode, shown(shlex.quote(path))))
+        quoted = shlex.quote(path)
+        # Escaping would change a quoted path that holds a backslash or a
+        # control character, and the command would then name another path.
+        repair = ("run: chmod 700 %s" % quoted if shown(quoted) == quoted
+                  else "run chmod 700 on that directory")
+        return ("it is not a directory of yours with permission bits 700 (mode %03o); %s"
+                % (mode, repair))
     return None
 
 
@@ -382,9 +396,12 @@ def require_private(path, what):
 
 
 def root_for_read(args):
-    root = os.path.realpath(locator(args))
-    if not os.path.isdir(root):
-        raise LedgerError(EXIT_USAGE, "there is no ledger at %s" % shown(root))
+    place = locator(args)
+    # The spelling as given: realpath alone would drop "x/.." even where x is a
+    # file, or is not there, and reach a directory the path does not lead to.
+    if not os.path.isdir(place):
+        raise LedgerError(EXIT_USAGE, "there is no ledger at %s" % shown(place))
+    root = os.path.realpath(place)
     require_private(root, "ledger directory")
     return root
 
@@ -394,10 +411,10 @@ def root_for_write(args, create):
     one; for the other commands a ledger that is not there is a refusal."""
     place = locator(args)
     if not create:
-        place = os.path.realpath(place)
         if not os.path.isdir(place):
             raise LedgerError(EXIT_USAGE, "there is no ledger at %s; `open` a thread first"
                               % shown(place))
+        place = os.path.realpath(place)
     root = prepare_dir(place)
     require_private(root, "ledger directory")
     check_ignore(root, create)
@@ -510,7 +527,11 @@ def list_root(root):
     for entry in sorted(os.listdir(root)):
         if entry == IGNORE_NAME:
             continue
-        info = os.lstat(os.path.join(root, entry))
+        try:
+            info = os.lstat(os.path.join(root, entry))
+        except OSError as exc:
+            unread.append((entry, "it could not be looked at (%s)" % exc.strerror))
+            continue
         if stat.S_ISREG(info.st_mode):
             leftovers.append(entry)
         elif stat.S_ISLNK(info.st_mode):
@@ -565,9 +586,12 @@ class ThreadFiles(object):
         for entry in sorted(os.listdir(path)):
             if entry == THREAD_FILE:
                 continue
-            if entry.endswith(RECORD_SUFFIX):
+            # Suffixes are matched without case: a file renamed in case only
+            # is then read, found misnamed and reported, not passed over.
+            folded = entry.casefold()
+            if folded.endswith(RECORD_SUFFIX):
                 kind, target = "record", self.records
-            elif entry.endswith(VOID_SUFFIX):
+            elif folded.endswith(VOID_SUFFIX):
                 kind, target = "void", markers
             else:
                 self.leftovers.append(entry)
@@ -608,7 +632,8 @@ class ThreadFiles(object):
         found = []
         for file_name, reason in self.damaged:
             for suffix in (RECORD_SUFFIX, VOID_SUFFIX):
-                if file_name.endswith(suffix) and file_name[:-len(suffix)].casefold() == wanted:
+                if (file_name.casefold().endswith(suffix)
+                        and file_name[:-len(suffix)].casefold() == wanted):
                     found.append((file_name, reason))
         return found
 
@@ -617,7 +642,7 @@ class ThreadFiles(object):
         ids = set()
         for file_name, _reason in self.damaged:
             for suffix in (RECORD_SUFFIX, VOID_SUFFIX):
-                if file_name.endswith(suffix):
+                if file_name.casefold().endswith(suffix):
                     ids.add(file_name[:-len(suffix)].casefold())
         return sorted(ids)
 
@@ -780,15 +805,16 @@ def cmd_record(args):
                          "result_sha256": digest(result)}}
     inputs_sha256 = digest(inputs)
     record_id = stem + "." + short_id(inputs_sha256)
-    data = file_bytes(sealed({
+    record = sealed({
         "schema_version": 1, "record_id": record_id, "inputs": inputs,
         "inputs_sha256": inputs_sha256, "exit_status": args.exit_status, "model": model,
-        "paths": paths, "result": result, "recorded_at": now()}))
+        "paths": paths, "result": result, "recorded_at": now()})
+    data = file_bytes(record)
     if len(data) > READ_MAX:
         raise LedgerError(EXIT_SOURCE, "not recorded: the record would be %d bytes, over "
                           "the 1 MiB the ledger reads back" % len(data))
     file_path = os.path.join(path, record_id + RECORD_SUFFIX)
-    files_without_damage(path, name, record_id)
+    files = files_without_damage(path, name, record_id)
     created = publish(path, record_id + RECORD_SUFFIX, data)
     if not created:
         old = existing(file_path, "record", name)
@@ -798,7 +824,9 @@ def cmd_record(args):
     emit(record_id)
     if not created:
         emit("note: this record already existed; nothing changed")
-    files = ThreadFiles(path, name)
+    # The thread as it was read before the write, with this record in it: one
+    # scan per command.
+    files.records.setdefault(record_id, record)
     if record_id in files.duplicates():
         source = inputs["source"]
         for other, record in files.ordered():
@@ -846,9 +874,13 @@ def cmd_show(args):
         opened, unread, leftovers = list_root(root)
         emit("thread", "opened", "records", "title")
         for name, obj in opened:
-            count = sum(1 for entry in os.listdir(os.path.join(root, name))
-                        if entry.endswith(RECORD_SUFFIX))
-            emit(name, shown(obj["opened_at"]), str(count), shown(obj["title"]))
+            try:
+                count = str(sum(1 for entry in os.listdir(os.path.join(root, name))
+                                if entry.casefold().endswith(RECORD_SUFFIX)))
+            except OSError as exc:
+                count = "?"
+                unread.append((name, "it could not be listed (%s)" % exc.strerror))
+            emit(name, shown(obj["opened_at"]), count, shown(obj["title"]))
         for entry, reason in unread:
             emit("unread", shown(entry), reason)
         for entry in leftovers:
@@ -906,9 +938,16 @@ def cmd_recall(args):
     else:
         opened, unread, _leftovers = list_root(root)
         names = [name for name, _obj in opened]
-    matched = searched = skipped_void = skipped_failed = skipped_damaged = 0
+    matched = searched = threads = skipped_void = skipped_failed = skipped_damaged = 0
     for name in names:
-        files = ThreadFiles(os.path.join(root, name), name)
+        try:
+            files = ThreadFiles(os.path.join(root, name), name)
+        except OSError as exc:
+            if args.thread is not None:
+                raise
+            unread.append((name, "it could not be listed (%s)" % exc.strerror))
+            continue
+        threads += 1
         duplicates = files.duplicates()
         skipped_damaged += len(files.damaged_ids())
         report_damage(name, files)
@@ -935,7 +974,7 @@ def cmd_recall(args):
     emit("searched: findings matched %d, records searched %d, threads searched %d, "
          "skipped void %d, skipped failed attempts %d, skipped damaged %d, "
          "root entries not read %d"
-         % (matched, searched, len(names), skipped_void, skipped_failed,
+         % (matched, searched, threads, skipped_void, skipped_failed,
             skipped_damaged, len(unread)))
     return EXIT_SOURCE if skipped_damaged or unread else 0
 
@@ -954,10 +993,16 @@ def bounded_int(low, high):
 class Parser(argparse.ArgumentParser):
     """argparse echoes what it could not parse, and that is caller text too."""
 
+    def error(self, message):
+        # One escaped line, like every other refusal: the message can hold an
+        # argument, its newlines included.
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, "%s: error: %s\n" % (self.prog, shown(message)))
+
     def _print_message(self, message, file=None):
         stream = file or sys.stderr
         if message and stream is not None:
-            stream.write("\n".join(shown(line) for line in message.split("\n")))
+            stream.write(message)
 
 
 def build_parser():
@@ -1020,32 +1065,48 @@ def main(argv=None):
         # is written as an escape instead of failing the command.
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    args = build_parser().parse_args(argv)
     if sys.stdout is None:
+        # Before the arguments are parsed: --help writes to stdout as well.
         warn("stdout is closed, so nothing was done")
         return EXIT_IO
+    args = build_parser().parse_args(argv)
+    for name in ("title", "reason", "text"):
+        value = getattr(args, name, None)
+        if isinstance(value, str):
+            # The bytes the caller typed, read as UTF-8 whatever the locale.
+            # Where Python decoded them as escapes, a query would be compared
+            # as escapes and match nothing.
+            try:
+                setattr(args, name, os.fsencode(value).decode("utf-8", "surrogateescape"))
+            except UnicodeError:
+                pass
     try:
         code = args.run(args)
-        # Inside the boundary: output that cannot be written is exit 1 here,
-        # not a traceback when the interpreter exits.
-        sys.stdout.flush()
-        return code
     except LedgerError as exc:
         warn(exc.message)
-        return exc.code
+        code = exc.code
     except BrokenPipeError:
-        # The reader went away. Point stdout at nothing, so the interpreter's
-        # own flush at exit has nowhere to fail.
-        try:
-            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        except (OSError, ValueError):
-            pass
-        return EXIT_IO
+        code = EXIT_IO
     except OSError as exc:
         warn("file-system error: %s%s" % (
             exc.strerror or exc,
             ": " + shown(os.fsdecode(exc.filename)) if exc.filename else ""))
+        code = EXIT_IO
+    try:
+        # Output that cannot be written is exit 1 here, not an exception the
+        # interpreter reports when it exits.
+        sys.stdout.flush()
+    except OSError as exc:
+        if not isinstance(exc, BrokenPipeError):
+            warn("cannot write to stdout: %s" % (exc.strerror or exc))
+        # Point stdout at nothing, so the interpreter's own flush at exit has
+        # nowhere to fail.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError, AttributeError):
+            pass
         return EXIT_IO
+    return code
 
 
 if __name__ == "__main__":
