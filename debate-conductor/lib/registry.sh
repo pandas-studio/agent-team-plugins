@@ -40,8 +40,11 @@
 # has no {prompt} (the CLI would run without ever seeing the prompt, #119), or
 # any other prompt_via value is a configuration error (rc 3), as
 # `agent-team-models doctor` reports. For an argv model the template checked is
-# the one that runs: final_args when non-empty (registry_run uses a caller's
-# final file only then, and every wrapper passes one), otherwise args.
+# the one that runs: final_args when non-empty, otherwise args. Which one runs
+# is the caller's final-file argument: registry_run uses final_args only when
+# it is given one (registry_run_native always does), so a caller that passes
+# none, such as ralph-solo's worker, runs args even for a model that defines
+# final_args.
 #
 # Two optional, caller-gated prefixes (built-in agy defines both):
 #   "workspace_args": ["--add-dir", "{cwd}"]      # {cwd} = $REGISTRY_WORKSPACE
@@ -614,21 +617,52 @@ _registry_pick_stdbuf() {
 #
 #   Returns the CLI's own status, or 3 for a configuration error or an argv
 #   prompt that one Linux argument cannot hold (nothing was started).
-registry_run() {
-  local id="$1" prompt="$2" final_file="${3:-}"
+#
+# registry_run_native <model-id> <prompt> <final-file>
+#   registry_run for a caller that has already decided on native capture: the
+#   final_args template runs, and the CLI writes its last message to
+#   final-file. The models config is read on every query, so it may have
+#   changed since that decision (#299). When the template loaded here is not a
+#   native one — empty, or without {final}, which the definition rule does not
+#   require — the call returns 3 and starts nothing, instead of running a CLI
+#   that leaves no answer where the caller will look for one.
+registry_run() { _registry_run_as auto "$@"; }
+registry_run_native() { _registry_run_as native "$@"; }
+
+# _registry_run_as <auto|native> <model-id> <prompt> [final-file]. The mode
+# stays in $1 rather than a local: registry_resolve_command reads an
+# env_command override with ${!name}, so any variable that holds a value at
+# that point is one a model's env_command could resolve to.
+_registry_run_as() {
+  local id="$2" prompt="$3" final_file="${4:-}"
   local workspace="${REGISTRY_WORKSPACE:-}" cli_log="${REGISTRY_CLI_LOG:-}"
   local bin field a line via
   bin="$(registry_resolve_command "$id")" || return $?
   via="$(registry_prompt_via "$id")" || return 3
   registry_check_model "$id" || return 3
   field="args"
-  if [ -n "$final_file" ]; then
-    if registry_has_final "$id"; then
+  case "$1" in
+    auto)
+      if [ -n "$final_file" ]; then
+        if registry_has_final "$id"; then
+          field="final_args"
+        else
+          case $? in 1) ;; *) return 3 ;; esac
+        fi
+      fi
+      ;;
+    native)
+      if [ -z "$final_file" ]; then
+        echo "registry: a native-capture run of model '$id' needs a final file; nothing was started" >&2
+        return 3
+      fi
       field="final_args"
-    else
-      case $? in 1) ;; *) return 3 ;; esac
-    fi
-  fi
+      ;;
+    *)
+      echo "registry: unknown capture mode '$1'; nothing was started" >&2
+      return 3
+      ;;
+  esac
   # Elements arrive NUL-delimited, so one holding a newline stays one (#130).
   # A template may be empty (a stdin CLI with no arguments): every expansion
   # below is ${a[@]+"${a[@]}"}, since bash 3.2 under set -u calls an empty
@@ -637,6 +671,21 @@ registry_run() {
   while IFS= read -r -d '' line; do
     tmpl+=("$line")
   done < <(_registry_model_array "$id" "$field")
+  # The template that runs is the one just loaded, so it decides: a native run
+  # whose template has no {final} would leave its answer nowhere the caller
+  # looks (#299). The scan reuses `a`: a new local would inherit the export
+  # (or readonly) attribute of a caller's variable of that name. It is
+  # cleared first, so an empty template cannot leave a caller's value there.
+  if [ "$1" = native ]; then
+    a=""
+    for a in ${tmpl[@]+"${tmpl[@]}"}; do
+      [ "$a" != "{final}" ] || break
+    done
+    if [ "${a-}" != "{final}" ]; then
+      echo "registry: model '$id' has no final_args template with {final}, so it cannot capture its final natively (its definition has none, or the models config changed after this run chose native capture); nothing was started" >&2
+      return 3
+    fi
+  fi
   # registry_check_model checked the template that normally runs. A caller that
   # gives no final file to a model with final_args selects args instead, and an
   # argv model must carry the prompt there too (#119). Checked before the
@@ -724,7 +773,13 @@ registry_run() {
 # report a CLI that exited 0 and wrote a valid answer without printing anything
 # as a failed run and drop its answer.
 #
+# With ANSWER_PATH, which of the two applies is read once, before the model is
+# started, and that decision holds for the whole call (#299).
+#
 # Returns, in priority order:
+#   3 when, with ANSWER_PATH, the model's definition or its capture mode cannot
+#     be read, or a native run's final_args has no {final} (registry_run_native)
+#     — the model was not started;
 #   the model's exit code, when it is nonzero — an artifact never promotes it;
 #   6 when the model exited 0 but the answer could not be inspected or captured
 #     (the temp file could not be created or written, grep failed, or
@@ -762,7 +817,31 @@ registry_run_answer() {
       echo "registry_run_answer: cannot create a temp file to inspect the answer" >&2
       exit 6
     }
-    registry_run "$@" | tee "$tmp"
+    # Where the answer will be is decided once, before the run, and never read
+    # again (#299): the models config may change while the CLI runs. The
+    # decision is kept in the positional parameters, not a variable that a
+    # model's env_command could resolve to. A native run that can no longer be
+    # one starts nothing (registry_run_native, rc 3).
+    if [ -n "$answer_path" ]; then
+      registry_check_model "$1" || exit 3
+      if registry_has_final "$1"; then
+        set -- "$1" "$2" "$answer_path" native
+      else
+        case $? in 1) ;; *)
+          echo "registry_run_answer: cannot tell where model '$1' would leave its answer; nothing was started" >&2
+          exit 3
+          ;;
+        esac
+        set -- "$1" "$2" "$answer_path" stdout
+      fi
+    else
+      set -- "$1" "$2" "" stdout
+    fi
+    if [ "$4" = native ]; then
+      registry_run_native "$1" "$2" "$3" | tee "$tmp"
+    else
+      registry_run "$1" "$2" | tee "$tmp"
+    fi
     statuses=("${PIPESTATUS[@]}")
     if [ "${statuses[0]}" -ne 0 ]; then
       [ "${statuses[1]}" -eq 0 ] || echo "registry_run_answer: tee also failed (rc=${statuses[1]})" >&2
@@ -774,23 +853,14 @@ registry_run_answer() {
     fi
     # What the answer is, and where to look for it.
     inspect="$tmp"
-    if [ -n "$answer_path" ]; then
-      if registry_has_final "$1"; then
-        inspect="$answer_path"
-      else
-        # Unreadable is not "stdout model": copying the stream there would
-        # overwrite a native answer the CLI may have written (#296).
-        case $? in 1) ;; *)
-          echo "registry_run_answer: cannot tell where model '$1' left its answer" >&2
-          exit 6
-          ;;
-        esac
-        if ! cat "$tmp" > "$answer_path"; then
-          echo "registry_run_answer: could not capture the answer to $answer_path" >&2
-          exit 6
-        fi
-        inspect="$answer_path"
+    if [ "$4" = native ]; then
+      inspect="$answer_path"
+    elif [ -n "$answer_path" ]; then
+      if ! cat "$tmp" > "$answer_path"; then
+        echo "registry_run_answer: could not capture the answer to $answer_path" >&2
+        exit 6
       fi
+      inspect="$answer_path"
     fi
     if [ -n "$answer_path" ] && { [ ! -f "$inspect" ] || [ ! -r "$inspect" ]; }; then
       echo "registry: model '$1' exited 0 without leaving an answer at $inspect — treating as failure (rc=5)" >&2
