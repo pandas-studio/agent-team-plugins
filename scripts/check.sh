@@ -34,8 +34,11 @@ if [ ! -f "$SPEC_VERIFICATION_TEST" ]; then
 fi
 python3 "$SPEC_VERIFICATION_TEST" --check-config
 
+# .dev-trio holds a checkout's own run logs and review ledger: private files
+# that are not source, and a record a crash cut short must not fail this check.
 find_sources() {
-  find "$ROOT" -type f -name "$1" -not -path '*/.venv/*' -not -path '*/.git/*' | sort
+  find "$ROOT" -type f -name "$1" -not -path '*/.venv/*' -not -path '*/.git/*' \
+    -not -path '*/.dev-trio/*' | sort
 }
 
 static_checks() {
@@ -59,8 +62,16 @@ static_checks() {
   fi
 }
 
+# The ledger's tests run in `rest`: on a macOS runner they take minutes (one
+# helper process per ledger command, #339), and in `tests` they pushed that
+# part past its 30-minute CI bound. Their module's load_tests returns nothing
+# while this variable says they run elsewhere.
 root_tests() {
-  python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py'
+  CHECK_SH_LEDGER_TESTS=elsewhere python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py'
+}
+
+ledger_tests() {
+  python3 -m unittest discover -s "$ROOT/tests" -p test_review_ledger.py
 }
 
 plugin_tests() {
@@ -126,6 +137,7 @@ section() {
 
 section rest static_checks
 section tests root_tests
+section rest ledger_tests
 section rest plugin_tests
 section smoke smokes
 section rest spec_verification

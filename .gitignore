@@ -8,6 +8,7 @@
 # Workspace artifacts that should never live in this repo
 .debate-conductor/log/
 .dev-trio/log/
+.dev-trio/ledger/
 .ralph-trio/
 .spec-trio/
 .agent-team/
