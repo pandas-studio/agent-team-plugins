@@ -174,7 +174,7 @@ QUESTION_Q=$(printf '%q' 'the research question')
 for name in QUERY env_name; do
   e317_run researcher claude "$name" missing "$name=$S/override" E317_FAIL=1 > /dev/null
   assert_ok grep -Fq "read-only setup check" "$S/err"
-  assert_ok grep -Fq " $name=$S/override" "$S/err"
+  assert_ok grep -Fq " $name=$(printf '%q' "$S/override")" "$S/err"
   assert_ok absent -F "$QUESTION_Q" "$S/err"
   assert_ok absent -F 'env_name=env_name' "$S/err"
   e317_run researcher claude "$name" missing E317_FAIL=1 > /dev/null
