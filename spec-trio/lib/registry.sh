@@ -683,9 +683,10 @@ registry_run() { _registry_run_as auto "$@"; }
 registry_run_native() { _registry_run_as native "$@"; }
 
 # _registry_run_as <auto|native> <model-id> <prompt> [final-file]. The mode
-# stays in $1 rather than a local: registry_resolve_command reads an
-# env_command override with ${!name}, so any variable that holds a value at
-# that point is one a model's env_command could resolve to.
+# stays in $1 rather than a local: for a caller without an entry snapshot
+# (#317), registry_resolve_command reads an env_command override with
+# ${!name}, so any variable that holds a value at that point is one a model's
+# env_command could resolve to.
 _registry_run_as() {
   local id="$2" prompt="$3" final_file="${4:-}"
   local workspace="${REGISTRY_WORKSPACE:-}" cli_log="${REGISTRY_CLI_LOG:-}"
