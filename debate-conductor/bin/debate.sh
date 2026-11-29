@@ -164,6 +164,10 @@ PM_HOST="$(debate_conductor_host)" || exit $?
 case "$ROUNDS" in
   ''|*[!0-9]*) echo "ROUNDS must be a positive integer (got: $ROUNDS)" >&2; exit 2 ;;
 esac
+# Decided by the shell's own integer test: past 2^63-1 it fails (rc 2), while
+# arithmetic would wrap the value without a word.
+[ "$ROUNDS" -le 9223372036854775807 ] 2>/dev/null \
+  || { echo "ROUNDS must be at most 9223372036854775807 (got: $ROUNDS)" >&2; exit 2; }
 [ "$ROUNDS" -lt 1 ] && { echo "ROUNDS must be >= 1" >&2; exit 2; }
 
 # In converge mode without an explicit -n, raise the cap from the 4-round
@@ -187,6 +191,18 @@ round_model() {
     crit:0) echo "$PRIMARY_GEN" ;;
     *) echo "round_model: bad combination r=$r role=$role" >&2; exit 1 ;;
   esac
+}
+
+# round_range FIRST LAST: the integers FIRST..LAST, one per line. Not seq: macOS
+# seq prints 1000000 as 1e+06 (#321).
+round_range() {
+  local r="$1"
+  while [ "$r" -le "$2" ]; do
+    echo "$r"
+    # Never step past LAST: at 2^63-1 the increment would wrap.
+    [ "$r" -lt "$2" ] || break
+    r=$((r + 1))
+  done
 }
 
 round_file() {
@@ -393,6 +409,12 @@ else
   START_ROUND=1
   END_ROUND="$ROUNDS"
 fi
+# LAST_ROUND + ROUNDS can wrap past 2^63-1; a range that ends before it starts
+# would run no round and still report success.
+[ "$END_ROUND" -ge "$START_ROUND" ] 2>/dev/null || {
+  echo "debate: cannot schedule rounds $START_ROUND..$END_ROUND (-n $ROUNDS is too large)" >&2
+  exit 2
+}
 # The generator and critic keep their role logs, and the latest-gen.log /
 # latest-crit.log links, in the directory this run settled on. Left to work it
 # out again from AGENT_TEAM and DEBATE_LOG_DIR, they agree for a fresh debate,
@@ -647,7 +669,7 @@ fi
 # the probe to role/model pairs that will actually run in START_ROUND..END_ROUND.
 scheduled_uses() {
   local role="$1" model="$2" r
-  for r in $(seq "$START_ROUND" "$END_ROUND"); do
+  for r in $(round_range "$START_ROUND" "$END_ROUND"); do
     if [ $((r % 2)) -eq 1 ]; then
       [ "$role" = "gen" ] && [ "$(round_model "$r" gen)" = "$model" ] && return 0
     else
@@ -734,7 +756,7 @@ fi
 # round files (GNU `tail -F` drops bytes on an in-place truncate that is
 # rewritten past its old offset) and remains harmless for any external
 # follower of round files.
-for _r in $(seq "$START_ROUND" "$END_ROUND"); do
+for _r in $(round_range "$START_ROUND" "$END_ROUND"); do
   if [ $((_r % 2)) -eq 1 ]; then
     _f="$(round_file "$_r" gen "$(round_model "$_r" gen)")"
   else
@@ -1186,7 +1208,7 @@ trap 'on_signal HUP 129' HUP
 gen_args()  { printf -- "--model %s" "$1"; }
 crit_args() { printf -- "--model %s" "$1"; }
 
-for r in $(seq "$START_ROUND" "$END_ROUND"); do
+for r in $(round_range "$START_ROUND" "$END_ROUND"); do
   if [ $((r % 2)) -eq 1 ]; then
     GEN_MODEL=$(round_model "$r" gen)
     OUT=$(round_file "$r" gen "$GEN_MODEL")
@@ -1266,7 +1288,7 @@ done
 if [ "$UNTIL_CONVERGED" = "1" ]; then
   if [ -n "$CONVERGED" ]; then
     if [ "$CONVERGED" -lt "$END_ROUND" ]; then
-      for _r in $(seq $((CONVERGED + 1)) "$END_ROUND"); do
+      for _r in $(round_range $((CONVERGED + 1)) "$END_ROUND"); do
         if [ $((_r % 2)) -eq 1 ]; then
           _f="$(round_file "$_r" gen "$(round_model "$_r" gen)")"
         else
