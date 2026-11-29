@@ -860,6 +860,37 @@ class PrivacyTests(LedgerCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("unsafe log ancestor", result.stderr)
         self.assertFalse((ancestor / "ledger").exists())
+        # The same ancestor on the way to a sound ledger: `record` and `void`
+        # check the path as given, as `open` does, not only where it leads.
+        (ancestor / "link").symlink_to(self.ledger, target_is_directory=True)
+        record_id = self.record_files()[0][:-len(".record.json")]
+        before = sorted(path.name for path in thread.iterdir())
+        for args in (("record", "--thread", "gate", "--round", "2", "--summary",
+                      str(self.summary_file(summary_doc(stem="reviewer-i-2"))),
+                      "--exit-status", "0"),
+                     ("void", "--thread", "gate", "--record", record_id, "--reason", "x")):
+            with self.subTest(through=args[0]):
+                result = self.run_ledger(args[0], "--ledger-dir", str(ancestor / "link"),
+                                         *args[1:])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("unsafe log ancestor", result.stderr)
+        self.assertEqual(sorted(path.name for path in thread.iterdir()), before)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
+                         "needs Linux and setfacl")
+    def test_a_default_acl_that_takes_the_owners_bits_does_not_hide_a_record(self):
+        thread = self.open()
+        grant = subprocess.run(["setfacl", "-d", "-m", "u::---", str(thread)],
+                               capture_output=True, text=True)
+        if grant.returncode != 0:
+            self.skipTest("this file system refuses a default ACL: " + grant.stderr.strip())
+        record_id = self.recorded()
+        void = self.cmd("void", "--thread", "gate", "--record", record_id, "--reason", "x")
+        self.assertEqual(void.returncode, 0, void.stderr)
+        for path in thread.iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
+        shown = self.cmd("show", "--thread", "gate")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
                          "needs Linux and setfacl")
