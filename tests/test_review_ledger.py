@@ -1408,8 +1408,12 @@ class RefusalTests(LedgerCase):
     def test_a_stdout_that_cannot_be_written_is_exit_1_not_a_traceback(self):
         self.open()
 
+        # The shim runs under bash, not through its `#!/usr/bin/env` line:
+        # uutils env (Ubuntu 26.04) reopens a closed stdout on /dev/null
+        # before bash starts, so the program sees a writable stdout and
+        # exits 0. GNU env and macOS env pass the closed descriptor on.
         def shell(redirect, *args):
-            return subprocess.run(["bash", "-c", '"$@" ' + redirect, "_", str(SHIM), *args],
+            return subprocess.run(["bash", "-c", 'bash "$@" ' + redirect, "_", str(SHIM), *args],
                                   cwd=self.root, env=self.env, capture_output=True, text=True,
                                   timeout=60)
 
