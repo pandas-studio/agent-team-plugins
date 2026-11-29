@@ -25,11 +25,14 @@ uv run --project "$RUNTIME" agent-team-graph run \
 업데이트한 뒤에는 setup을 한 번 다시 실행하세요.
 
 - Claude Code: Claude Code가 Bash tool의 PATH에 `bin/`을 넣으므로, skill 안에서는
-  `langgraph-conduct-setup`, `langgraph-conduct status …`처럼 이름만 씁니다. 일반 터미널의 PATH에는
-  들어가지 않으니 거기서는 `'<플러그인 루트>/bin/langgraph-conduct-setup'`처럼 절대 경로로 호출하세요. 단, 설치 경로에 `'`나 `$`가 있으면 Claude Code가 `bin/`을 PATH에 넣지 않습니다
-  (Claude Code 2.1.331에서 측정). 이 경우 skill은 멈추며, 0.1.17부터 그런 경로는 지원하지 않습니다.
-- Antigravity: PATH에 없으므로 `'<플러그인 루트>/bin/langgraph-conduct-setup'`처럼 절대 경로를
-  작은따옴표로 감싸 호출합니다.
+  `langgraph-conduct-setup`, `langgraph-conduct status …`처럼 이름만 씁니다. 단, 설치 경로에 `'`나
+  `$`가 있으면 Claude Code가 `bin/`을 PATH에 넣지 않습니다(Claude Code 2.1.331에서 측정). 이 경우
+  skill은 멈추며, 0.1.17부터 그런 경로는 지원하지 않습니다.
+- Antigravity: PATH에 없으므로 skill이 절대 경로를 작은따옴표 한 단어로 씁니다. 경로 안의 `'`는
+  `'\''`로 적습니다.
+- 일반 터미널: 어느 host의 `bin/`도 PATH에 없습니다. 위의 `RUNTIME`처럼 경로를 변수에 넣고
+  `"$RUNTIME/bin/langgraph-conduct-setup"`처럼 큰따옴표 안에서 변수로 쓰면 경로에 어떤 문자가 있어도
+  한 단어로 전달됩니다.
 
 `--allow-path`는 **저장소 루트 기준** 경로이며 반복 지정할 수 있습니다.
 `--exclude-path`도 저장소 루트 기준·반복 지정이며, 지정한 경로를 범위 검사와 변경
