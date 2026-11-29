@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Run the agent-team-graph CLI from this plugin's uv project. The plugin root is
+# taken from this file's own location, so it never passes through shell source
+# text: any byte in the install path stays data. The caller's working directory
+# is left as it is, because --workspace and --state-dir resolve against it.
+set -u
+root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P && printf x) || {
+  echo "langgraph-conduct: cannot resolve the plugin root from ${BASH_SOURCE[0]}" >&2
+  exit 2
+}
+root=${root%x}
+root=${root%$'\n'}
+exec uv run --project "$root" agent-team-graph "$@"

@@ -2,32 +2,39 @@
 name: conduct
 description: Drive the langgraph-conductor durable runtime — start a bounded planner/researcher/coder/reviewer run against a spec, check its status, and approve or reject the ship interrupt. Use when the user asks to run, resume, inspect, or approve an agent-team graph run.
 disable-model-invocation: true
-allowed-tools: Bash(uv:*) Bash(agent-team-graph:*) Read
+allowed-tools: Bash(langgraph-conduct:*) Bash(langgraph-conduct-setup) Read
 ---
 
 # Drive a langgraph-conductor run
 
-The runtime is this plugin's own root (`${CLAUDE_PLUGIN_ROOT}`), a `uv` project
-invoked with `uv run --project`. It never calls a provider API directly — every
-role goes through the shared `models.json` registry, same as the bash plugins.
+The runtime is this plugin's own `uv` project. Two commands on the plugin's
+`bin/`, which Claude Code puts on the Bash tool's PATH, find it from their own
+location: `langgraph-conduct` runs `uv run --project <plugin root> agent-team-graph`
+with your arguments, and `langgraph-conduct-setup` creates its environment. The
+plugin root never appears in a command you write. If the shell cannot find
+`langgraph-conduct`, stop and tell the user: Claude Code leaves a plugin's `bin/`
+off PATH when its install path contains `'` or `$` (Claude Code 2.1.331). Do not
+build a `uv` command with the path yourself. The runtime never calls a
+provider API directly — every role goes through the shared `models.json`
+registry, same as the bash plugins.
 
 Run every command below **from the user's project directory**, not from the
 plugin root: `--workspace .` and the default `--state-dir .agent-team` are
 resolved against the current directory, so `status`/`resume`/`approve` must
-run from the same directory as `run`. A bare `uv run agent-team-graph` there
-fails with "Failed to spawn" — `--project` is what points `uv` at the runtime.
+run from the same directory as `run`. The wrappers keep the current directory.
 
 ## One-time setup
 
 Requires `uv`. The environment lives in the plugin install directory, so re-run
-this after a plugin update. Finish (approve or reject) any run parked at
+this after a plugin update (before 0.1.17 this step was a `uv sync` line; it
+runs the same `uv sync`). Finish (approve or reject) any run parked at
 approval before updating: a newer version may compute the change digest
 differently, and the parked run then stops as `needs-human` — start a new run.
 Runs started before 0.1.7 have no filesystem baseline: resuming, approving or
 rejecting one records `needs-human` without calling a role.
 
 ```bash
-uv sync --project "${CLAUDE_PLUGIN_ROOT}" --frozen --python 3.12
+langgraph-conduct-setup
 ```
 
 ## Start a run
@@ -38,7 +45,7 @@ Every argument below is required except `--max-attempts`, `--strict-ignored`,
 coder changes outside it fails the gate.
 
 ```bash
-uv run --project "${CLAUDE_PLUGIN_ROOT}" agent-team-graph run \
+langgraph-conduct run \
   --project-id demo --workspace . --spec SPEC.md \
   --task 'implement the first vertical slice' \
   --test-command 'pytest -q' \
@@ -64,11 +71,11 @@ other subcommand takes it.
 ## Inspect, resume, approve
 
 ```bash
-uv run --project "${CLAUDE_PLUGIN_ROOT}" agent-team-graph status  --thread-id '<id>'
-uv run --project "${CLAUDE_PLUGIN_ROOT}" agent-team-graph resume  --thread-id '<id>'   # continue after a crash
-uv run --project "${CLAUDE_PLUGIN_ROOT}" agent-team-graph approve --thread-id '<id>' --decision approve \
+langgraph-conduct status  --thread-id '<id>'
+langgraph-conduct resume  --thread-id '<id>'   # continue after a crash
+langgraph-conduct approve --thread-id '<id>' --decision approve \
   --reviewed-digest '<reviewed_change_sha256 from status>'
-uv run --project "${CLAUDE_PLUGIN_ROOT}" agent-team-graph approve --thread-id '<id>' --decision reject
+langgraph-conduct approve --thread-id '<id>' --decision reject
 ```
 
 Approving requires the `reviewed_change_sha256` you showed the user, from `status`. A

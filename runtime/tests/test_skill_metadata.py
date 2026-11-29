@@ -1,4 +1,5 @@
 """Shipped skills must be loadable by their host's YAML parser."""
+import json
 import re
 from pathlib import Path
 
@@ -39,3 +40,76 @@ def test_skill_frontmatter(skill):
             assert isinstance(metadata[field], str), (skill, field)
     if skill.parent.parent.name in ("codex-skills", "agy-skills"):
         assert metadata["name"] == skill.parent.name
+
+
+RUNTIME = ROOT / "runtime"
+ROOT_PARAGRAPH = re.compile(
+    r"The runtime is this plugin's own `uv` project\..*?(?= The runtime never calls)", re.DOTALL
+)
+CONDUCT_EXECUTABLES = {
+    "claude": ("langgraph-conduct-setup", "langgraph-conduct "),
+    "agy": (
+        "'<plugin-root>/bin/langgraph-conduct-setup'",
+        "'<plugin-root>/bin/langgraph-conduct' ",
+    ),
+}
+# The only frontmatter keys allowed to differ between the two copies.
+CONDUCT_HOST_FRONTMATTER = {
+    "claude": {"allowed-tools": "Bash(langgraph-conduct:*) Bash(langgraph-conduct-setup) Read"},
+    "agy": {},
+}
+
+
+def _manifest_skill(host_dir):
+    manifest = json.loads((RUNTIME / host_dir / "plugin.json").read_text())
+    skills = manifest.get("skills") or "./skills/"
+    return (RUNTIME / skills / "conduct" / "SKILL.md").resolve()
+
+
+def _split(skill):
+    _, front, body = re.split(r"(?m)^---$", skill.read_text(), maxsplit=2)
+    return yaml.safe_load(front), body
+
+
+def _bash_lines(body):
+    for block in re.findall(r"(?ms)^```bash\n(.*?)^```", body):
+        yield from block.splitlines()
+
+
+def test_conduct_manifests_load_one_copy_each():
+    claude = _manifest_skill(".claude-plugin")
+    agy = _manifest_skill(".antigravity-plugin")
+    assert claude == (RUNTIME / "skills/conduct/SKILL.md").resolve()
+    assert agy == (RUNTIME / "agy-skills/conduct/SKILL.md").resolve()
+    assert claude != agy and claude.is_file() and agy.is_file()
+
+
+@pytest.mark.parametrize("host", ["claude", "agy"])
+def test_conduct_commands_use_the_wrappers(host):
+    skill = _manifest_skill(".claude-plugin" if host == "claude" else ".antigravity-plugin")
+    text = skill.read_text()
+    assert "CLAUDE_PLUGIN_ROOT" not in text
+    setup, run = CONDUCT_EXECUTABLES[host]
+    continued = False
+    commands = 0
+    for line in _bash_lines(_split(skill)[1]):
+        if not continued:
+            assert line == setup or line.startswith(run), (host, line)
+            commands += 1
+        continued = line.endswith("\\")
+    assert commands == 6, (host, commands)
+
+
+def test_conduct_copies_differ_only_where_the_host_does():
+    parsed = {}
+    for host, manifest in (("claude", ".claude-plugin"), ("agy", ".antigravity-plugin")):
+        front, body = _split(_manifest_skill(manifest))
+        for key, value in CONDUCT_HOST_FRONTMATTER[host].items():
+            assert front.pop(key) == value, (host, key)
+        assert len(ROOT_PARAGRAPH.findall(body)) == 1, host
+        body = ROOT_PARAGRAPH.sub("<root paragraph>", body)
+        setup, run = CONDUCT_EXECUTABLES[host]
+        body = re.sub(rf"(?m)^{re.escape(setup)}$", "<setup>", body)
+        body = re.sub(rf"(?m)^{re.escape(run)}", "<run> ", body)
+        parsed[host] = (front, body)
+    assert parsed["claude"] == parsed["agy"]

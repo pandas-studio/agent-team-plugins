@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Create or refresh this plugin's uv environment from its lockfile. Run once after
+# installing or updating the plugin. The root is resolved as in langgraph-conduct.
+set -u
+if [ "$#" -ne 0 ]; then
+  echo "usage: langgraph-conduct-setup" >&2
+  exit 2
+fi
+root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P && printf x) || {
+  echo "langgraph-conduct-setup: cannot resolve the plugin root from ${BASH_SOURCE[0]}" >&2
+  exit 2
+}
+root=${root%x}
+root=${root%$'\n'}
+exec uv sync --project "$root" --frozen --python 3.12

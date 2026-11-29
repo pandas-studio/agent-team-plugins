@@ -19,6 +19,12 @@ uv run --project "$RUNTIME" agent-team-graph run \
   --exclude-path .reviewer-cache
 ```
 
+플러그인으로 설치했다면(0.1.17부터) 플러그인의 `bin/langgraph-conduct-setup`과
+`bin/langgraph-conduct`가 위의 `uv sync`와 `uv run --project … agent-team-graph`를
+자기 위치에서 찾은 플러그인 루트로 실행합니다. 현재 디렉터리는 바꾸지 않습니다. Claude Code는
+`bin/`을 PATH에 넣으므로 이름만 쓰면 되고, Antigravity에서는 절대 경로로 호출합니다.
+플러그인을 업데이트한 뒤에는 `langgraph-conduct-setup`을 한 번 다시 실행하세요.
+
 `--allow-path`는 **저장소 루트 기준** 경로이며 반복 지정할 수 있습니다.
 `--exclude-path`도 저장소 루트 기준·반복 지정이며, 지정한 경로를 범위 검사와 변경
 digest에서 완전히 제외합니다(tracked·untracked 모두). 이는 신뢰할 수 있는 reviewer CLI의 in-repo scratch처럼
