@@ -25,8 +25,11 @@
 # lib/runstate.sh).
 # Override log root via DEV_TRIO_LOG_DIR=/abs/path.
 #
-# Exit: the model's own code, which an artifact never promotes; 5 when it exits
-# 0 leaving no answer; 6 when the answer could not be captured or inspected —
+# Exit: 3 when the model's capture mode could not be read, or a native model's
+# template stopped being native, before the model was started (#299; the run's
+# log and metadata may already exist); otherwise the model's own code, which an
+# artifact never promotes; 5 when it exits 0 leaving no answer; 6 when the
+# answer could not be captured or inspected —
 # and, narrowly, when the transcript opened and then failed to be written, e.g.
 # the disk filled mid-run: the captured copy travels through the same
 # descriptor, so its `tee` fails and the answer is not inspected. A log that
@@ -313,7 +316,10 @@ run_write_header "$RESEARCHER_MODEL"
 # The answer artifact is filled natively by a model that can write its own last
 # message (final_args); otherwise it is this run's stdout, and the CLI's
 # diagnostics stay on stderr where they belong. run_begin_metadata records
-# which, decided per model from the registry, never per channel.
+# which, decided per model from the registry, never per channel. That is its own
+# read before the launch, best effort: registry_run_answer decides the capture
+# once more for the run itself, so a config edited in between can make the
+# recorded final_source differ from the mode that ran.
 RUNSTATE_ARGS=("input=question:$QUERY")
 [ -z "$STDIN_CONTEXT" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputdigest=context:$STDIN_CONTEXT")
 run_begin_metadata researcher dev-trio-research researcher "$RESEARCHER_MODEL" "${RUNSTATE_ARGS[@]}"

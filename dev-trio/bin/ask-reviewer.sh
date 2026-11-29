@@ -331,7 +331,8 @@ if [ -n "$RESUME_SESSION" ]; then
   # definitions alone. The model was just seen to be the built-in one, and
   # everything later asks the registry about it again: the binary, the
   # arguments, whether a workspace is prepared, the preflight, the recorded
-  # final source, the fallback for a missing final. A models config edited
+  # final source, and the capture mode the fallback for a missing final then
+  # follows (read once, before the run; #299). A models config edited
   # while this run is going must not change any of those answers, least of
   # all hand Codex's resume arguments to another program. The registry treats
   # a config path that does not exist as "no config", and nothing can be
@@ -639,6 +640,21 @@ fi
 
 REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" || exit $?
 
+# The capture mode, decided once for this run (#299): the dispatch and the
+# transcript fallback after it both follow this decision, whatever the models
+# config says by then. It is kept as a function, not a variable: the registry
+# reads an env_command override with ${!name}, so a variable set here is one a
+# model's env_command could resolve to. Unreadable is a setup error (#296).
+# The definition rule first, on every PM host (a Claude PM's dev_trio_check_cli
+# checks nothing): a malformed final_args gets the rule's reason, not a read error.
+registry_check_model "$REVIEWER_MODEL" || exit $?
+if registry_has_final "$REVIEWER_MODEL"; then
+  reviewer_final_is_native() { return 0; }
+else
+  case $? in 1) ;; *) exit 2 ;; esac
+  reviewer_final_is_native() { return 1; }
+fi
+
 LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
 # An optional caller-owned, fresh receipt binds the exact output paths.
 RECEIPT="${DEV_TRIO_REVIEW_RECEIPT:-}"
@@ -838,15 +854,22 @@ fi
 # the caller's own streams is exactly what a leaked descendant must not be
 # given, which is why a saved duplicate was rejected for this.
 # reviewer_dispatch — run the reviewer CLI; its status is the CLI's.
-# A fresh round is registry_run, as ever. A resumed one runs the Codex command
+# A fresh round is a registry call: registry_run_native for a native capture
+# mode, registry_run with no final file otherwise. A resumed one runs the Codex command
 # prepared with the checks above, the way registry_run runs a stdin model: the
 # prompt as a here-string (written in full before the CLI starts, no writer
 # process left behind), and the same line-buffering choice.
 reviewer_dispatch() {
   local a rc argv=()
   if [ -z "$RESUME_SESSION" ]; then
-    REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
-      REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" registry_run "$REVIEWER_MODEL" "$PROMPT" "$FINAL"
+    # A final file only for the native run decided above (#299).
+    if reviewer_final_is_native; then
+      REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
+        REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" registry_run_native "$REVIEWER_MODEL" "$PROMPT" "$FINAL"
+    else
+      REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
+        REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" registry_run "$REVIEWER_MODEL" "$PROMPT"
+    fi
     return
   fi
   for a in "${RESUME_ARGV[@]}"; do
@@ -925,39 +948,29 @@ fi
 # either marker parses the way it always has. The snapshot is given the opening
 # marker the extractor keys on, which is also what lets the out-of-band fallback
 # — a transcript with no header at all — go through the same path.
-# The capture mode is read again here, after the run: a status variable set
-# before dispatch could shadow an env_command override. Unreadable means no
-# synthesized final, and is reported even when the CLI wrote one (#296).
-if registry_has_final "$REVIEWER_MODEL"; then
-  :
-else
-  case $? in
-  1)
-    if [ ! -s "$FINAL" ] && [ -n "$TRANSCRIPT_OFFSET" ] && [ -n "$TRANSCRIPT_END" ]; then
-      TRANSCRIPT_MARKER='=== RESPONSE ==='
-      if OWN_TRANSCRIPT_SNAP="$(mktemp "$LOG_DIR/ask-reviewer-transcript.XXXXXX")"; then
-        { printf '%s\n' "$TRANSCRIPT_MARKER"; transcript_range; } > "$OWN_TRANSCRIPT_SNAP" 2>/dev/null || true
-        # A snapshot that came up short — a full temp filesystem — would otherwise
-        # be extracted into a review that parses: a valid verdict line followed by
-        # findings that were never written. Leaving $FINAL absent instead routes it
-        # to the same rc=3 a missing native final gets.
-        if [ "$(wc -c < "$OWN_TRANSCRIPT_SNAP")" \
-             -eq "$((${#TRANSCRIPT_MARKER} + 1 + TRANSCRIPT_END - TRANSCRIPT_OFFSET))" ]; then
-          # LC_ALL=C, as in review_result_parse (#260). A subshell, because an
-          # assignment prefixed to a function call can outlive it in POSIX mode.
-          ( export LC_ALL=C; registry_extract_response "$OWN_TRANSCRIPT_SNAP" ) > "$FINAL" 2>/dev/null || true
-        else
-          echo "[ask-reviewer] the transcript could not be captured in full; no review was synthesized" >&2
-        fi
-        rm -f "$OWN_TRANSCRIPT_SNAP" || true
-        OWN_TRANSCRIPT_SNAP=""
+# The transcript fallback follows the capture mode decided before the run
+# (reviewer_final_is_native), never a read of the config after it (#299).
+if ! reviewer_final_is_native; then
+  if [ ! -s "$FINAL" ] && [ -n "$TRANSCRIPT_OFFSET" ] && [ -n "$TRANSCRIPT_END" ]; then
+    TRANSCRIPT_MARKER='=== RESPONSE ==='
+    if OWN_TRANSCRIPT_SNAP="$(mktemp "$LOG_DIR/ask-reviewer-transcript.XXXXXX")"; then
+      { printf '%s\n' "$TRANSCRIPT_MARKER"; transcript_range; } > "$OWN_TRANSCRIPT_SNAP" 2>/dev/null || true
+      # A snapshot that came up short — a full temp filesystem — would otherwise
+      # be extracted into a review that parses: a valid verdict line followed by
+      # findings that were never written. Leaving $FINAL absent instead routes it
+      # to the same rc=3 a missing native final gets.
+      if [ "$(wc -c < "$OWN_TRANSCRIPT_SNAP")" \
+           -eq "$((${#TRANSCRIPT_MARKER} + 1 + TRANSCRIPT_END - TRANSCRIPT_OFFSET))" ]; then
+        # LC_ALL=C, as in review_result_parse (#260). A subshell, because an
+        # assignment prefixed to a function call can outlive it in POSIX mode.
+        ( export LC_ALL=C; registry_extract_response "$OWN_TRANSCRIPT_SNAP" ) > "$FINAL" 2>/dev/null || true
+      else
+        echo "[ask-reviewer] the transcript could not be captured in full; no review was synthesized" >&2
       fi
+      rm -f "$OWN_TRANSCRIPT_SNAP" || true
+      OWN_TRANSCRIPT_SNAP=""
     fi
-    ;;
-  *)
-    echo "[ask-reviewer] the capture mode of $REVIEWER_MODEL could not be read; no review is synthesized from the transcript" >&2
-    ;;
-  esac
+  fi
 fi
 INVOCATION_RC="$RC"
 # --summary: what this run prints on stdout instead of the transcript replay,

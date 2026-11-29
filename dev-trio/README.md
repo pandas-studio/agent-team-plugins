@@ -602,9 +602,13 @@ injects the answer.
 
 Capture lives in the library because only there is the CLI's own exit status
 still in hand. A caller sees one number and cannot tell a CLI that chose to
-exit 5 from the library judging stdout empty. The exit codes: the model's own,
-which an artifact on disk never promotes; **5** when it exits 0 leaving no
-answer; **6** when the answer could not be captured or inspected. Passing no
+exit 5 from the library judging stdout empty. Which of the two captures applies
+is read once, before the model starts, and holds for the run even if the models
+config is edited while it runs. The exit codes: **3** when that cannot be read,
+or a native model's template stopped being native, and the model was not
+started (the run's log and metadata may already exist); the model's own, which
+an artifact on disk never promotes; **5** when it exits 0 leaving no answer;
+**6** when the answer could not be captured or inspected. Passing no
 answer path keeps the previous stdout-only behaviour, which is what
 debate-conductor's generator and critic use.
 

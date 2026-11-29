@@ -47,7 +47,8 @@ trio_stage_model() {
   prompt=$(cat) || return 6
   if registry_has_final "$model"; then
     rm -f -- "$final" || return 6
-    registry_run "$model" "$prompt" "$final" >&2 || rc=$?
+    # Decided once: rc 3, nothing started, if the model stopped being native (#299).
+    registry_run_native "$model" "$prompt" "$final" >&2 || rc=$?
     [ "$rc" -eq 0 ] || return "$rc"
     [ -r "$final" ] || { echo "model left no final answer: $final" >&2; return 5; }
     cat "$final" || return 6

@@ -29,10 +29,11 @@ REAL_JQ = shutil.which("jq")
 INJECTED = "jq: error: injected\n"
 
 
-def write_jq_shim(bin_dir, counter, field, n=1, mode="empty", noisy=False, after=None):
+def write_jq_shim(bin_dir, counter, field, n=1, mode="empty", noisy=False, after=None, started=None):
     """Fail the n-th predicate read of `field`. With `after`, a read is failed
     (and counted) only once that file holds a line naming "exec": the decision is
-    taken when jq runs, so a hit proves the read came after the model started."""
+    taken when jq runs, so a hit proves the read came after the model started.
+    `started` does the same for a marker file the model creates on entry."""
     counter.write_text("0")
     real, c = shlex.quote(REAL_JQ), shlex.quote(str(counter))
     fail = {"empty": "exit 1", "output": f'{real} "$@"; exit 1'}[mode]
@@ -41,6 +42,8 @@ def write_jq_shim(bin_dir, counter, field, n=1, mode="empty", noisy=False, after
     gate = f'[ -n "$q" ] && [ -n "$f" ]'
     if after is not None:
         gate += f' && grep -q \'"exec"\' {shlex.quote(str(after))} 2>/dev/null'
+    if started is not None:
+        gate += f' && [ -e {shlex.quote(str(started))} ]'
     shim = bin_dir / "jq"
     shim.write_text(
         "#!/bin/sh\n"
@@ -140,22 +143,40 @@ class RegistryRunTests(LibraryFixture):
                         self.assertFalse(self.marker.exists(), "the CLI was started")
                         self.assertEqual(r.stderr, "registry: cannot read the final_args of model 'codex'\n")
 
-    def test_registry_run_answer_keeps_a_native_answer_it_cannot_classify(self):
-        # 1st read: registry_run picks final_args, the CLI writes final-bytes.
-        # 2nd read: after the CLI exited 0, the answer's location is unreadable.
+    def test_registry_run_answer_starts_nothing_when_it_cannot_tell_the_capture_mode(self):
+        # The capture mode is read once, before the run (#299).
         for noisy in (False, True):
             for shell in SHELLS:
                 for plugin in REGISTRY_COPIES:
                     with self.subTest(shell=shell, plugin=plugin, noisy=noisy):
+                        self.marker.unlink(missing_ok=True)
                         answer = self.root / "answer"
                         answer.unlink(missing_ok=True)
-                        self.inject("final_args", n=2, noisy=noisy)
+                        self.inject("final_args", noisy=noisy)
                         r = self.lib(shell, plugin, f'registry_run_answer codex P {shlex.quote(str(answer))}; echo "rc=$?"')
-                        self.assertEqual(self.hits(), 2)
-                        self.assertEqual(r.stdout, "streamed-answer\nrc=6\n")
-                        self.assertEqual(answer.read_text(), "final-bytes")
+                        self.assertEqual(self.hits(), 1)
+                        self.assertEqual(r.stdout, "rc=3\n")
+                        self.assertFalse(self.marker.exists(), "the CLI was started")
+                        self.assertFalse(answer.exists())
                         self.assertEqual(r.stderr, "registry: cannot read the final_args of model 'codex'\n"
-                                         "registry_run_answer: cannot tell where model 'codex' left its answer\n")
+                                         "registry_run_answer: cannot tell where model 'codex' would leave its answer; "
+                                         "nothing was started\n")
+
+    def test_registry_run_answer_reads_no_capture_mode_after_the_launch(self):
+        # Every capture-mode read once the CLI has started (the marker exists)
+        # is counted and failed; a native run makes none.
+        for shell in SHELLS:
+            for plugin in REGISTRY_COPIES:
+                with self.subTest(shell=shell, plugin=plugin):
+                    self.marker.unlink(missing_ok=True)
+                    answer = self.root / "answer"
+                    answer.unlink(missing_ok=True)
+                    self.inject("final_args", started=self.marker)
+                    r = self.lib(shell, plugin, f'registry_run_answer codex P {shlex.quote(str(answer))}; echo "rc=$?"')
+                    self.assertTrue(self.marker.exists(), "the CLI was not started")
+                    self.assertEqual(self.hits(), 0)
+                    self.assertEqual((r.stdout, r.stderr), ("streamed-answer\nrc=0\n", ""))
+                    self.assertEqual(answer.read_text(), "final-bytes")
 
 
 class StageTests(LibraryFixture):
@@ -251,46 +272,48 @@ class ReviewerWrapperTests(unittest.TestCase):
                 self.assertEqual(r.stderr.count("registry: cannot read the workspace_args of model 'agy'\n"), 1)
                 self.assertNotIn(INJECTED, r.stderr)
 
-    def test_unreadable_capture_mode_after_the_run_synthesizes_no_review(self):
-        # codex has final_args. The stub writes no final and prints a review that
-        # parses; the transcript fallback is what would turn it into $FINAL.
-        self.shim("final_args", n=1, after=self.calls, noisy=True)
+    def test_unreadable_capture_mode_is_a_setup_error(self):
+        # The first capture-mode read is the one the run decides by (#299).
+        self.shim("final_args", n=1, noisy=True)
         r = self.run_cli("ask-reviewer.sh", "--summary", "q", STUB_NO_FINAL="1")
         self.assertEqual(self.hits(), 1)
-        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(self.recorded(), [])
+        self.assertFalse(self.logdir().exists())
         self.assertEqual(r.stderr.count("registry: cannot read the final_args of model 'codex'\n"), 1)
         self.assertNotIn(INJECTED, r.stderr)
-        self.assertIn("[ask-reviewer] the capture mode of codex could not be read; no review is synthesized from the transcript\n", r.stderr)
-        summary = json.loads(r.stdout)
-        self.assertEqual(summary["result"]["status"], "parse-failed")
-        self.assertEqual(summary["result"]["invocation_rc"], 0)
-        self.assertFalse(Path(summary["paths"]["final"]).exists())
+
+    def test_no_capture_mode_is_read_after_the_launch(self):
+        # Every read once the model has been called is counted and failed.
+        for label, extra in (("native final written", {}), ("no native final", {"STUB_NO_FINAL": "1"})):
+            with self.subTest(case=label):
+                self.calls.unlink(missing_ok=True)
+                self.shim("final_args", after=self.calls)
+                r = self.run_cli("ask-reviewer.sh", "--summary", "q", **extra)
+                self.assertTrue(self.recorded(), "the model was not called")
+                self.assertEqual(self.hits(), 0)
+                status = json.loads(r.stdout)["result"]["status"]
+                self.assertEqual((r.returncode, status), (0, "ok") if not extra else (3, "parse-failed"), r.stderr)
+                self.assertNotIn("final_args", r.stderr)
 
     def test_fallback_control_cases(self):
         # The same stub output does become a review when the fallback runs: a
-        # model without final_args (the branch an unreadable read used to take).
+        # model without final_args.
         plain = json.dumps({"models": {"plain": {"command": str(self.stub), "prompt_via": "stdin",
                                                  "args": ["exec", "-"]}}, "roles": {}})
         self.config.write_text(plain)
         r = self.run_cli("ask-reviewer.sh", "--summary", "--model", "plain", "q", STUB_NO_FINAL="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["result"]["status"], "ok")
-        # A native final the CLI did write still parses when the post-run read
-        # fails, and the failure is still reported.
-        self.config.write_text('{"models":{},"roles":{}}')
-        self.calls.unlink()
-        self.shim("final_args", n=1, after=self.calls)
-        r = self.run_cli("ask-reviewer.sh", "--summary", "q")
-        self.assertEqual(self.hits(), 1)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["result"]["status"], "ok")
-        self.assertEqual(r.stderr.count("registry: cannot read the final_args of model 'codex'\n"), 1)
 
     def test_run_metadata_records_an_unknown_final_source(self):
-        # The first final_args read is run_begin_metadata's.
-        self.shim("final_args", n=1)
-        self.run_cli("ask-reviewer.sh", "q")
-        self.assertGreaterEqual(self.hits(), 1)
+        # The second final_args read is run_begin_metadata's; the first is the
+        # one the run decides by, so the review still runs natively.
+        self.shim("final_args", n=2)
+        r = self.run_cli("ask-reviewer.sh", "--summary", "q")
+        self.assertEqual(self.hits(), 2)
+        self.assertEqual(json.loads(r.stdout)["result"]["status"], "ok", r.stderr)
+        self.assertIn("--output-last-message", self.recorded()[-1])
         run = json.loads(next(self.logdir().glob("reviewer-*.run.json")).read_text())
         self.assertEqual(run["final_source"], "none")
 
