@@ -2311,6 +2311,165 @@ stream_header() {
         self.assertEqual(self.recorded(), calls)
         self.assertFalse(self.lock_of(debate).is_symlink())
 
+    # ── Rounds from 1000000 on, which macOS seq prints as 1e+06 (#321) ─────
+
+    def debate_at_999999(self, *args):
+        """A finished 3-round debate whose round 3 (a gen round) is moved to round 999999.
+
+        Rounds 3 and 999999 are both r % 4 == 3, so a rotated debate keeps the same model."""
+        debate = self.completed_debate(*args, "-n", "3")
+        [old] = debate.glob("round-3-gen*.md")
+        new = debate / old.name.replace("round-3-", "round-999999-", 1)
+        text = old.read_text()
+        self.assertTrue(text.startswith("<!-- debate-round: 3 gen "), text[:80])
+        new.write_text(text.replace("<!-- debate-round: 3 ", "<!-- debate-round: 999999 ", 1))
+        old.unlink()
+        ledger = debate / "index.jsonl"
+        lines, moved = [], []
+        for line in ledger.read_text().splitlines():
+            record = json.loads(line)
+            if record.get("round") == 3:
+                self.assertEqual(record["file"], old.name)
+                record.update(round=999999, file=new.name)
+                moved.append((record["t"], record["role"], record.get("rc")))
+            lines.append(json.dumps(record, separators=(",", ":")) + "\n")
+        # Exactly round 3's one attempt: its start and its successful end.
+        self.assertEqual(moved, [("start", "gen", None), ("end", "gen", 0)])
+        ledger.write_text("".join(lines))
+        return debate
+
+    def ends(self, debate):
+        return [(e["round"], e["role"], e["file"]) for line in (debate / "index.jsonl").read_text().splitlines()
+                if (e := json.loads(line)).get("t") == "end" and e["rc"] == 0]
+
+    def test_continue_runs_rounds_from_1000000(self):
+        for rotate in ((), ("--rotate",)):
+            with self.subTest(rotate=rotate):
+                debate = self.debate_at_999999(*rotate)
+                [first] = debate.glob("round-1-gen*.md")
+                model = first.name[len("round-1-gen"):-len(".md")]  # "" or "-<primary gen>"
+                receipt = self.root / f"receipt{len(rotate)}.json"
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "2", *rotate, "t",
+                                      DEBATE_RECEIPT=str(receipt))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(receipt.read_text())["last_round"], 1000001)
+                crit, gen = f"round-1000000-crit{model}.md", f"round-1000001-gen{model}.md"
+                self.assertEqual(self.ends(debate)[-2:], [(1000000, "crit", crit), (1000001, "gen", gen)])
+                self.assertGreater((debate / crit).stat().st_size, 0)
+                self.assertGreater((debate / gen).stat().st_size, 0)
+                self.assertEqual([f.name for f in debate.iterdir() if "e+" in f.name], [])
+
+    def test_continue_past_1000000_checks_the_scheduled_cli_first(self):
+        debate = self.debate_at_999999()
+        missing = self.root / "no codex"
+        before, calls = self.snapshot(debate), self.recorded()
+        # Round 1000000 is the critic's (codex).
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "2", "t", CODEX_CLI=str(missing))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count(f"debate-conductor: CLI not found: {missing} (model=codex)\n"), 1,
+                         result.stderr)
+        self.assertEqual(self.snapshot(debate), before)
+        self.assertEqual(self.recorded(), calls)
+
+    def test_failed_continue_past_1000000_leaves_its_scheduled_placeholder(self):
+        debate = self.debate_at_999999()
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "2", "t", STUB_RC="1")
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ends(debate)[-1][0], 999999)
+        # Round 1000000 was attempted and failed, so the run got past the placeholders.
+        records = [json.loads(line) for line in (debate / "index.jsonl").read_text().splitlines()]
+        self.assertEqual([(e["t"], e["round"], e["role"], e.get("rc", 0) != 0) for e in records[-2:]],
+                         [("start", 1000000, "crit", False), ("end", 1000000, "crit", True)])
+        # Round 1000001 never ran; its placeholder marks it as this run's.
+        self.assertEqual((debate / "round-1000001-gen.md").read_bytes(), b"")
+
+    def test_converged_continue_past_1000000_removes_its_placeholders(self):
+        debate = self.debate_at_999999()
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "--until-converged", "-n", "4", "t")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Converged at round 1000000", result.stdout)
+        self.assertEqual(self.ends(debate)[-1], (1000000, "crit", "round-1000000-crit.md"))
+        self.assertEqual(sorted(f.name for f in debate.glob("round-100000[0-9]-*")), ["round-1000000-crit.md"])
+
+    def test_rounds_past_the_shell_integer_range_are_refused(self):
+        raw = "ROUNDS must be at most 9223372036854775807 (got: {})\n"
+        logs = self.workspace / ".debate-conductor/log/host-test"
+        for n in ("9223372036854775808", "18446744073709551617"):
+            with self.subTest(fresh=n):
+                result = self.run_cli("debate.sh", "-n", n, "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr, raw.format(n))
+                self.assertFalse(logs.exists() and any(logs.glob("debate-*")))
+                self.assertEqual(self.recorded(), [])
+        debate = self.completed_debate("-n", "3")
+        wrap = self.unschedulable(4, 3 + 9223372036854775807 - 2 ** 64, "9223372036854775807")
+        for n, want in (("9223372036854775807", wrap), ("18446744073709551617", raw.format("18446744073709551617"))):
+            with self.subTest(continued=n):
+                before, calls = self.snapshot(debate), self.recorded()
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", n, "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr, want)
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    @staticmethod
+    def unschedulable(start, end, n):
+        return (f"debate: cannot schedule rounds {start}..{end} (-n {n} is too large: "
+                "the last round can be at most 999999999999999)\n")
+
+    def test_rounds_the_ledger_cannot_read_back_are_not_scheduled(self):
+        # The ledger reader refuses a completed round above 999999999999999, so a
+        # round past it, once written, would make the debate impossible to continue.
+        logs = self.workspace / ".debate-conductor/log/host-test"
+        result = self.run_cli("debate.sh", "-n", "1000000000000000", "t")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr, self.unschedulable(1, "1000000000000000", "1000000000000000"))
+        self.assertFalse(logs.exists() and any(logs.glob("debate-*")))
+        self.assertEqual(self.recorded(), [])
+        debate = self.debate_at_999999()
+        ledger = debate / "index.jsonl"
+        ledger.write_text(ledger.read_text().replace('"round":999999,', '"round":999999999999999,'))
+        for n in ("1", "2"):
+            with self.subTest(n=n):
+                before, calls = self.snapshot(debate), self.recorded()
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", n, "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr, self.unschedulable(
+                    "1000000000000000", 999999999999999 + int(n), n))
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def test_the_cli_preflight_does_not_walk_the_whole_range(self):
+        # The highest -n the ledger allows: a preflight that listed every round
+        # would not finish inside run_cli's 20 s timeout.
+        missing = self.root / "no agy"
+        result = self.run_cli("debate.sh", "-n", "999999999999999", "t", AGY_CLI=str(missing))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count(f"debate-conductor: CLI not found: {missing} (model=agy)\n"), 1,
+                         result.stderr)
+        self.assertEqual(self.recorded(), [])
+
+    def test_the_cli_preflight_reaches_the_fourth_rotated_round(self):
+        # Rotated, the primary generator is the critic only in rounds r % 4 == 0:
+        # here claude runs as critic first in round 4, through CRITIC_CLI.
+        critic = self.root / "logged out claude"
+        critic.write_text("#!/bin/sh\necho '{\"loggedIn\":false}'\nexit 1\n")
+        critic.chmod(0o755)
+        result = self.run_cli("debate.sh", "--rotate", "--gen=claude", "--crit=codex", "-n", "4", "t",
+                              DEBATE_CONDUCTOR_PM_HOST="codex", CRITIC_CLI=str(critic))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("debate-conductor: Claude login unverified in this environment "
+                      "(auth status: loggedIn=false, rc=1", result.stderr)
+        self.assertEqual(self.recorded(), [["auth", "status", "--json"]])  # round 1's generator check only
+        self.assertFalse((self.workspace / ".debate-conductor").exists())
+
+    def test_zero_padded_rounds_on_a_fresh_debate_count_in_decimal(self):
+        debate = self.completed_debate("-n", "010")
+        self.assertEqual([(r, role) for r, role, _ in self.ends(debate)],
+                         [(r, "gen" if r % 2 else "crit") for r in range(1, 11)])
+
     def test_doctor_smoke_fails_when_its_ledger_read_fails(self):
         tools = self.root / "tools"
         tools.mkdir()
