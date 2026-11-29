@@ -824,8 +824,9 @@ def cmd_record(args):
     emit(record_id)
     if not created:
         emit("note: this record already existed; nothing changed")
-    # The thread as it was read before the write, with this record in it: one
-    # scan per command.
+    # Read again after the link: a record of the same run that another session
+    # linked while this one was writing is then seen by whichever links last.
+    files = ThreadFiles(path, name)
     files.records.setdefault(record_id, record)
     if record_id in files.duplicates():
         source = inputs["source"]
@@ -889,7 +890,12 @@ def cmd_show(args):
         return EXIT_SOURCE if unread else 0
     name = thread_name(args.thread)
     path = open_thread_path(root, name)
-    files = ThreadFiles(path, name)
+    try:
+        files = ThreadFiles(path, name)
+    except OSError as exc:
+        # An incomplete read, like an unread thread in the scan of them all.
+        report_unread([(name, "it could not be listed (%s)" % exc.strerror)])
+        return EXIT_SOURCE
     if args.record is not None:
         record_id = record_id_arg(args.record)
         damage = files.damage_for(record_id)
@@ -943,8 +949,6 @@ def cmd_recall(args):
         try:
             files = ThreadFiles(os.path.join(root, name), name)
         except OSError as exc:
-            if args.thread is not None:
-                raise
             unread.append((name, "it could not be listed (%s)" % exc.strerror))
             continue
         threads += 1

@@ -671,13 +671,17 @@ review-ledger.sh recall -- 'src/agent.py'
 The summary can hold the reviewer's whole final message, and your shell creates both files
 before the wrapper can set a umask of its own. Send them to a private directory outside the
 checkout, where `git add -A` cannot pick them up. Delete them only after `record` has
-succeeded: when it fails, `$out/summary.json` is what you retry with.
+succeeded: when it fails, `$out/summary.json` is what you retry with. The wrapper's own run
+files (transcript, final, result) go to `$PWD/.dev-trio/log` unless `DEV_TRIO_LOG_DIR`
+names another place. This repository ignores `.dev-trio/`; in one that does not, set
+`DEV_TRIO_LOG_DIR` to a private directory outside the checkout, and keep it for as long as
+you want a record's `paths.log` to lead somewhere.
 
 | Command | What it does |
 |---|---|
 | `open <thread> [--title TEXT]` | Opens a thread: one review loop, such as the plan gate of a change or its code review. A name is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter or a digit. Opening an open thread changes nothing. This is the only command that creates a ledger |
 | `record --thread T --round N --summary PATH --exit-status S` | Records one `ask-reviewer.sh --summary` call. `PATH` holds that call's stdout and nothing else; `S` is the exit status you saw. Prints the record id. Recording the same summary again under the same thread and round changes nothing |
-| `void --thread T --record ID --reason TEXT` | Takes a record out of `recall`. `show --thread` still lists it with its counts, flagged `void`, and the record file is not touched |
+| `void --thread T --record ID --reason TEXT` | Takes a record out of `recall`. The reason is 1 to 1,000 characters. `show --thread` still lists it with its counts, flagged `void`, and the record file is not touched |
 | `show` | The open threads, each with the number of record files it holds (void ones included), then anything else in the ledger directory |
 | `show --thread T` | One row per record, by round: record id, model, verdict (or the status of a failed attempt), Blocker / Major / Minor counts (`?` for a section the review did not have, `-` for a failed attempt) and flags (`void`, `duplicate-source`); then damaged files and leftovers |
 | `show --thread T --record ID` | One JSON object: `{"record": {…}, "void": {…}}`, with `void` `null` when the record is not void |
@@ -726,7 +730,11 @@ another record.
 **Repairs, all by hand.**
 
 - A damaged file (cut short, edited, or copied in from another thread) is named and never
-  used or overwritten. Move it out of the ledger, then run `record` again with the summary.
+  used or overwritten. Move it out of the ledger, then put back what it held:
+  - a damaged `*.record.json`: run `record` again with the summary;
+  - a damaged `*.void.json`: run `void` again for that record, with the reason if you can
+    still read it. Until you do, the record is back in `recall`;
+  - a damaged `thread.json`: run `open` again for the thread, with its title.
 - A thread directory with no `thread.json` (an `open` that was killed): run `open` again.
 - A leftover `*.tmp`: delete it. No command reads one.
 - A record under the wrong round: `void` it and record it again under the right one. Until
@@ -753,6 +761,8 @@ another record.
   If you move or replace that directory later, while the command is still running, the
   file can land in the replacement. Nobody else can do that: the directory is yours alone.
 - A title, a void reason and the text given to `recall` are read as UTF-8.
+- A command whose stdout cannot be written is exit 1. `--help` is the exception: printed to
+  a stdout that is open but not writable, it is Python's own exit 120.
 - The round number is your label. Nothing checks it.
 - Nothing is fsynced, as nothing is in the wrappers' own files. A file a crash cut short is
   reported as damaged.
