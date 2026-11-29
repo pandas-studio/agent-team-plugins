@@ -623,9 +623,9 @@ _registry_pick_stdbuf() {
 #   final_args template runs, and the CLI writes its last message to
 #   final-file. The models config is read on every query, so it may have
 #   changed since that decision (#299). When the template loaded here is not a
-#   native one — empty, or without {final} — the call returns 3 and starts
-#   nothing, instead of running a CLI that leaves no answer where the caller
-#   will look for one.
+#   native one — empty, or without {final}, which the definition rule does not
+#   require — the call returns 3 and starts nothing, instead of running a CLI
+#   that leaves no answer where the caller will look for one.
 registry_run() { _registry_run_as auto "$@"; }
 registry_run_native() { _registry_run_as native "$@"; }
 
@@ -682,7 +682,7 @@ _registry_run_as() {
       [ "$a" != "{final}" ] || break
     done
     if [ "${a-}" != "{final}" ]; then
-      echo "registry: model '$id' has no final_args template with {final}, but this run was to capture its final natively (was the models config edited?); nothing was started" >&2
+      echo "registry: model '$id' has no final_args template with {final}, so it cannot capture its final natively (its definition has none, or the models config changed after this run chose native capture); nothing was started" >&2
       return 3
     fi
   fi
@@ -778,7 +778,7 @@ _registry_run_as() {
 #
 # Returns, in priority order:
 #   3 when, with ANSWER_PATH, the model's definition or its capture mode cannot
-#     be read, or a native run's template is no longer native (registry_run_native)
+#     be read, or a native run's final_args has no {final} (registry_run_native)
 #     — the model was not started;
 #   the model's exit code, when it is nonzero — an artifact never promotes it;
 #   6 when the model exited 0 but the answer could not be inspected or captured

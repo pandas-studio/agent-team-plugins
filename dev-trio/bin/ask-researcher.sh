@@ -26,7 +26,7 @@
 # Override log root via DEV_TRIO_LOG_DIR=/abs/path.
 #
 # Exit: 3 when the model's capture mode could not be read, or a native model's
-# template stopped being native, before the model was started (#299; the run's
+# final_args has no {final}, before the model was started (#299; the run's
 # log and metadata may already exist); otherwise the model's own code, which an
 # artifact never promotes; 5 when it exits 0 leaving no answer; 6 when the
 # answer could not be captured or inspected —

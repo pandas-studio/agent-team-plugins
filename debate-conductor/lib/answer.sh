@@ -38,8 +38,9 @@ debate_run_answer() (
   fi
 
   # rc 3 when the capture mode cannot be read: nothing is started (#296). It is
-  # read once: registry_run_native also starts nothing (rc 3) when the config
-  # changed after this read and the model is no longer a native one (#299).
+  # read once: registry_run_native also starts nothing (rc 3) when the
+  # final_args it loads has no {final}, in the definition or after a config
+  # edit since this read (#299).
   if registry_has_final "$model" 2>&9; then
     capture_dir="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/debate-answer.XXXXXX" 2>&9)" || {
       echo 'debate-answer: cannot create final-answer capture' >&2

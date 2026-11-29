@@ -22,8 +22,9 @@ from test_registry_template_status import (LibraryFixture, QUERY, REAL_JQ, REGIS
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "old answer from an earlier run\n"
-GUARD = ("registry: model 'm' has no final_args template with {final}, but this run was to capture "
-         "its final natively (was the models config edited?); nothing was started\n")
+GUARD = ("registry: model 'm' has no final_args template with {final}, so it cannot capture its final "
+         "natively (its definition has none, or the models config changed after this run chose native "
+         "capture); nothing was started\n")
 
 
 def model(stub, native=True, final_args=None):
@@ -137,6 +138,20 @@ class LibraryCases(LibraryFixture):
                         self.assertFalse(self.marker.exists(), "the CLI was started")
                         self.assertEqual((r.stdout, r.stderr), ("rc=3\n", GUARD))
                         self.assertEqual(self.answer.read_text(), OLD)
+
+    def test_a_stable_final_args_without_final_is_refused_with_its_reason(self):
+        # No config edit: the definition rule accepts a final_args with no
+        # {final}, and a native run of it would leave no answer (PR #329 review).
+        for shell in SHELLS:
+            for plugin in REGISTRY_COPIES:
+                with self.subTest(shell=shell, plugin=plugin):
+                    stable = config(m=model(self.stub, final_args=["exec", "-"]))
+                    self.start(stable, stable)
+                    self.answer.write_text(OLD)
+                    r = self.lib(shell, plugin, f'registry_run_answer m P {shlex.quote(str(self.answer))}; echo "rc=$?"')
+                    self.assertFalse(self.marker.exists(), "the CLI was started")
+                    self.assertEqual((r.stdout, r.stderr), ("rc=3\n", GUARD))
+                    self.assertEqual(self.answer.read_text(), OLD)
 
     def test_a_native_run_leaves_a_callers_exported_variables_alone(self):
         # The guard adds no local: one would inherit a caller's export (#299 review).
