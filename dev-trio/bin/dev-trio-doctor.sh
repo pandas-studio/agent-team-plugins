@@ -135,7 +135,8 @@ else fail "neither sha256sum nor shasum found — manifest hashing will fail"; f
 echo
 echo "2. Plugin layout"
 for rel in bin/ask-reviewer.sh bin/ask-researcher.sh bin/agent-team-models.sh \
-           bin/dashboard.sh bin/team-layout.sh \
+           bin/dashboard.sh bin/team-layout.sh bin/review-ledger.sh \
+           lib/ledger-helpers.sh lib/review_ledger.py \
            lib/manifest.sh lib/registry.sh lib/runstate.sh lib/host.sh \
            lib/run-lifecycle.sh \
            lib/research_doctor.py lib/workspace_snapshot.py \
