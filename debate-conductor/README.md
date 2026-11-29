@@ -254,6 +254,9 @@ inside rotation or to change whether rotation is enabled. Continue exits 2,
 before it changes the debate's saved data or the latest selection, when the
 debate's `models.json` or `context.md` exists but is not a regular file (a
 directory, or any symlink, a dangling one included); an absent file is allowed.
+A saved `models.json` whose `rotate` is missing or not `true`/`false` falls back
+to the round filenames; when no rotated round file exists either, continue exits
+2 instead of guessing that rotation was off.
 
 ```bash
 agent-team-models preset add kimi-code
