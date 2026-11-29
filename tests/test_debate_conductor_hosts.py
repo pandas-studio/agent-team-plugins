@@ -509,6 +509,45 @@ class DebateHostTests(unittest.TestCase):
                     self.assertTrue(saved.is_symlink() or saved.is_dir())
                     time.sleep(1.1)  # next fresh debate gets its own debate-<TS> dir
 
+    def test_continue_refuses_models_json_that_is_not_a_regular_file(self):
+        link = self.workspace / ".debate-conductor/log/host-test/latest-debate"
+        selection = link.parent / "latest-debate.json"
+        for kind in ("directory", "dangling-symlink", "symlink-to-file"):
+            with self.subTest(kind=kind):
+                result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                debate_dir = self.latest_debate()
+                saved = debate_dir / "models.json"
+                copy = self.root / f"saved-models-{kind}.json"
+                copy.write_bytes(saved.read_bytes())
+                saved.unlink()
+                if kind == "directory":
+                    saved.mkdir()
+                elif kind == "dangling-symlink":
+                    saved.symlink_to(debate_dir / "missing.json")
+                else:
+                    saved.symlink_to(copy)
+                # A refusal placed after stream setup would recreate this file.
+                (debate_dir / "stream-crit.log").unlink()
+                # Another debate owns the selection, so a refusal placed after
+                # publication would visibly move it back.
+                result = self.run_cli("debate.sh", "-n", "1", "other topic")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(self.latest_debate(), debate_dir)
+                link_target, selected = os.readlink(link), selection.read_bytes()
+                before, calls = self.snapshot(debate_dir), self.recorded()
+
+                result = self.run_cli("debate.sh", "--continue-from", str(debate_dir), "-n", "1",
+                                      "fixture topic")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"debate: {debate_dir}/models.json is not a regular file; "
+                              "remove it or start a fresh debate\n", result.stderr)
+                self.assertEqual(self.snapshot(debate_dir), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertEqual(os.readlink(link), link_target)
+                self.assertEqual(selection.read_bytes(), selected)
+                self.assertFalse(self.lock_of(debate_dir).is_symlink())
+
     def test_continue_without_metadata_infers_models_from_round_markers(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
         self.assertEqual(result.returncode, 0, result.stderr)
