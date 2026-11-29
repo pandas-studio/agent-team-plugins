@@ -62,8 +62,29 @@ static_checks() {
   fi
 }
 
+# The ledger's tests run in `rest`: on a macOS runner they take minutes (one
+# helper process per ledger command), and in `tests` they pushed that part past
+# its 30-minute CI bound. Every other tests/test_*.py module runs here.
+LEDGER_TESTS="test_review_ledger.py"
+
 root_tests() {
-  python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py'
+  python3 - "$ROOT/tests" "$LEDGER_TESTS" <<'EOF'
+import os, sys, unittest
+start, left_out = sys.argv[1], sys.argv[2]
+names = sorted(n for n in os.listdir(start)
+               if n.startswith("test_") and n.endswith(".py") and n != left_out)
+if len(names) == len([n for n in os.listdir(start)
+                      if n.startswith("test_") and n.endswith(".py")]):
+    sys.exit("check.sh: %s is not in %s; update LEDGER_TESTS" % (left_out, start))
+sys.path.insert(0, start)
+loader = unittest.TestLoader()
+suite = unittest.TestSuite(loader.discover(start, pattern=n) for n in names)
+sys.exit(0 if unittest.TextTestRunner().run(suite).wasSuccessful() else 1)
+EOF
+}
+
+ledger_tests() {
+  python3 -m unittest discover -s "$ROOT/tests" -p "$LEDGER_TESTS"
 }
 
 plugin_tests() {
@@ -129,6 +150,7 @@ section() {
 
 section rest static_checks
 section tests root_tests
+section rest ledger_tests
 section rest plugin_tests
 section smoke smokes
 section rest spec_verification
