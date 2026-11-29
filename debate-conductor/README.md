@@ -250,7 +250,10 @@ this invocation passes `--primary-gen`, `--primary-crit`,
 `DEBATE_GENERATOR_MODEL`, `DEBATE_CRITIC_MODEL`, or `DEBATE_PRIMARY_GEN`.
 For rotated transcripts, continue also keeps the original model pair because
 prior round filenames encode the pair. Start a fresh debate to change model pairs
-inside rotation or to change whether rotation is enabled.
+inside rotation or to change whether rotation is enabled. Continue exits 2,
+before it changes the debate's saved data or the latest selection, when the
+debate's `models.json` or `context.md` exists but is not a regular file (a
+directory, or any symlink, a dangling one included); an absent file is allowed.
 
 ```bash
 agent-team-models preset add kimi-code
