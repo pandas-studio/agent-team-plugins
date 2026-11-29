@@ -1,7 +1,6 @@
 """Shipped skills must be loadable by their host's YAML parser."""
 import json
 import re
-import shlex
 from pathlib import Path
 
 import pytest
@@ -74,46 +73,49 @@ def _split(skill):
     return yaml.safe_load(front), body
 
 
-FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-SHELL_OPERATORS = set("();<>|&")
+# Every fenced block in the Claude copy, verbatim; the Antigravity copy is the
+# same text with its executable prefix. Changing a documented command means
+# changing this list on purpose. No shell parsing: any extra fence, in any
+# spelling or container, changes the fence lines and fails.
+CONDUCT_CLAUDE_BLOCKS = [
+    "langgraph-conduct-setup",
+    (
+        "langgraph-conduct run \\\n"
+        "  --project-id demo --workspace . --spec SPEC.md \\\n"
+        "  --task 'implement the first vertical slice' \\\n"
+        "  --test-command 'pytest -q' \\\n"
+        "  --allow-path src --allow-path tests \\\n"
+        "  --exclude-path .reviewer-cache"
+    ),
+    (
+        "langgraph-conduct status  --thread-id '<id>'\n"
+        "langgraph-conduct resume  --thread-id '<id>'   # continue after a crash\n"
+        "langgraph-conduct approve --thread-id '<id>' --decision approve \\\n"
+        "  --reviewed-digest '<reviewed_change_sha256 from status>'\n"
+        "langgraph-conduct approve --thread-id '<id>' --decision reject"
+    ),
+]
 
 
-def _commands(body):
-    """The logical command lines of a skill body's fenced blocks.
-
-    Only the two fence spellings the skills use are accepted, so a block written
-    any other way (``~~~``, a longer fence, an indented or trailing-space opener)
-    fails here instead of being skipped. Each command is split with shlex, so
-    quoted argument text is data and an unquoted operator is its own token.
-    """
-    commands, block, pending = [], None, ""
-    for line in body.splitlines():
-        if FENCE.match(line):
-            if block is None:
-                assert line == "```bash", f"unsupported fence opener: {line!r}"
-                block = []
-            else:
-                assert line == "```", f"unsupported fence closer: {line!r}"
-                assert not pending, f"continuation left open: {pending!r}"
-                commands.extend(block)
-                block = None
-            continue
-        if block is None:
-            continue
-        pending += line
-        if pending.endswith("\\"):
-            pending = pending[:-1]
-            continue
-        block.append(pending)
-        pending = ""
-    assert block is None, "unclosed fence"
-    return commands
+def _expected_blocks(host):
+    if host == "claude":
+        return CONDUCT_CLAUDE_BLOCKS
+    (setup, run), (agy_setup, agy_run) = CONDUCT_EXECUTABLES["claude"], CONDUCT_EXECUTABLES["agy"]
+    blocks = []
+    for block in CONDUCT_CLAUDE_BLOCKS:
+        block = re.sub(rf"(?m)^{re.escape(setup)}$", agy_setup, block)
+        blocks.append(re.sub(rf"(?m)^{re.escape(run)}", agy_run, block))
+    return blocks
 
 
-def _tokens(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    return list(lexer)
+def _fenced_blocks(text):
+    """Return the text between fence lines, refusing any fence-like line that is
+    not a bare ```bash opener or ``` closer at the start of a line."""
+    lines = text.splitlines()
+    marks = [i for i, line in enumerate(lines) if "```" in line or "~~~" in line]
+    assert [lines[i] for i in marks] == ["```bash", "```"] * (len(marks) // 2), [lines[i] for i in marks]
+    assert len(marks) % 2 == 0, marks
+    return ["\n".join(lines[a + 1 : b]) for a, b in zip(marks[::2], marks[1::2])]
 
 
 def test_conduct_manifests_load_one_copy_each():
@@ -125,58 +127,11 @@ def test_conduct_manifests_load_one_copy_each():
 
 
 @pytest.mark.parametrize("host", ["claude", "agy"])
-def test_conduct_commands_use_the_wrappers(host):
+def test_conduct_commands_are_exactly_the_documented_wrapper_calls(host):
     skill = _manifest_skill(".claude-plugin" if host == "claude" else ".antigravity-plugin")
     text = skill.read_text()
     assert "CLAUDE_PLUGIN_ROOT" not in text
-    commands = _commands(_split(skill)[1])
-    assert len(commands) == 6, (host, commands)
-    for command in commands:
-        _assert_wrapper_call(host, command)
-
-
-def _assert_wrapper_call(host, command):
-    setup, run = (shlex.split(form)[0] for form in CONDUCT_EXECUTABLES[host])
-    tokens = _tokens(command)
-    assert tokens and tokens[0] in (setup, run), (host, command)
-    assert tokens[0] != setup or len(tokens) == 1, (host, command)
-    assert not any(set(token) <= SHELL_OPERATORS for token in tokens), (host, command)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "~~~bash\nuv sync\n~~~\n",
-        "```bash \nuv sync\n```\n",
-        "  ```bash\nuv sync\n```\n",
-        "````bash\nuv sync\n````\n",
-        "```bash\nlanggraph-conduct run \\\n```\n",
-    ],
-    ids=["tilde", "trailing-space", "indented", "long-fence", "open-continuation"],
-)
-def test_conduct_command_scan_refuses_fences_it_cannot_read(body):
-    with pytest.raises(AssertionError):
-        _commands(body)
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "langgraph-conduct status --thread-id x; 'uv' run x",
-        "langgraph-conduct status --thread-id x && uv run x",
-        "langgraph-conduct status --thread-id x | uv run x",
-        "uv run --project . agent-team-graph status",
-        "langgraph-conduct-setup --extra dev",
-    ],
-)
-def test_conduct_command_check_refuses_anything_but_one_wrapper_call(command):
-    with pytest.raises(AssertionError):
-        _assert_wrapper_call("claude", command)
-
-
-def test_conduct_command_check_keeps_quoted_text_as_data():
-    _assert_wrapper_call("claude", "langgraph-conduct run --task 'install uv first; then | test'")
-    _assert_wrapper_call("agy", "'<plugin-root>/bin/langgraph-conduct' status --thread-id 'a b'")
+    assert _fenced_blocks(text) == _expected_blocks(host)
 
 
 def test_conduct_copies_differ_only_where_the_host_does():
