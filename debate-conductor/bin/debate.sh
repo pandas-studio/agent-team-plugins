@@ -164,6 +164,8 @@ PM_HOST="$(debate_conductor_host)" || exit $?
 case "$ROUNDS" in
   ''|*[!0-9]*) echo "ROUNDS must be a positive integer (got: $ROUNDS)" >&2; exit 2 ;;
 esac
+ROUNDS="${ROUNDS#"${ROUNDS%%[!0]*}"}"
+ROUNDS="${ROUNDS:-0}"
 # Decided by the shell's own integer test: past 2^63-1 it fails (rc 2), while
 # arithmetic would wrap the value without a word.
 [ "$ROUNDS" -le 9223372036854775807 ] 2>/dev/null \

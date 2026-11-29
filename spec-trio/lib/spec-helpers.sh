@@ -89,10 +89,21 @@ path_in_allowlist() {
 # slip past the gate (the second commit's diff hides it from git status). The
 # legacy HEAD~1..HEAD fallback only fires when no base_ref is supplied (kept
 # for standalone-test invocations of this helper).
-collect_changed_paths() {
+collect_changed_paths() (
+  set -o pipefail
   local work_dir="$1"
   local base_ref="${2:-}"
   local path
+  if [ "$base_ref" = non-git ]; then
+    local probe
+    if probe=$(LC_ALL=C git -C "$work_dir" rev-parse --git-dir 2>&1); then
+      base_ref=$(git -C "$work_dir" hash-object -t tree /dev/null) || return 3
+    elif [[ "$probe" == *"not a git repository"* ]]; then
+      return 0
+    else
+      return 3
+    fi
+  fi
   # Every listing is NUL-delimited (-z): git then prints paths verbatim instead
   # of C-quoting non-ASCII or special characters ("docs/\355\225\234.md"),
   # which an allowlist entry would never match. --no-renames lists a rename as
@@ -104,19 +115,21 @@ collect_changed_paths() {
     # (here and on the committed scan below): by default `git diff` hides a
     # submodule whose only change is untracked content, and a
     # submodule.<name>.ignore setting can hide a submodule change entirely.
-    git -C "$work_dir" diff --cached --no-renames --ignore-submodules=none --name-only -z 2>/dev/null
-    git -C "$work_dir" diff --no-renames --ignore-submodules=none --name-only -z 2>/dev/null
+    git -C "$work_dir" diff --cached --no-renames --ignore-submodules=none --name-only -z 2>/dev/null || exit 3
+    git -C "$work_dir" diff --no-renames --ignore-submodules=none --name-only -z 2>/dev/null || exit 3
     # Untracked-and-not-ignored files, expanded to files (not directories) so
     # the scope check matches the reviewer's "read every untracked file" view.
-    git -C "$work_dir" ls-files --others --exclude-standard -z 2>/dev/null
+    git -C "$work_dir" ls-files --others --exclude-standard -z 2>/dev/null || exit 3
     # Committed-but-not-yet-on-base. Prefer the iter-base ref so all commits
     # made during this iteration are caught; fall back to HEAD~1..HEAD only
     # when no base was supplied. Empty output is fine (e.g. no commits yet,
     # or HEAD == base_ref).
-    if [ -n "$base_ref" ]; then
-      git -C "$work_dir" diff --no-renames --ignore-submodules=none --name-only -z "$base_ref" HEAD 2>/dev/null
-    else
-      git -C "$work_dir" diff --no-renames --ignore-submodules=none --name-only -z HEAD~1 HEAD 2>/dev/null
+    if ! git -C "$work_dir" rev-parse --verify -q HEAD >/dev/null; then
+      [ -z "$base_ref" ] || [ "$base_ref" = "$(git -C "$work_dir" hash-object -t tree /dev/null)" ] || exit 3
+    elif [ -n "$base_ref" ]; then
+      git -C "$work_dir" diff --no-renames --ignore-submodules=none --name-only -z "$base_ref" HEAD 2>/dev/null || exit 3
+    elif git -C "$work_dir" rev-parse --verify -q HEAD~1 >/dev/null; then
+      git -C "$work_dir" diff --no-renames --ignore-submodules=none --name-only -z HEAD~1 HEAD 2>/dev/null || exit 3
     fi
   } | while IFS= read -r -d '' path; do
     # Callers consume one path per line. A name containing a newline can't be
@@ -128,7 +141,7 @@ collect_changed_paths() {
       *)       printf '%s\n' "$path" ;;
     esac
   done | awk '!seen[$0]++'
-}
+)
 
 # path_is_ignored PATH IGNORE_LIST — rc=0 if PATH should be excluded from the
 # scope check. A list entry ending in `/` is a directory prefix (matches PATH if
@@ -159,7 +172,10 @@ path_is_ignored() {
 check_scope() {
   local work_dir="$1" allowlist="$2" scope_log="$3" ignore_list="${4:-}" base_ref="${5:-}"
   local changed normalized_list
-  changed="$(collect_changed_paths "$work_dir" "$base_ref")"
+  changed="$(collect_changed_paths "$work_dir" "$base_ref")" || {
+    echo "scope inspection failed: unable to enumerate Git changes in $work_dir" > "$scope_log"
+    return 3
+  }
 
   # Drop harness-managed paths from the change set (after newline-split) so
   # the allowlist check only sees worker output.

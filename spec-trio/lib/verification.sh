@@ -167,7 +167,14 @@ spec_test_code() {
     return 0
   fi
   hi=$(build_harness_ignore)
-  if [ "$STRICT_SCOPE" = "1" ] && ! check_scope "$WORK_DIR" "$ALLOWED_PATHS_LIST" "${code_log%.log}-pre-test-scope.log" "$hi" "$ITER_BASE_SHA"; then
+  local scope_rc=0
+  if [ "$STRICT_SCOPE" = "1" ]; then
+    check_scope "$WORK_DIR" "$ALLOWED_PATHS_LIST" "${code_log%.log}-pre-test-scope.log" "$hi" "$ITER_BASE_SHA" || scope_rc=$?
+  fi
+  if [ "$scope_rc" = 3 ]; then
+    cat "${code_log%.log}-pre-test-scope.log" >&2
+    exit 1
+  elif [ "$scope_rc" != 0 ]; then
     manifest_add_input kind=test-status value=skipped-scope-failed || exit 1
     return 0
   fi

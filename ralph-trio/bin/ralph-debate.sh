@@ -240,7 +240,12 @@ while :; do
     fi
     TASK="(dry-run synthetic topic — iter $ITER)"
   else
-    TASK=$(pop_top_task "$BACKLOG_FILE") || true
+    TASK=$(pop_top_task "$BACKLOG_FILE") || {
+      if [ "$?" -ne 1 ]; then
+        ralph_log "could not read or update backlog: $BACKLOG_FILE"
+        exit 1
+      fi
+    }
     if [ -z "$TASK" ]; then
       ralph_log "BACKLOG drained. Stopping."
       echo "=== STOP (backlog-empty) completed=$COMPLETED ===" >> "$SUMMARY_LOG"

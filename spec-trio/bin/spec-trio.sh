@@ -317,6 +317,7 @@ build_coder_prompt() {
 build_range_hint() {
   local pre_ref="$1" work_dir="$2"
   [ -n "$pre_ref" ] || { echo ""; return 0; }
+  [ "$pre_ref" != non-git ] || return 0
   local post_ref
   post_ref=$(git -C "$work_dir" rev-parse --verify -q HEAD 2>/dev/null || true)
   if [ -z "$post_ref" ]; then
@@ -363,8 +364,16 @@ build_harness_ignore() {
 apply_scope_gate() {
   local parent="$1" code_log="$2" scope_log="$3" hi
   hi="$(build_harness_ignore)"
+  local scope_rc
   if check_scope "$WORK_DIR" "$ALLOWED_PATHS_LIST" "$scope_log" "$hi" "$ITER_BASE_SHA"; then
     printf '  scope:    in-scope\n' >> "$SUMMARY_LOG"
+    return 0
+  else
+    scope_rc=$?
+  fi
+  if [ "$scope_rc" = 3 ]; then
+    tee -a "$SUMMARY_LOG" < "$scope_log" >&2
+    [ "$STRICT_SCOPE" != "1" ] || exit 1
     return 0
   fi
   if [ "$STRICT_SCOPE" = "1" ]; then
@@ -500,8 +509,15 @@ while :; do
   # Worktree retries discard their failed branch, so anchor each new workspace.
   # An unborn repository uses the empty tree to include its first commit.
   if [ "$USE_WORKTREE" = "1" ] || [ -z "$TASK_BASE_SHA" ]; then
-    TASK_BASE_SHA="$(git -C "$WORK_DIR" rev-parse --verify -q HEAD 2>/dev/null \
-      || git -C "$WORK_DIR" hash-object -t tree /dev/null 2>/dev/null || true)"
+    if repo_probe=$(LC_ALL=C git -C "$WORK_DIR" rev-parse --git-dir 2>&1); then
+      TASK_BASE_SHA="$(git -C "$WORK_DIR" rev-parse --verify -q HEAD 2>/dev/null \
+      || git -C "$WORK_DIR" hash-object -t tree /dev/null)" || exit 1
+    elif [[ "$repo_probe" == *"not a git repository"* ]]; then
+      TASK_BASE_SHA=non-git
+    else
+      echo "$repo_probe" >&2
+      exit 1
+    fi
   fi
   ITER_BASE_SHA="$TASK_BASE_SHA"
 

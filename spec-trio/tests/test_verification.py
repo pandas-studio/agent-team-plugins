@@ -1307,7 +1307,7 @@ class VerificationTests(unittest.TestCase):
         )
         real_git = shutil.which("git")
         (self.bin / "git").write_text(
-            '#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\nf=os.environ.get("GIT_FAIL")\nif (f=="merge" and "merge" in a and "--ff-only" in a) or (f=="cleanup" and "worktree" in a and "remove" in a): sys.exit(1)\nos.execv('
+            '#!/usr/bin/env python3\nimport os,sys\na=sys.argv[1:]\nf=os.environ.get("GIT_FAIL")\nif f=="scope" and "--ignore-submodules=none" in a and "--cached" in a: sys.exit(1)\nif (f=="merge" and "merge" in a and "--ff-only" in a) or (f=="cleanup" and "worktree" in a and "remove" in a): sys.exit(1)\nos.execv('
             + repr(real_git)
             + ',["git"]+a)\n'
         )
@@ -1548,6 +1548,16 @@ class VerificationTests(unittest.TestCase):
         self.run_driver()
         self.rc(3)
         self.pending()
+        self.assertFalse((self.state / "reviewer.count").exists())
+
+    def test_scope_read_error_prevents_test_and_review(self):
+        self.env["GIT_FAIL"] = "scope"
+        self.command = 'touch "$FIXTURE_STATE/test-ran"'
+        self.run_driver()
+        self.rc(1)
+        self.pending()
+        self.assertIn("scope inspection failed", self.result.stderr)
+        self.assertFalse((self.state / "test-ran").exists())
         self.assertFalse((self.state / "reviewer.count").exists())
 
     def test_test_rechecks_scope(self):

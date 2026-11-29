@@ -18,7 +18,26 @@ for plugin in ralph-trio spec-trio; do
     assert_eq "$(parse_rt "$bad")" "rc=1 "
   done
 done
+# A failed update cannot dispatch a task or look like a drained backlog.
+printf -- '- [ ] pending\n' > "$TMP/pop-backlog"
+assert_eq "$(PLUGIN_ROOT="$ROOT/ralph-trio" bash -c '
+  . "$PLUGIN_ROOT/lib/common.sh"
+  mktemp() { return 1; }
+  pop_top_task "$1"; echo "rc=$?"
+' _ "$TMP/pop-backlog")" "rc=2"
+assert_eq "$(cat "$TMP/pop-backlog")" "- [ ] pending"
 setup_driver
+if [ "$(id -u)" != 0 ]; then
+  mkdir "$DRV/locked"
+  cp "$DRV/BACKLOG.md" "$DRV/locked/BACKLOG.md"
+  chmod 555 "$DRV/locked"
+  for driver in ralph-trio ralph-debate; do
+    assert_eq "$(run_driver "$ROOT/ralph-trio/bin/$driver.sh" --backlog locked/BACKLOG.md --max-iter 1)" "rc=1"
+    assert_ok grep -q 'could not read or update backlog' "$TMP/drv.err"
+    assert_eq "$(cat "$DRV/locked/BACKLOG.md")" "- [ ] task"
+  done
+  chmod 755 "$DRV/locked"
+fi
 assert_driver_refuses_runtime() {
   assert_eq "$(run_driver "$@" --max-iter 1 --dry-run --max-runtime 1d)" "rc=2"
   assert_ok grep -q "invalid --max-runtime '1d'" "$TMP/drv.err"
@@ -322,6 +341,11 @@ mkdir -p "$SCOPE/config" "$SCOPE/src" "$SCOPE/docs"
 printf 'a\n' > "$SCOPE/config/prod.yaml"
 git -C "$SCOPE" add . && git -C "$SCOPE" -c user.name=t -c user.email=t@t commit -qm base
 SCOPE_BASE="$(git -C "$SCOPE" rev-parse HEAD)"
+assert_eq "$(bash -c '. "$1/spec-trio/lib/spec-helpers.sh"; check_scope "$2" src/ "$3" "" missing-ref; echo "$?"' _ "$ROOT" "$SCOPE" "$TMP/failed-scope")" "3"
+assert_ok grep -q 'scope inspection failed' "$TMP/failed-scope"
+assert_ok bash -c '. "$1/spec-trio/lib/spec-helpers.sh"; check_scope "$2" src/ "$3" "" "$4"' _ "$ROOT" "$SCOPE" "$TMP/clean-scope" "$SCOPE_BASE"
+mkdir "$TMP/non-git"
+assert_ok bash -c '. "$1/spec-trio/lib/spec-helpers.sh"; check_scope "$2" src/ "$3" "" non-git' _ "$ROOT" "$TMP/non-git" "$TMP/non-git-scope"
 git -C "$SCOPE" mv config/prod.yaml src/prod.yaml
 git -C "$SCOPE" -c user.name=t -c user.email=t@t commit -qm move
 printf 'k\n' > "$SCOPE/docs/한글.md"
