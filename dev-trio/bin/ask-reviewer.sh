@@ -82,6 +82,55 @@
 # an out-of-band transcript (see run_cleanup_files) is kept and named at exit,
 # after the `(log: …)` line, even when the review was published.
 set -euo pipefail
+# The caller's environment as it was when this script started, read by
+# registry_env_value (lib/registry.sh) for a model's env_command (#317): by the
+# time the CLI is resolved this script has assigned many variables of its own
+# and the registry functions declare locals, so a live `${!name}` would return
+# those whenever the names coincide. Defined and run here, before any
+# assignment and before anything is loaded, so --help still needs nothing.
+#
+# Two indexed arrays, _REGISTRY_ENV_NAMES and _REGISTRY_ENV_VALUES: bash never
+# passes an array to a child, even under `set -a`, and never imports one, so a
+# planted scalar of either name cannot pass for a snapshot. The function names
+# no other variable: the names arrive as positional parameters, the flags last.
+# Skipped: IFS, SHELLOPTS and BASHOPTS, which bash keeps itself (it never takes
+# IFS from the environment, and the other two follow the flags this changes).
+# Limit: under `bash -a` the shell's own variables (RANDOM, …) are exported
+# before this runs, so they are copied like the caller's.
+# The same function is in ask-researcher.sh (tests/smoke-hardening/75-env-command.sh).
+dev_trio_env_snapshot() {
+  # Off for the copy, back on after it: a trace shows names, never values.
+  case $1 in *x*) set +x ;; esac
+  case $1 in *f*) ;; *) set -f ;; esac
+  local IFS='
+'
+  # One name per line, identifiers only: bash 3.2 also lists `X-Y` (and `${!1}`
+  # on it would end the script under set -e) and a name holding a newline,
+  # which -X drops before the split could make two names of it. builtin, so an
+  # exported function of that name is not run.
+  # shellcheck disable=SC2046  # split on newlines only, with globbing off
+  set -- $(builtin compgen -e -X '*[!A-Za-z0-9_]*') "$1"
+  unset -v _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES
+  _REGISTRY_ENV_NAMES=()
+  _REGISTRY_ENV_VALUES=()
+  while [ "$#" -gt 1 ]; do
+    # Exact comparisons, not case patterns: nocasematch would drop `ifs`.
+    if [ -n "$1" ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] && [ "$1" != BASHOPTS ] \
+       && [ "$1" != _REGISTRY_ENV_NAMES ] && [ "$1" != _REGISTRY_ENV_VALUES ]; then
+      case $1 in
+        [0-9]*) ;;
+        *)
+          _REGISTRY_ENV_NAMES+=("$1")
+          _REGISTRY_ENV_VALUES+=("${!1-}")
+          ;;
+      esac
+    fi
+    shift
+  done
+  case $1 in *f*) ;; *) set +f ;; esac
+  case $1 in *x*) set -x ;; esac
+}
+dev_trio_env_snapshot "$-"
 # Baseline for the run metadata's completion.timing (run_clock and run_timing
 # in lib/run-lifecycle.sh, sourced later): the epoch second, or empty.
 RUN_T0=$(date +%s 2>/dev/null) || RUN_T0=""
@@ -655,11 +704,9 @@ RESULT="${LOG%.log}.review.json"
 RUNSTATE_LOG=""
 REVIEW_PUBLISHED=0
 # Every name run_cleanup_files reads is set before the traps (#258), so a
-# variable inherited from the caller never names a file for it to remove. The
-# OWN_ names are this wrapper's alone:
-# a name set before dispatch hides the caller's value from a model's
-# env_command, so the shorter names stay untouched. LATEST_TMP is the library's
-# name, which run_publish_latest empties before dispatch anyway.
+# variable inherited from the caller never names a file for it to remove.
+# Setting them cannot hide a caller's value from a model's env_command, which
+# reads the entry snapshot (#317). LATEST_TMP is the library's name.
 OWN_RESULT_TMP=""
 OWN_TRANSCRIPT_TMP=""
 OWN_FROZEN_TRANSCRIPT=""
@@ -925,9 +972,9 @@ fi
 # either marker parses the way it always has. The snapshot is given the opening
 # marker the extractor keys on, which is also what lets the out-of-band fallback
 # — a transcript with no header at all — go through the same path.
-# The capture mode is read again here, after the run: a status variable set
-# before dispatch could shadow an env_command override. Unreadable means no
-# synthesized final, and is reported even when the CLI wrote one (#296).
+# The capture mode is read again here, after the run, rather than kept in a
+# status variable from before dispatch. Unreadable means no synthesized final,
+# and is reported even when the CLI wrote one (#296).
 if registry_has_final "$REVIEWER_MODEL"; then
   :
 else

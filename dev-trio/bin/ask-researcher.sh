@@ -36,6 +36,43 @@
 # is not covered — the header write above still aborts the wrapper under
 # errexit, as it did before this change.
 set -euo pipefail
+# The caller's environment as it was when this script started, for a model's
+# env_command (#317). The function and why it is shaped so are in
+# ask-reviewer.sh, which holds the same function (checked by
+# tests/smoke-hardening/75-env-command.sh).
+dev_trio_env_snapshot() {
+  # Off for the copy, back on after it: a trace shows names, never values.
+  case $1 in *x*) set +x ;; esac
+  case $1 in *f*) ;; *) set -f ;; esac
+  local IFS='
+'
+  # One name per line, identifiers only: bash 3.2 also lists `X-Y` (and `${!1}`
+  # on it would end the script under set -e) and a name holding a newline,
+  # which -X drops before the split could make two names of it. builtin, so an
+  # exported function of that name is not run.
+  # shellcheck disable=SC2046  # split on newlines only, with globbing off
+  set -- $(builtin compgen -e -X '*[!A-Za-z0-9_]*') "$1"
+  unset -v _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES
+  _REGISTRY_ENV_NAMES=()
+  _REGISTRY_ENV_VALUES=()
+  while [ "$#" -gt 1 ]; do
+    # Exact comparisons, not case patterns: nocasematch would drop `ifs`.
+    if [ -n "$1" ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] && [ "$1" != BASHOPTS ] \
+       && [ "$1" != _REGISTRY_ENV_NAMES ] && [ "$1" != _REGISTRY_ENV_VALUES ]; then
+      case $1 in
+        [0-9]*) ;;
+        *)
+          _REGISTRY_ENV_NAMES+=("$1")
+          _REGISTRY_ENV_VALUES+=("${!1-}")
+          ;;
+      esac
+    fi
+    shift
+  done
+  case $1 in *f*) ;; *) set +f ;; esac
+  case $1 in *x*) set -x ;; esac
+}
+dev_trio_env_snapshot "$-"
 # Baseline for the run metadata's completion.timing (run_clock and run_timing
 # in lib/run-lifecycle.sh, sourced later): the epoch second, or empty.
 RUN_T0=$(date +%s 2>/dev/null) || RUN_T0=""
@@ -183,7 +220,7 @@ research_agy_denials() {
 }
 
 research_failure_hint() {
-  local env_name
+  local env_name env_value
   printf '[ask-researcher] research failed (model=%s, rc=%s); do not use this run as evidence.\n' \
     "$RESEARCHER_MODEL" "$1" >&2
   if [ -n "${LOG:-}" ]; then
@@ -199,10 +236,13 @@ research_failure_hint() {
     echo '[ask-researcher] read-only setup check (keep the same CLI overrides):' >&2
     printf '  DEV_TRIO_PM_HOST=%q DEV_TRIO_RESEARCHER_MODEL=%q AGENT_TEAM_MODELS_CONFIG=%q' \
       "$PM_HOST" "$RESEARCHER_MODEL" "$(registry_config_file)" >&2
+    # The caller's values, from the entry snapshot: this function's own local
+    # or a variable of this script must not be printed as an override (#317).
     for env_name in RESEARCHER_CLI "$(_registry_model_def "$RESEARCHER_MODEL" | jq -r '.env_command // ""' 2>/dev/null)"; do
-      if [[ "$env_name" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]] && [ -n "${!env_name:-}" ]; then
-        printf ' %s=%q' "$env_name" "${!env_name}" >&2
-      fi
+      [[ "$env_name" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]] || continue
+      env_value="$(registry_env_value "$env_name"; printf x)"
+      env_value="${env_value%x}"
+      [ -z "$env_value" ] || printf ' %s=%q' "$env_name" "$env_value" >&2
     done
     printf ' %q --research\n' "$SCRIPT_DIR/dev-trio-doctor.sh" >&2
   fi
