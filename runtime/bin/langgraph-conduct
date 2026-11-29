@@ -6,14 +6,18 @@
 # --workspace and --state-dir resolve against it.
 set -u
 fail() {
-  echo "langgraph-conduct: cannot resolve the plugin root from ${BASH_SOURCE[0]:-<no source path>}" >&2
+  echo "langgraph-conduct: cannot resolve the plugin root from this script's location" >&2
   exit 2
 }
 src=${BASH_SOURCE[0]:-}
 [ -n "$src" ] || fail
-# The kernel already followed this chain to open the file, so it ends.
+# The kernel followed this chain to open the file; the cap covers a link
+# replaced in the meantime.
+hops=0
 while [ -L "$src" ]; do
-  link=$(readlink -- "$src" && printf x) || fail
+  hops=$((hops + 1))
+  [ "$hops" -le 40 ] || fail
+  link=$(readlink -- "$src" 2>/dev/null && printf x) || fail
   link=${link%x}
   link=${link%$'\n'}
   case $link in
@@ -25,7 +29,7 @@ case $src in
   */*) dir=${src%/*} ;;
   *) dir=. ;;
 esac
-root=$(CDPATH= cd -P -- "${dir:-/}/.." 2>/dev/null && pwd -P && printf x) || fail
+root=$({ CDPATH= cd -P -- "${dir:-/}/.." && pwd -P && printf x; } 2>/dev/null) || fail
 root=${root%x}
 root=${root%$'\n'}
 exec uv run --project "$root" agent-team-graph "$@"

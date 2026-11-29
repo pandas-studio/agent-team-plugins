@@ -24,8 +24,9 @@ uv run --project "$RUNTIME" agent-team-graph run \
 자기 위치에서 찾은 플러그인 루트로 실행합니다. 현재 디렉터리는 바꾸지 않습니다. 플러그인을
 업데이트한 뒤에는 setup을 한 번 다시 실행하세요.
 
-- Claude Code: `bin/`이 PATH에 있으므로 `langgraph-conduct-setup`, `langgraph-conduct status …`처럼
-  이름만 씁니다. 단, 설치 경로에 `'`나 `$`가 있으면 Claude Code가 `bin/`을 PATH에 넣지 않습니다
+- Claude Code: Claude Code가 Bash tool의 PATH에 `bin/`을 넣으므로, skill 안에서는
+  `langgraph-conduct-setup`, `langgraph-conduct status …`처럼 이름만 씁니다. 일반 터미널의 PATH에는
+  들어가지 않으니 거기서는 `'<플러그인 루트>/bin/langgraph-conduct-setup'`처럼 절대 경로로 호출하세요. 단, 설치 경로에 `'`나 `$`가 있으면 Claude Code가 `bin/`을 PATH에 넣지 않습니다
   (Claude Code 2.1.331에서 측정). 이 경우 skill은 멈추며, 0.1.17부터 그런 경로는 지원하지 않습니다.
 - Antigravity: PATH에 없으므로 `'<플러그인 루트>/bin/langgraph-conduct-setup'`처럼 절대 경로를
   작은따옴표로 감싸 호출합니다.

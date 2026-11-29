@@ -1,6 +1,7 @@
 """Shipped skills must be loadable by their host's YAML parser."""
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -73,11 +74,46 @@ def _split(skill):
     return yaml.safe_load(front), body
 
 
-def _shell_blocks(body):
-    """Every fenced block that is not marked as some other language."""
-    for lang, block in re.findall(r"(?ms)^```([\w-]*)\n(.*?)^```", body):
-        if lang in ("", "bash", "sh", "shell", "zsh", "console"):
-            yield block.splitlines()
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+SHELL_OPERATORS = set("();<>|&")
+
+
+def _commands(body):
+    """The logical command lines of a skill body's fenced blocks.
+
+    Only the two fence spellings the skills use are accepted, so a block written
+    any other way (``~~~``, a longer fence, an indented or trailing-space opener)
+    fails here instead of being skipped. Each command is split with shlex, so
+    quoted argument text is data and an unquoted operator is its own token.
+    """
+    commands, block, pending = [], None, ""
+    for line in body.splitlines():
+        if FENCE.match(line):
+            if block is None:
+                assert line == "```bash", f"unsupported fence opener: {line!r}"
+                block = []
+            else:
+                assert line == "```", f"unsupported fence closer: {line!r}"
+                assert not pending, f"continuation left open: {pending!r}"
+                commands.extend(block)
+                block = None
+            continue
+        if block is None:
+            continue
+        pending += line
+        if pending.endswith("\\"):
+            pending = pending[:-1]
+            continue
+        block.append(pending)
+        pending = ""
+    assert block is None, "unclosed fence"
+    return commands
+
+
+def _tokens(command):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
 
 
 def test_conduct_manifests_load_one_copy_each():
@@ -93,18 +129,54 @@ def test_conduct_commands_use_the_wrappers(host):
     skill = _manifest_skill(".claude-plugin" if host == "claude" else ".antigravity-plugin")
     text = skill.read_text()
     assert "CLAUDE_PLUGIN_ROOT" not in text
-    setup, run = CONDUCT_EXECUTABLES[host]
-    commands = 0
-    for block in _shell_blocks(_split(skill)[1]):
-        continued = False
-        for line in block:
-            assert not re.search(r"(^|[\s;&|(])uv\s", line), (host, line)
-            if not continued:
-                assert line == setup or line.startswith(run), (host, line)
-                commands += 1
-            continued = line.endswith("\\")
-        assert not continued, (host, block)
-    assert commands == 6, (host, commands)
+    commands = _commands(_split(skill)[1])
+    assert len(commands) == 6, (host, commands)
+    for command in commands:
+        _assert_wrapper_call(host, command)
+
+
+def _assert_wrapper_call(host, command):
+    setup, run = (shlex.split(form)[0] for form in CONDUCT_EXECUTABLES[host])
+    tokens = _tokens(command)
+    assert tokens and tokens[0] in (setup, run), (host, command)
+    assert tokens[0] != setup or len(tokens) == 1, (host, command)
+    assert not any(set(token) <= SHELL_OPERATORS for token in tokens), (host, command)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "~~~bash\nuv sync\n~~~\n",
+        "```bash \nuv sync\n```\n",
+        "  ```bash\nuv sync\n```\n",
+        "````bash\nuv sync\n````\n",
+        "```bash\nlanggraph-conduct run \\\n```\n",
+    ],
+    ids=["tilde", "trailing-space", "indented", "long-fence", "open-continuation"],
+)
+def test_conduct_command_scan_refuses_fences_it_cannot_read(body):
+    with pytest.raises(AssertionError):
+        _commands(body)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "langgraph-conduct status --thread-id x; 'uv' run x",
+        "langgraph-conduct status --thread-id x && uv run x",
+        "langgraph-conduct status --thread-id x | uv run x",
+        "uv run --project . agent-team-graph status",
+        "langgraph-conduct-setup --extra dev",
+    ],
+)
+def test_conduct_command_check_refuses_anything_but_one_wrapper_call(command):
+    with pytest.raises(AssertionError):
+        _assert_wrapper_call("claude", command)
+
+
+def test_conduct_command_check_keeps_quoted_text_as_data():
+    _assert_wrapper_call("claude", "langgraph-conduct run --task 'install uv first; then | test'")
+    _assert_wrapper_call("agy", "'<plugin-root>/bin/langgraph-conduct' status --thread-id 'a b'")
 
 
 def test_conduct_copies_differ_only_where_the_host_does():

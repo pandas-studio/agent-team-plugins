@@ -144,5 +144,5 @@ def test_without_a_source_path_the_wrapper_stops_with_one_line(tmp_path, script)
         cwd=tmp_path, env=_env(tmp_path), capture_output=True, check=False,
     )
     assert done.returncode == 2
-    assert done.stderr == f"{script}: cannot resolve the plugin root from <no source path>\n".encode()
+    assert done.stderr == f"{script}: cannot resolve the plugin root from this script's location\n".encode()
     assert not (tmp_path / "uv.rec").exists()
