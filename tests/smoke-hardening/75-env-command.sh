@@ -110,8 +110,12 @@ e317_case 'fallback rc=0' 'reviewer: env_command SHELLOPTS, exported' reviewer c
 e317_case 'none rc=2' 'reviewer codex: CUSTOM_CLI is one newline' reviewer codex CUSTOM_CLI stub \
   CUSTOM_CLI=$'\n'
 # The two array names are refused while a snapshot is in use.
-e317_case 'none rc=3' 'reviewer: env_command _REGISTRY_ENV_NAMES' reviewer claude _REGISTRY_ENV_NAMES stub \
-  "_REGISTRY_ENV_NAMES=$S/override"
+for name in _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES; do
+  e317_case 'none rc=3' "reviewer: env_command $name" reviewer claude "$name" stub "$name=$S/override"
+done
+# A name outside ASCII does not end the run, whatever the locale's collation.
+e317_case 'override rc=0' 'reviewer: non-ASCII name, UTF-8 locale' reviewer claude CUSTOM_CLI missing \
+  "CUSTOM_CLI=$S/override" $'\xc3\xa9=1' LC_ALL=en_US.UTF-8
 # Under xtrace and allexport the lookup still reads the caller's value. Only what
 # ran is compared under xtrace: the trace reaches the transcript, so the review
 # does not parse (rc 3, the same on aca87e2 with a name nothing shadows).
@@ -142,8 +146,10 @@ done
 
 # The refusal names the reason; on the codex host it comes from the preflight,
 # before anything is started (on the claude host, dispatch writes it to the log).
-assert_eq "$(e317_run reviewer codex _REGISTRY_ENV_NAMES stub "_REGISTRY_ENV_NAMES=$S/override")" 'none rc=3'
-assert_ok grep -q 'snapshot of the environment reserves' "$S/err"
+for name in _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES; do
+  assert_eq "$(e317_run reviewer codex "$name" stub "$name=$S/override")" 'none rc=3'
+  assert_ok grep -q "env_command $name, a name the wrapper's entry snapshot of the environment reserves" "$S/err"
+done
 # No environment value reaches the trace, and no snapshot copy reaches the CLI.
 assert_ok grep -q 'dev_trio_env_snapshot' "$S/err-xtrace"
 # Tracing is back on after the copy (the next assignment is traced), and was off
@@ -155,18 +161,25 @@ absent() {
   grep -q "$@" || rc=$?
   [ "$rc" -eq 1 ]
 }
-assert_ok grep -q '^+* *RUN_T0=' "$S/err-xtrace"
+assert_ok grep -q '^++* *RUN_T0=' "$S/err-xtrace"
 assert_ok absent '_REGISTRY_ENV_VALUES+=' "$S/err-xtrace"
 assert_ok absent zz9secretvalue "$S/err-xtrace"
 assert_ok test -s "$S/env-allexport"
 assert_ok absent '^_REGISTRY_ENV_' "$S/env-allexport"
 
 # The researcher's failure hint prints the caller's value of the env_command,
-# not the wrapper's own variable of that name.
+# not the wrapper's own variable of that name (the hint writes values with %q),
+# and prints no such assignment when the caller set none.
+QUESTION_Q=$(printf '%q' 'the research question')
 for name in QUERY env_name; do
   e317_run researcher claude "$name" missing "$name=$S/override" E317_FAIL=1 > /dev/null
-  assert_ok grep -Fq "$name=$S/override" "$S/err"
-  assert_ok absent -F 'the research question' "$S/err"
+  assert_ok grep -Fq "read-only setup check" "$S/err"
+  assert_ok grep -Fq " $name=$S/override" "$S/err"
+  assert_ok absent -F "$QUESTION_Q" "$S/err"
+  assert_ok absent -F 'env_name=env_name' "$S/err"
+  e317_run researcher claude "$name" missing E317_FAIL=1 > /dev/null
+  assert_ok grep -Fq "read-only setup check" "$S/err"
+  assert_ok absent -F " $name=" "$S/err"
 done
 
 # A caller that takes no snapshot reads the live variable, as before, even with

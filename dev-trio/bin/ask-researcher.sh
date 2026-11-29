@@ -49,18 +49,22 @@ dev_trio_env_snapshot() {
   # One name per line, identifiers only: bash 3.2 also lists `X-Y` (and `${!1}`
   # on it would end the script under set -e) and a name holding a newline,
   # which -X drops before the split could make two names of it. builtin, so an
-  # exported function of that name is not run.
+  # exported function of that name is not run. Characters are listed, not
+  # ranged: a range follows the locale's collation.
   # shellcheck disable=SC2046  # split on newlines only, with globbing off
-  set -- $(builtin compgen -e -X '*[!A-Za-z0-9_]*') "$1"
+  set -- $(builtin compgen -e \
+    -X '*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*') "$1"
   unset -v _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES
   _REGISTRY_ENV_NAMES=()
   _REGISTRY_ENV_VALUES=()
   while [ "$#" -gt 1 ]; do
     # Exact comparisons, not case patterns: nocasematch would drop `ifs`.
-    if [ -n "$1" ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] && [ "$1" != BASHOPTS ] \
-       && [ "$1" != _REGISTRY_ENV_NAMES ] && [ "$1" != _REGISTRY_ENV_VALUES ]; then
+    # `_` is bash's last argument, rewritten by every command.
+    if [ -n "$1" ] && [ "$1" != _ ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] \
+       && [ "$1" != BASHOPTS ] && [ "$1" != _REGISTRY_ENV_NAMES ] \
+       && [ "$1" != _REGISTRY_ENV_VALUES ]; then
       case $1 in
-        [0-9]*) ;;
+        [0123456789]*) ;;
         *)
           _REGISTRY_ENV_NAMES+=("$1")
           _REGISTRY_ENV_VALUES+=("${!1-}")
