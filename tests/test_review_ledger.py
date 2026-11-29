@@ -35,6 +35,14 @@ _spec.loader.exec_module(LEDGER)
 
 STEM = "reviewer-20261128-170455-4242"
 
+
+def load_tests(loader, tests, pattern):
+    """scripts/check.sh runs these in its `rest` part and sets this variable
+    for the discovery in `tests`: on a macOS runner they take minutes (#339)."""
+    if os.environ.get("CHECK_SH_LEDGER_TESTS") == "elsewhere":
+        return unittest.TestSuite()
+    return tests
+
 # Version 1, as literals: nothing here is computed by the code under test.
 FIXED_INPUTS = {
     "thread": "fixed", "round": 2,
