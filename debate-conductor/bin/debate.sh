@@ -409,12 +409,15 @@ else
   START_ROUND=1
   END_ROUND="$ROUNDS"
 fi
-# LAST_ROUND + ROUNDS can wrap past 2^63-1; a range that ends before it starts
-# would run no round and still report success.
-[ "$END_ROUND" -ge "$START_ROUND" ] 2>/dev/null || {
-  echo "debate: cannot schedule rounds $START_ROUND..$END_ROUND (-n $ROUNDS is too large)" >&2
+# Every scheduled round must be one the ledger reads back: _index_completed_rounds
+# (lib/index.sh) refuses a completed round above 999999999999999, so a round past
+# it, once written, would leave a debate that cannot be continued. The first test
+# also catches LAST_ROUND + ROUNDS wrapping past 2^63-1, which would schedule no
+# round and still report success.
+if ! [ "$END_ROUND" -ge "$START_ROUND" ] 2>/dev/null || ! [ "$END_ROUND" -le 999999999999999 ] 2>/dev/null; then
+  echo "debate: cannot schedule rounds $START_ROUND..$END_ROUND (-n $ROUNDS is too large: the last round can be at most 999999999999999)" >&2
   exit 2
-}
+fi
 # The generator and critic keep their role logs, and the latest-gen.log /
 # latest-crit.log links, in the directory this run settled on. Left to work it
 # out again from AGENT_TEAM and DEBATE_LOG_DIR, they agree for a fresh debate,
@@ -668,8 +671,12 @@ fi
 # transcript directory, so a failed preflight cannot steal latest-debate. Limit
 # the probe to role/model pairs that will actually run in START_ROUND..END_ROUND.
 scheduled_uses() {
-  local role="$1" model="$2" r
-  for r in $(round_range "$START_ROUND" "$END_ROUND"); do
+  local role="$1" model="$2" r last=$((START_ROUND + 3))
+  # round_model repeats every 4 rounds, so the first 4 scheduled rounds hold every
+  # role/model pair the range uses; listing the whole range costs seconds per
+  # million rounds.
+  [ "$last" -le "$END_ROUND" ] || last="$END_ROUND"
+  for r in $(round_range "$START_ROUND" "$last"); do
     if [ $((r % 2)) -eq 1 ]; then
       [ "$role" = "gen" ] && [ "$(round_model "$r" gen)" = "$model" ] && return 0
     else

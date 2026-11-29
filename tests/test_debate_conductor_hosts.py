@@ -2402,8 +2402,7 @@ stream_header() {
                 self.assertFalse(logs.exists() and any(logs.glob("debate-*")))
                 self.assertEqual(self.recorded(), [])
         debate = self.completed_debate("-n", "3")
-        wrap = "debate: cannot schedule rounds 4..{} (-n 9223372036854775807 is too large)\n".format(
-            3 + 9223372036854775807 - 2 ** 64)
+        wrap = self.unschedulable(4, 3 + 9223372036854775807 - 2 ** 64, "9223372036854775807")
         for n, want in (("9223372036854775807", wrap), ("18446744073709551617", raw.format("18446744073709551617"))):
             with self.subTest(continued=n):
                 before, calls = self.snapshot(debate), self.recorded()
@@ -2413,6 +2412,58 @@ stream_header() {
                 self.assertEqual(self.snapshot(debate), before)
                 self.assertEqual(self.recorded(), calls)
                 self.assertFalse(self.lock_of(debate).is_symlink())
+
+    @staticmethod
+    def unschedulable(start, end, n):
+        return (f"debate: cannot schedule rounds {start}..{end} (-n {n} is too large: "
+                "the last round can be at most 999999999999999)\n")
+
+    def test_rounds_the_ledger_cannot_read_back_are_not_scheduled(self):
+        # The ledger reader refuses a completed round above 999999999999999, so a
+        # round past it, once written, would make the debate impossible to continue.
+        logs = self.workspace / ".debate-conductor/log/host-test"
+        result = self.run_cli("debate.sh", "-n", "1000000000000000", "t")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr, self.unschedulable(1, "1000000000000000", "1000000000000000"))
+        self.assertFalse(logs.exists() and any(logs.glob("debate-*")))
+        self.assertEqual(self.recorded(), [])
+        debate = self.debate_at_999999()
+        ledger = debate / "index.jsonl"
+        ledger.write_text(ledger.read_text().replace('"round":999999,', '"round":999999999999999,'))
+        for n in ("1", "2"):
+            with self.subTest(n=n):
+                before, calls = self.snapshot(debate), self.recorded()
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", n, "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr, self.unschedulable(
+                    "1000000000000000", 999999999999999 + int(n), n))
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def test_the_cli_preflight_does_not_walk_the_whole_range(self):
+        # The highest -n the ledger allows: a preflight that listed every round
+        # would not finish inside run_cli's 20 s timeout.
+        missing = self.root / "no agy"
+        result = self.run_cli("debate.sh", "-n", "999999999999999", "t", AGY_CLI=str(missing))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count(f"debate-conductor: CLI not found: {missing} (model=agy)\n"), 1,
+                         result.stderr)
+        self.assertEqual(self.recorded(), [])
+
+    def test_the_cli_preflight_reaches_the_fourth_rotated_round(self):
+        # Rotated, the primary generator is the critic only in rounds r % 4 == 0:
+        # here claude runs as critic first in round 4, through CRITIC_CLI.
+        critic = self.root / "logged out claude"
+        critic.write_text("#!/bin/sh\necho '{\"loggedIn\":false}'\nexit 1\n")
+        critic.chmod(0o755)
+        result = self.run_cli("debate.sh", "--rotate", "--gen=claude", "--crit=codex", "-n", "4", "t",
+                              DEBATE_CONDUCTOR_PM_HOST="codex", CRITIC_CLI=str(critic))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("debate-conductor: Claude login unverified in this environment "
+                      "(auth status: loggedIn=false, rc=1", result.stderr)
+        self.assertEqual(self.recorded(), [["auth", "status", "--json"]])  # round 1's generator check only
+        self.assertFalse((self.workspace / ".debate-conductor").exists())
 
     def test_zero_padded_rounds_on_a_fresh_debate_count_in_decimal(self):
         debate = self.completed_debate("-n", "010")
