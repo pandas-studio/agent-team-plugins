@@ -765,7 +765,11 @@ another record.
   file can land in the replacement. Nobody else can do that: the directory is yours alone.
 - A title, a void reason and the text given to `recall` are read as UTF-8.
 - A command whose stdout cannot be written is exit 1. `--help` is the exception: printed to
-  a stdout that is open but not writable, it is Python's own exit 120.
+  a stdout that is open but not writable, it is Python's own exit 120. A closed stdout
+  is seen only if it reaches the program closed: uutils `env` (Ubuntu 26.04's
+  `/usr/bin/env`, which the script's first line runs) reopens it on `/dev/null`, so the
+  command runs, its output is discarded and it exits 0. Run it as `bash review-ledger.sh`
+  there to keep the refusal.
 - The round number is your label. Nothing checks it.
 - Nothing is fsynced, as nothing is in the wrappers' own files. A file a crash cut short is
   reported as damaged.

@@ -1408,19 +1408,20 @@ class RefusalTests(LedgerCase):
     def test_a_stdout_that_cannot_be_written_is_exit_1_not_a_traceback(self):
         self.open()
 
-        # The shim runs under bash, not through its `#!/usr/bin/env` line:
-        # uutils env (Ubuntu 26.04) reopens a closed stdout on /dev/null
-        # before bash starts, so the program sees a writable stdout and
-        # exits 0. GNU env and macOS env pass the closed descriptor on.
-        def shell(redirect, *args):
-            return subprocess.run(["bash", "-c", 'bash "$@" ' + redirect, "_", str(SHIM), *args],
+        # A closed stdout is given to the shim under bash, not through its
+        # `#!/usr/bin/env` line: uutils env (Ubuntu 26.04) reopens it on
+        # /dev/null before bash starts, so the program sees a writable stdout
+        # and exits 0. GNU env and macOS env pass the closed descriptor on.
+        # README.md states the limit.
+        def shell(redirect, *args, via=""):
+            return subprocess.run(["bash", "-c", via + '"$@" ' + redirect, "_", str(SHIM), *args],
                                   cwd=self.root, env=self.env, capture_output=True, text=True,
                                   timeout=60)
 
         for args in (("show", "--ledger-dir", str(self.ledger)),
                      ("open", "--ledger-dir", str(self.ledger), "second"), ("--help",)):
             with self.subTest(closed=args[0]):
-                result = shell(">&-", *args)
+                result = shell(">&-", *args, via="bash ")
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertNotIn("usage:", result.stderr)
