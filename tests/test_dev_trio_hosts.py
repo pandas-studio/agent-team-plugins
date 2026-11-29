@@ -1223,7 +1223,9 @@ exit 0
                 if wrapper == "ask-reviewer.sh":
                     opened = lines.index("reviewer_dispatch() {")
                     body = lines[opened:lines.index("}", opened)]
-                    self.assertEqual(sum("registry_run " in line for line in body), 1, body)
+                    # One registry call per capture mode decided before the run (#299).
+                    self.assertEqual([sum(f"{fn} " in line for line in body)
+                                      for fn in ("registry_run", "registry_run_native")], [1, 1], body)
                     self.assertFalse(any("run_mark_model" in line for line in body), body)
                 self.assertEqual(lines[call + 1:call + 3], ["RC=$?", "run_mark_model_returned"])
                 end = lines.index("run_mark_model_end")
