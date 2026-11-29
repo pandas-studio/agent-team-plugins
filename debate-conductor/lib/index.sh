@@ -50,28 +50,48 @@ debate_index_file() {
 # The filter emits bare numbers, never an array: `-r` prints an array as
 # multi-line JSON and the caller's `sort -n | tail -1` would return "4]".
 # `select(type == "object")` guards a line that is valid JSON but a scalar, and
-# the number/positive/integral test guards a round shell arithmetic cannot use.
+# a round that is not a number is a malformed record, skipped like the others.
+#
+# A numeric round is checked on the text jq printed, because that text is what
+# every caller sorts, does arithmetic on and matches as a string — and jq 1.7
+# prints a literal in its own spelling (`1e1` as `1E+1`, `2.0` as `2.0`). Each
+# line must be a decimal integer from 1 to 15 digits; 15 digits keep every
+# round below 2^53, where jq's own numeric lookups below are exact. Any other
+# completed round fails the read instead of being skipped: skipping a
+# completed round could move the resume point back to a round already run.
 #
 # The torn and malformed lines are absorbed inside the filter, so a non-zero jq
 # exit is a read that failed, never "no completed round": it returns 2 with one
 # diagnostic. Its output is then not an answer, and callers discard it.
 _index_completed_rounds() {
-  local idx
+  local idx rounds nl='
+'
   idx="$(debate_index_file "$1")"
   [ -f "$idx" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
-  jq -rRn --arg role "${2:-}" '
+  rounds="$(jq -rRn --arg role "${2:-}" '
     inputs
     | (fromjson? // empty)
     | select(type == "object")
     | select(.t == "end" and .rc == 0)
     | select($role == "" or .role == $role)
     | .round
-    | select(type == "number" and . > 0 and . == floor)
-  ' "$idx" 2>/dev/null || {
+    | select(type == "number")
+  ' "$idx" 2>/dev/null)" || {
     echo "debate: cannot read the attempt ledger $idx" >&2
     return 2
   }
+  [ -n "$rounds" ] || return 0
+  # Globs over the whole capture, not a loop: a ledger can hold many records.
+  # After the first pattern only digits and newlines are left, so 16 digits in
+  # a row is a line longer than 15.
+  case "$rounds" in
+    *[!0-9"$nl"]* | *"$nl$nl"* | 0* | *"$nl"0* | *[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*)
+      echo "debate: $idx has a completed round that is not a decimal integer from 1 to 999999999999999" >&2
+      return 2
+      ;;
+  esac
+  printf '%s\n' "$rounds"
 }
 
 # Every reader below takes its answer into a variable and checks that status on
