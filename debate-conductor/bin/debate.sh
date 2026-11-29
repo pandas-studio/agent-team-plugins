@@ -335,6 +335,16 @@ allocate_debate_dir() {
   done
 }
 
+# Exit 2 when the saved file NAME in $DEBATE_DIR exists but is not a regular
+# file: a directory, anything else, or any symlink (a dangling one included).
+refuse_unless_regular_or_absent() {
+  local path="$DEBATE_DIR/$1"
+  if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+    echo "debate: $path is not a regular file; remove it or start a fresh debate" >&2
+    exit 2
+  fi
+}
+
 if [ -n "$CONTINUE_FROM" ]; then
   # Append more rounds to an existing debate dir. Caller may pass either an
   # absolute path or a `latest-debate` symlink — resolve to the real dir so
@@ -368,13 +378,12 @@ if [ -n "$CONTINUE_FROM" ]; then
     echo "debate: no completed round in $DEBATE_DIR; resuming from round 1" >&2
     LAST_ROUND=0
   fi
-  # context.md is either absent or a regular file this script wrote. Anything
-  # else (a directory, a symlink) would be skipped on reuse or swallow the copy
-  # on save, so refuse before this run touches latest-debate or models.json.
-  if [ -L "$DEBATE_DIR/context.md" ] || { [ -e "$DEBATE_DIR/context.md" ] && [ ! -f "$DEBATE_DIR/context.md" ]; }; then
-    echo "debate: $DEBATE_DIR/context.md is not a regular file; remove it or start a fresh debate" >&2
-    exit 2
-  fi
+  # context.md and models.json are each either absent or a regular file this
+  # script wrote. Anything else (a directory, a symlink) would be skipped on
+  # reuse or swallow the copy on save, so refuse before this run touches
+  # latest-debate or models.json.
+  refuse_unless_regular_or_absent context.md
+  refuse_unless_regular_or_absent models.json
   START_ROUND=$((LAST_ROUND + 1))
   debate_index_can_resume_at "$DEBATE_DIR" "$START_ROUND" || exit 2
   END_ROUND=$((LAST_ROUND + ROUNDS))
