@@ -131,18 +131,21 @@ e317_matches() {
   case $1 in $2) return 0 ;; esac
   return 1
 }
+# Every mismatch is printed first; the one assertion after the loop fails the
+# part if any was found. (smoke_at reads the frame of an assert_* caller, so it
+# is reached only through assert_ok.)
 i=0
+FAILED=0
 while [ "$i" -lt "${#CASES[@]}" ]; do
-  smoke_at
   if e317_matches "${GOT[i]}" "${WANT[i]}"; then
     PASS=$((PASS + 1))
   else
     printf 'FAIL: %s: expected %s, got %s\n' "${CASES[i]}" "${WANT[i]}" "${GOT[i]}" >&2
-    FAILED=1
+    FAILED=$((FAILED + 1))
   fi
   i=$((i + 1))
 done
-[ -z "${FAILED:-}" ]
+assert_eq "$FAILED" 0
 
 # The refusal names the reason; on the codex host it comes from the preflight,
 # before anything is started (on the claude host, dispatch writes it to the log).
