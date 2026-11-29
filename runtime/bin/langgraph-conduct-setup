@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Create or refresh this plugin's uv environment from its lockfile; run once after installing or updating.
+# The plugin root is taken from this file's own location, following a symlink to
+# the file, so it never passes through shell source text: any byte in the install
+# path stays data. The caller's working directory is left as it is, because
+# --workspace and --state-dir resolve against it.
+set -u
+fail() {
+  echo "langgraph-conduct-setup: cannot resolve the plugin root from this script's location" >&2
+  exit 2
+}
+if [ "$#" -ne 0 ]; then
+  echo "usage: langgraph-conduct-setup" >&2
+  exit 2
+fi
+src=${BASH_SOURCE[0]:-}
+[ -n "$src" ] || fail
+# The kernel followed this chain to open the file; the cap covers a link
+# replaced in the meantime.
+hops=0
+while [ -L "$src" ]; do
+  hops=$((hops + 1))
+  [ "$hops" -le 40 ] || fail
+  link=$(readlink -- "$src" 2>/dev/null && printf x) || fail
+  link=${link%x}
+  link=${link%$'\n'}
+  case $link in
+    /*) src=$link ;;
+    *) case $src in */*) src=${src%/*}/$link ;; *) src=$link ;; esac ;;
+  esac
+done
+case $src in
+  */*) dir=${src%/*} ;;
+  *) dir=. ;;
+esac
+root=$({ CDPATH= cd -P -- "${dir:-/}/.." && pwd -P && printf x; } 2>/dev/null) || fail
+root=${root%x}
+root=${root%$'\n'}
+exec uv sync --project "$root" --frozen --python 3.12

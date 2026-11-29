@@ -19,6 +19,21 @@ uv run --project "$RUNTIME" agent-team-graph run \
   --exclude-path .reviewer-cache
 ```
 
+플러그인으로 설치했다면(0.1.17부터) 플러그인의 `bin/langgraph-conduct-setup`과
+`bin/langgraph-conduct`가 위의 `uv sync`와 `uv run --project … agent-team-graph`를
+자기 위치에서 찾은 플러그인 루트로 실행합니다. 현재 디렉터리는 바꾸지 않습니다. 플러그인을
+업데이트한 뒤에는 setup을 한 번 다시 실행하세요.
+
+- Claude Code: skill이 `'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct'`처럼 이 플러그인의 절대 경로를
+  작은따옴표 한 단어로 씁니다. Claude Code가 skill을 불러올 때 이 토큰을 설치 경로로 바꾸므로, 다른
+  설치본이 PATH에 있어도 이 플러그인의 wrapper가 실행됩니다. 설치 경로에 `'`가 있으면 skill은 멈추며,
+  0.1.17부터 그런 경로는 지원하지 않습니다.
+- Antigravity: PATH에 없으므로 skill이 절대 경로를 작은따옴표 한 단어로 씁니다. 경로 안의 `'`는
+  `'\''`로 적습니다.
+- 일반 터미널: 어느 host의 `bin/`도 PATH에 없습니다. 위의 `RUNTIME`처럼 경로를 변수에 넣고
+  `"$RUNTIME/bin/langgraph-conduct-setup"`처럼 큰따옴표 안에서 변수로 쓰면 경로에 어떤 문자가 있어도
+  한 단어로 전달됩니다.
+
 `--allow-path`는 **저장소 루트 기준** 경로이며 반복 지정할 수 있습니다.
 `--exclude-path`도 저장소 루트 기준·반복 지정이며, 지정한 경로를 범위 검사와 변경
 digest에서 완전히 제외합니다(tracked·untracked 모두). 이는 신뢰할 수 있는 reviewer CLI의 in-repo scratch처럼
