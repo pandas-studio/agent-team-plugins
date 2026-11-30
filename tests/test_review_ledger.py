@@ -1360,10 +1360,9 @@ class SpellingTests(LedgerCase):
     @unittest.skipUnless(sys.platform.startswith("linux") and os.getuid() == 0,
                          "only root can run as a uid with no account, and Linux needs no name")
     def test_a_read_needs_no_account_name_on_linux(self):
-        nameless = 4242
-        with self.assertRaises(KeyError):
-            import pwd
-            pwd.getpwuid(nameless)
+        import pwd
+        taken = {entry.pw_uid for entry in pwd.getpwall()}
+        nameless = next(uid for uid in range(4242, 65534) if uid not in taken)
         for dirpath, dirnames, filenames in os.walk(self.root):
             for name in [dirpath] + [os.path.join(dirpath, n) for n in dirnames + filenames]:
                 os.lchown(name, nameless, -1)
