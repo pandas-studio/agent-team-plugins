@@ -774,6 +774,31 @@ class DebateHostTests(unittest.TestCase):
         metadata = json.loads((first_dir / "models.json").read_text())
         self.assertTrue(metadata["rotate"])
 
+    def test_malformed_round_filenames_do_not_prove_rotation(self):
+        for name, make_dir in (
+            ("round-2-gen-agy.md", True),
+            ("round-0-gen-agy.md", False),
+            ("round-2-backup-crit-agy.md", False),
+            ("round-2-crit-.md", False),
+        ):
+            with self.subTest(name=name):
+                result = self.run_cli("debate.sh", "-n", "1", "fixture topic")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                first_dir = self.latest_debate()
+                metadata = json.loads((first_dir / "models.json").read_text())
+                metadata["rotate"] = "unknown"
+                (first_dir / "models.json").write_text(json.dumps(metadata))
+                candidate = first_dir / name
+                if make_dir:
+                    candidate.mkdir()
+                else:
+                    candidate.touch()
+                result = self.run_cli(
+                    "debate.sh", "--continue-from", str(first_dir), "-n", "1", "fixture topic"
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("no rotated round file shows it was on", result.stderr)
+
     def test_non_string_saved_model_falls_back_to_round_marker(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
         self.assertEqual(result.returncode, 0, result.stderr)
