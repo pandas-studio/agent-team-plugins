@@ -1557,6 +1557,9 @@ class VerificationTests(unittest.TestCase):
         self.rc(1)
         self.pending()
         self.assertIn("scope inspection failed", self.result.stderr)
+        summary_path = self.result.stderr.rsplit("summary: ", 1)[1].splitlines()[0]
+        summary = Path(summary_path)
+        self.assertIn("scope inspection failed", summary.read_text())
         self.assertFalse((self.state / "test-ran").exists())
         self.assertFalse((self.state / "reviewer.count").exists())
 
