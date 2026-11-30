@@ -17,9 +17,11 @@
 # One tmux server per run: the one a view would be prepared on from here.
 set -euo pipefail
 # The lock scan globs: a noglob inherited through SHELLOPTS, or a GLOBIGNORE
-# set by a BASH_ENV file, would hide locks from it.
+# set by a BASH_ENV file, would hide locks from it, and a failglob set there
+# would end the whole report at a log directory that holds no run.
 set +f
 unset GLOBIGNORE
+shopt -u failglob
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/view.sh"
 

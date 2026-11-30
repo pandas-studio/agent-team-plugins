@@ -1084,6 +1084,16 @@ class PruneViewTests(RealTmuxFixture):
         self.assertTrue(self.tmux("list-clients", "-t", "=" + session).stdout)
         self.assertEqual(self.kept(session), "a client is attached")
 
+    def test_failglob_from_bash_env_does_not_abort_a_log_dir_without_runs(self):
+        ctx = self.view()
+        Path(ctx["log_dir"]).mkdir(parents=True, exist_ok=True)
+        self.assertEqual(list(Path(ctx["log_dir"]).glob("debate-*")), [])
+        bash_env = self.root / "bash-env-failglob"
+        bash_env.write_text("shopt -s failglob\n")
+        result = self.prune(FAKE_NOW=self.later(ctx["session"]), BASH_ENV=str(bash_env))
+        self.assertEqual(self.rows(result),
+                         {ctx["session"]: ("remove", "idle for over 60 min, no client, no debate lock")})
+
     def test_debate_writer_lock_keeps_the_view(self):
         ctx = self.view()
         run = Path(ctx["log_dir"]) / "debate-20261121-000000"
