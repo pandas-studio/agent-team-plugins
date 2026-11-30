@@ -65,6 +65,27 @@ class CheckShArgumentTests(unittest.TestCase):
                 self.assertTrue(ran, "the preflight did not run")
 
 
+class CheckShTestPartsTests(unittest.TestCase):
+    def test_each_unittest_part_runs_its_own_half(self):
+        # A python3 stub logs its arguments and succeeds, so only the
+        # preflight and the part's own section run.
+        with tempfile.TemporaryDirectory(prefix="check sh parts ") as tmp:
+            log = Path(tmp) / "argv"
+            stub = Path(tmp) / "python3"
+            stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(log))}\n')
+            stub.chmod(0o755)
+            env = os.environ | {"PATH": tmp + os.pathsep + os.environ["PATH"]}
+            for part, half in (("tests", "other"), ("tests-dev", "dev")):
+                with self.subTest(part=part):
+                    log.write_text("")
+                    result = subprocess.run(["bash", str(CHECK), part], cwd=ROOT, env=env,
+                                            capture_output=True, text=True, timeout=30,
+                                            stdin=subprocess.DEVNULL, check=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    calls = log.read_text().splitlines()
+                    self.assertEqual(calls[1:], [f"{ROOT}/scripts/root_tests.py {half} {ROOT}/tests"])
+
+
 ROOT_TESTS = ROOT / "scripts" / "root_tests.py"
 
 
@@ -99,9 +120,10 @@ class RootTestsPartTests(unittest.TestCase):
             "class T(unittest.TestCase):\n"
             f"    def test_ran(self): pathlib.Path({str(marker)!r}).touch()\n"))
 
-    def run_part(self, *args):
+    def run_part(self, *args, cwd=None):
         return subprocess.run([sys.executable, str(ROOT_TESTS), *args], capture_output=True,
-                              text=True, timeout=60, stdin=subprocess.DEVNULL, check=False)
+                              text=True, timeout=60, stdin=subprocess.DEVNULL, check=False,
+                              cwd=cwd)
 
     def ran_modules(self):
         return sorted(path.name for path in self.ran.iterdir())
@@ -173,6 +195,25 @@ class RootTestsPartTests(unittest.TestCase):
         result = self.run_part("other", str(self.dir))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("no_such_module_345", result.stderr)
+
+    def test_the_working_directory_is_first_on_the_import_path(self):
+        # As under `python3 -m unittest discover`, not scripts/ (#345 R2).
+        top = self.dir.parent
+        (top / "cwd_pkg_345").mkdir()
+        (top / "cwd_pkg_345" / "__init__.py").write_text("")
+        self.module("test_other_b", "import unittest\n"
+                                    "import cwd_pkg_345\n"
+                                    "class T(unittest.TestCase):\n"
+                                    "    def test_x(self): pass\n")
+        result = self.run_part("other", str(self.dir), cwd=top)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ran 2 tests", result.stderr)
+
+    def test_no_test_in_the_part_exits_5_like_unittest(self):
+        for name in ("test_other_a", "test_other_b"):
+            (self.dir / f"{name}.py").unlink()
+        result = self.run_part("other", str(self.dir))
+        self.assertEqual(result.returncode, 5, result.stderr)
 
     def test_a_bad_argument_is_refused(self):
         for args in ((), ("tests",), ("dev", str(self.dir), "extra")):

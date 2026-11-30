@@ -67,11 +67,16 @@ static_checks() {
 # part past its 30-minute CI bound. Their module's load_tests returns nothing
 # while this variable says they run elsewhere.
 #
-# tests/test_*.py run as two parts, `tests-dev` and `tests`: as one, they ran
-# within two minutes of that same bound (#345). scripts/root_tests.py holds
-# the list of `tests-dev` modules; every other module runs in `tests`.
+# On CI, tests/test_*.py run as two parts, `tests-dev` and `tests`: as one,
+# they ran within two minutes of that same bound (#345). scripts/root_tests.py
+# holds the list of `tests-dev` modules; every other module runs in `tests`.
+# `all` keeps one discovery, so one run reports every failure in the directory.
 root_tests() {
-  CHECK_SH_LEDGER_TESTS=elsewhere python3 "$ROOT/scripts/root_tests.py" other "$ROOT/tests"
+  if [ "$PART" = all ]; then
+    CHECK_SH_LEDGER_TESTS=elsewhere python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py'
+  else
+    CHECK_SH_LEDGER_TESTS=elsewhere python3 "$ROOT/scripts/root_tests.py" other "$ROOT/tests"
+  fi
 }
 
 root_dev_tests() {
@@ -145,7 +150,10 @@ section() {
 
 section rest static_checks
 section tests root_tests
-section tests-dev root_dev_tests
+# Under `all`, root_tests already ran these modules.
+case "$PART" in
+  tests-dev) section tests-dev root_dev_tests ;;
+esac
 section rest ledger_tests
 section rest plugin_tests
 section smoke smokes

@@ -3,10 +3,10 @@
 
     python3 scripts/root_tests.py dev|other [TESTS_DIR]
 
-Both parts discover the whole directory as `python3 -m unittest discover -s
-TESTS_DIR -p 'test_*.py'` does, packages included, then keep the modules of
-their own part: `dev` the top-level modules in DEV_MODULES, `other` every
-other module, so a new module joins `other` without an edit here.
+Each part is `python3 -m unittest discover -s TESTS_DIR -p 'test_*.py'`, run
+by unittest's own command line, with one change: the loader keeps only the
+modules of this part. `dev` keeps the top-level modules in DEV_MODULES and
+`other` every other module, so a new module joins `other` without an edit here.
 
 The split exists because the whole directory ran within two minutes of the
 30-minute CI step bound on macOS (#345). Measured locally on 16cc5fa, these
@@ -15,6 +15,7 @@ modules took 51.6% of the directory's time.
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -32,16 +33,17 @@ DEV_MODULES = frozenset({
 USAGE = "usage: scripts/root_tests.py dev|other [TESTS_DIR]"
 
 
-class _ModuleLoader(unittest.TestLoader):
-    """A loader that remembers which module each discovered suite came from.
+class PartLoader(unittest.TestLoader):
+    """unittest's loader, keeping only one part's modules after discovery.
 
     discover returns one suite per module, after that module's load_tests.
     The module is told by the suite, not by a test's class: a module can
     run a TestCase class it imported from another module.
     """
 
-    def __init__(self):
+    def __init__(self, dev: bool):
         super().__init__()
+        self._dev = dev
         self._names: dict[int, str] = {}
         self._suites: list[unittest.TestSuite] = []   # keeps each id() valid
 
@@ -61,6 +63,11 @@ class _ModuleLoader(unittest.TestLoader):
             return tests[0]._testMethodName
         return None
 
+    def discover(self, *args, **kwargs):
+        found = super().discover(*args, **kwargs)
+        return self.suiteClass(
+            module for module in found if (self.name_of(module) in DEV_MODULES) == self._dev)
+
 
 def main(argv: list[str]) -> int:
     if len(argv) not in (2, 3) or argv[1] not in ("dev", "other"):
@@ -74,17 +81,12 @@ def main(argv: list[str]) -> int:
         print(f"root_tests.py: DEV_MODULES names modules not in {start}: {', '.join(stale)}",
               file=sys.stderr)
         return 2
-    loader = _ModuleLoader()
-    wanted = argv[1] == "dev"
-    suite = unittest.TestSuite(
-        module for module in loader.discover(str(start), pattern="test_*.py")
-        if (loader.name_of(module) in DEV_MODULES) == wanted)
-    # unittest.main turns on the default warning filter the same way.
-    runner = unittest.TextTestRunner(warnings=None if sys.warnoptions else "default")
-    result = runner.run(suite)
-    if result.testsRun == 0 and not result.skipped:
-        return 5   # unittest.main's code for a run that found no tests
-    return 0 if result.wasSuccessful() else 1
+    # `python3 -m unittest` puts the working directory first on the import
+    # path; running this file put scripts/ there instead.
+    sys.path[0] = os.getcwd()
+    unittest.main(module=None, testLoader=PartLoader(argv[1] == "dev"),
+                  argv=["python3 -m unittest", "discover", "-s", str(start), "-p", "test_*.py"])
+    return 0   # unittest.main exits on its own
 
 
 if __name__ == "__main__":
