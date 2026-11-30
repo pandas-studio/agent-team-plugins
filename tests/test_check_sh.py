@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,7 +48,7 @@ class CheckShArgumentTests(unittest.TestCase):
                 result, ran = self.run_check(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(
-                    result.stderr, "usage: scripts/check.sh [all|tests|smoke|rest]\n"
+                    result.stderr, "usage: scripts/check.sh [all|tests|tests-dev|smoke|rest]\n"
                 )
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(ran, "a check ran after a refused argument")
@@ -55,13 +56,103 @@ class CheckShArgumentTests(unittest.TestCase):
     def test_each_part_is_accepted(self):
         # The stub python3 ends the run at the preflight with its own code, so
         # 97 and the marker mean the argument was accepted and nothing else ran.
-        for args in ((), ("all",), ("tests",), ("smoke",), ("rest",)):
+        for args in ((), ("all",), ("tests",), ("tests-dev",), ("smoke",), ("rest",)):
             with self.subTest(args=args):
                 result, ran = self.run_check(*args)
                 self.assertEqual(result.returncode, 97, result.stderr)
                 self.assertNotIn("usage:", result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertTrue(ran, "the preflight did not run")
+
+
+ROOT_TESTS = ROOT / "scripts" / "root_tests.py"
+
+
+class RootTestsPartTests(unittest.TestCase):
+    """scripts/root_tests.py splits tests/test_*.py into `dev` and `other` (#345)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="root tests ")
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "tests"
+        self.dir.mkdir()
+        self.ran = Path(tmp.name) / "ran"
+        self.ran.mkdir()
+        self.dev = self.dev_modules()
+        for name in [*self.dev, "test_other_a", "test_other_b"]:
+            self.module(name)
+
+    def dev_modules(self):
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "import runpy, sys; print('\\n'.join(sorted(runpy.run_path(sys.argv[1])['DEV_MODULES'])))",
+             str(ROOT_TESTS)],
+            capture_output=True, text=True, timeout=30, check=True)
+        names = result.stdout.split()
+        self.assertTrue(names)
+        return names
+
+    def module(self, name, body=None):
+        marker = self.ran / name
+        (self.dir / f"{name}.py").write_text(body or (
+            "import pathlib, unittest\n"
+            "class T(unittest.TestCase):\n"
+            f"    def test_ran(self): pathlib.Path({str(marker)!r}).touch()\n"))
+
+    def run_part(self, *args):
+        return subprocess.run([sys.executable, str(ROOT_TESTS), *args], capture_output=True,
+                              text=True, timeout=60, stdin=subprocess.DEVNULL, check=False)
+
+    def ran_modules(self):
+        return sorted(path.name for path in self.ran.iterdir())
+
+    def test_the_parts_split_every_module_between_them(self):
+        result = self.run_part("dev", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran_modules(), sorted(self.dev))
+        self.assertIn("Ran %d tests" % len(self.dev), result.stderr)
+        for path in self.ran.iterdir():
+            path.unlink()
+        result = self.run_part("other", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran_modules(), ["test_other_a", "test_other_b"])
+
+    def test_every_listed_module_exists_in_tests(self):
+        # The real directory: a renamed module must not silently leave the split.
+        listed = set(self.dev)
+        present = {path.stem for path in (ROOT / "tests").glob("test_*.py")}
+        self.assertEqual(listed - present, set())
+
+    def test_a_listed_module_that_is_gone_is_refused(self):
+        (self.dir / f"{self.dev[0]}.py").unlink()
+        for part in ("dev", "other"):
+            with self.subTest(part=part):
+                result = self.run_part(part, str(self.dir))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(self.dev[0], result.stderr)
+                self.assertEqual(self.ran_modules(), [])
+
+    def test_load_tests_is_honoured_and_a_broken_module_fails(self):
+        self.module("test_other_b", "import unittest\n"
+                                    "def load_tests(loader, tests, pattern):\n"
+                                    "    return unittest.TestSuite()\n"
+                                    "class T(unittest.TestCase):\n"
+                                    "    def test_never(self): raise AssertionError\n")
+        result = self.run_part("other", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran_modules(), ["test_other_a"])
+        self.module("test_other_b", "import no_such_module_345\n")
+        result = self.run_part("other", str(self.dir))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("no_such_module_345", result.stderr)
+
+    def test_a_bad_argument_is_refused(self):
+        for args in ((), ("tests",), ("dev", str(self.dir), "extra")):
+            with self.subTest(args=args):
+                result = self.run_part(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, "usage: scripts/root_tests.py dev|other [TESTS_DIR]\n")
+                self.assertEqual(self.ran_modules(), [])
 
 
 if __name__ == "__main__":
