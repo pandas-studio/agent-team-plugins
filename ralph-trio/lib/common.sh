@@ -235,18 +235,20 @@ ralph_log() {
 
 # pop_top_task BACKLOG_FILE — echoes the first unchecked task line ("- [ ] ...")
 # and rewrites the file with that line marked done ("- [x] ..."). Empty echo +
-# rc=1 if no pending task remains.
+# rc=1 if no pending task remains, rc=2 on read or update failure.
 pop_top_task() {
   local f="$1"
-  [ -f "$f" ] || { return 1; }
-  local task
-  task=$(grep -nE '^[[:space:]]*-[[:space:]]*\[[ ]\][[:space:]]+' "$f" | head -1) || true
-  [ -z "$task" ] && return 1
-  local lineno text
-  lineno="${task%%:*}"
-  text="${task#*:}"
-  # mark as done in-place
-  awk -v ln="$lineno" 'NR==ln { sub(/\[ \]/, "[x]"); } { print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  local task tmp
+  task=$(awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { print NR ":" $0; exit }' "$f") || return 2
+  [ -n "$task" ] || return 1
+  local lineno="${task%%:*}" text="${task#*:}"
+  tmp=$(mktemp "$f.XXXXXX") || return 2
+  if ! cp -p "$f" "$tmp" ||
+     ! awk -v ln="$lineno" 'NR==ln { sub(/\[ \]/, "[x]") } { print }' "$f" > "$tmp" ||
+     ! mv -f "$tmp" "$f"; then
+    rm -f "$tmp"
+    return 2
+  fi
   # strip leading "- [ ] " from text for caller convenience
   echo "$text" | sed -E 's/^[[:space:]]*-[[:space:]]*\[[ x]\][[:space:]]+//'
 }

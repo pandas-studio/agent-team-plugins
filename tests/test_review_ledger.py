@@ -353,6 +353,13 @@ class RecordTests(LedgerCase):
                           "--summary", str(link), "--exit-status", "0")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_targeted_scan_skips_unrelated_record_bodies(self):
+        for number in range(30):
+            (self.root / ("%s.record.json" % number)).write_text("{}")
+        with mock.patch.object(LEDGER, "load_published") as load:
+            LEDGER.files_without_damage(str(self.root), "gate", "absent.000000000000")
+        load.assert_not_called()
+
     def test_a_repeat_is_the_same_record_whatever_the_bytes(self):
         self.open()
         log_root = self.root / "logs"

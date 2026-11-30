@@ -98,6 +98,30 @@ class EvalTrioTests(unittest.TestCase):
         self.assertTrue(report["complete"])
         return report, output
 
+    def test_unreadable_directory_aborts_freeze(self):
+        hidden = self.submission / "unreadable"
+        hidden.mkdir()
+        hidden.chmod(0)
+        self.addCleanup(hidden.chmod, 0o700)
+        if os.access(hidden, os.R_OK):
+            self.skipTest("process can read mode 000 directories")
+        report, _ = self.assert_status("ERROR")
+        self.assertIn(str(hidden), report["reason"])
+        self.assertEqual(report["checks"], [])
+        self.assertEqual(report["models"], {})
+
+    def test_executable_file_and_directory_checks(self):
+        script = self.submission / "run.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        self.case["checks"] = [{"argv": ["./run.sh"]}]
+        for kind, path in (("file", "submission/run.sh"), ("directory", "submission")):
+            self.case["submission"] = {"kind": kind, "path": path}
+            report, _ = self.assert_status("HOLD", flags=["--checks-only"])
+            self.assertEqual(report["reason"], "review_skipped")
+            manifest = report["submission"]["head_manifest"]
+            self.assertEqual(next(f["mode"] for f in manifest if f["path"] == "run.sh"), 0o755)
+
     def test_full_pass_and_source_unchanged(self):
         before = (self.submission / "answer.txt").read_bytes()
         report, output = self.assert_status("PASS")
