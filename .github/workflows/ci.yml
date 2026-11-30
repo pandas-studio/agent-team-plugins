@@ -1,7 +1,7 @@
 name: CI
 
 # A pull request's branch runs once, as pull_request. A branch with no pull
-# request, or a tag, runs only when dispatched by hand: three macOS jobs per
+# request, or a tag, runs only when dispatched by hand: four macOS jobs per
 # run, and the account runs five at a time.
 on:
   push:

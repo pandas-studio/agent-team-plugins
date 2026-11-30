@@ -3,9 +3,10 @@
 
     python3 scripts/root_tests.py dev|other [TESTS_DIR]
 
-`dev` runs the modules in DEV_MODULES and `other` runs every other module, so
-a new module joins `other` without an edit here. One process and one runner
-per part, as `python3 -m unittest discover` would do for the whole directory.
+Both parts discover the whole directory as `python3 -m unittest discover -s
+TESTS_DIR -p 'test_*.py'` does, packages included, then keep the modules of
+their own part: `dev` the top-level modules in DEV_MODULES, `other` every
+other module, so a new module joins `other` without an edit here.
 
 The split exists because the whole directory ran within two minutes of the
 30-minute CI step bound on macOS (#345). Measured locally on 16cc5fa, these
@@ -31,6 +32,36 @@ DEV_MODULES = frozenset({
 USAGE = "usage: scripts/root_tests.py dev|other [TESTS_DIR]"
 
 
+class _ModuleLoader(unittest.TestLoader):
+    """A loader that remembers which module each discovered suite came from.
+
+    discover returns one suite per module, after that module's load_tests.
+    The module is told by the suite, not by a test's class: a module can
+    run a TestCase class it imported from another module.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._names: dict[int, str] = {}
+        self._suites: list[unittest.TestSuite] = []   # keeps each id() valid
+
+    def loadTestsFromModule(self, module, *args, **kwargs):
+        suite = super().loadTestsFromModule(module, *args, **kwargs)
+        self._names[id(suite)] = module.__name__
+        self._suites.append(suite)
+        return suite
+
+    def name_of(self, suite) -> str | None:
+        if id(suite) in self._names:
+            return self._names[id(suite)]
+        # A module that failed to import, or raised SkipTest, is one test that
+        # unittest.loader made and named after the module.
+        tests = list(suite)
+        if len(tests) == 1 and type(tests[0]).__module__ == "unittest.loader":
+            return tests[0]._testMethodName
+        return None
+
+
 def main(argv: list[str]) -> int:
     if len(argv) not in (2, 3) or argv[1] not in ("dev", "other"):
         print(USAGE, file=sys.stderr)
@@ -43,11 +74,11 @@ def main(argv: list[str]) -> int:
         print(f"root_tests.py: DEV_MODULES names modules not in {start}: {', '.join(stale)}",
               file=sys.stderr)
         return 2
-    names = sorted(found & DEV_MODULES if argv[1] == "dev" else found - DEV_MODULES)
-    loader = unittest.TestLoader()
-    # discover per module, so each module's load_tests still runs. A module
-    # that fails to import becomes a failing test, as under discover.
-    suite = unittest.TestSuite(loader.discover(str(start), pattern=f"{name}.py") for name in names)
+    loader = _ModuleLoader()
+    wanted = argv[1] == "dev"
+    suite = unittest.TestSuite(
+        module for module in loader.discover(str(start), pattern="test_*.py")
+        if (loader.name_of(module) in DEV_MODULES) == wanted)
     # unittest.main turns on the default warning filter the same way.
     runner = unittest.TextTestRunner(warnings=None if sys.warnoptions else "default")
     result = runner.run(suite)

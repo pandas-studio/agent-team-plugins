@@ -146,6 +146,34 @@ class RootTestsPartTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("no_such_module_345", result.stderr)
 
+    def test_a_nested_package_module_runs_in_other(self):
+        # Discovery recurses into packages; a filename found only there still runs.
+        package = self.dir / "subpkg"
+        package.mkdir()
+        (package / "__init__.py").write_text("")
+        marker = self.ran / "subpkg.test_nested_345"
+        (package / "test_nested_345.py").write_text(
+            "import pathlib, unittest\n"
+            "class T(unittest.TestCase):\n"
+            f"    def test_ran(self): pathlib.Path({str(marker)!r}).touch()\n")
+        result = self.run_part("other", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran_modules(), ["subpkg.test_nested_345", "test_other_a", "test_other_b"])
+        for path in self.ran.iterdir():
+            path.unlink()
+        result = self.run_part("dev", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran_modules(), sorted(self.dev))
+
+    def test_a_dev_module_that_fails_to_import_fails_dev_only(self):
+        self.module(self.dev[0], "import no_such_module_345\n")
+        result = self.run_part("dev", str(self.dir))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("no_such_module_345", result.stderr)
+        result = self.run_part("other", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("no_such_module_345", result.stderr)
+
     def test_a_bad_argument_is_refused(self):
         for args in ((), ("tests",), ("dev", str(self.dir), "extra")):
             with self.subTest(args=args):
