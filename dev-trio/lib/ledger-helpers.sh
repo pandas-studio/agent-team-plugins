@@ -9,6 +9,10 @@
 #   prepare-dir <path>   dev_trio_prepare_log_dir on an absolute path: checks
 #                        it and every ancestor, creates what is missing,
 #                        prints the physical path
+#   check-paths [--team <dir>] <path>...
+#                        the same checks on each absolute path and every
+#                        ancestor (a link's owner and ACL included), and the
+#                        team-directory rule on <dir>; creates nothing
 #   read-result          review_result_read on stdin; prints the document
 #
 # Exit 2: usage, a missing library or tool, a directory the checks refuse.
@@ -27,8 +31,45 @@ done
 . "$ROOT/lib/review-result.sh"
 
 usage() {
-  echo "usage: ledger-helpers.sh main-worktree | prepare-dir <absolute path> | read-result" >&2
+  echo "usage: ledger-helpers.sh main-worktree | prepare-dir <absolute path> |" \
+    "check-paths [--team <absolute path>] <absolute path>... | read-result" >&2
   exit 2
+}
+
+# What dev_trio_prepare_log_dir checks before it creates anything, on paths a
+# caller has already resolved.
+check_paths() {
+  local team="" uid caller private_gid path
+  if [ "${1:-}" = --team ]; then
+    [ "$#" -ge 2 ] || usage
+    case "$2" in /*) ;; *) usage ;; esac
+    team="$2"
+    shift 2
+  fi
+  for path in "$@"; do
+    case "$path" in /*) ;; *) usage ;; esac
+  done
+  dev_trio_check_platform || exit 2
+  case "$_DEV_TRIO_OS" in
+    Darwin|Linux) ;;
+    *) echo 'dev-trio: unsupported OS for log validation' >&2; exit 2 ;;
+  esac
+  uid=$(id -u) || exit 2
+  caller=$(id -un) || caller=""
+  if [ -z "$caller" ]; then
+    echo 'dev-trio: cannot identify caller for log ACL validation' >&2
+    exit 2
+  fi
+  private_gid=-1
+  if [ "$_DEV_TRIO_OS" = Darwin ]; then
+    private_gid=$(_dev_trio_private_group_gid) || private_gid=-1
+  fi
+  for path in "$@"; do
+    _dev_trio_check_log_ancestors "$path" "" "$uid" "$private_gid" "$caller" || exit 2
+  done
+  if [ -n "$team" ]; then
+    _dev_trio_check_log_ancestors "$team" "$team" "$uid" "$private_gid" "$caller" || exit 2
+  fi
 }
 
 case "${1:-}" in
@@ -40,6 +81,10 @@ case "${1:-}" in
     [ "$#" -eq 2 ] || usage
     case "$2" in /*) ;; *) usage ;; esac
     dev_trio_prepare_log_dir "$2" || exit 2
+    ;;
+  check-paths)
+    shift
+    check_paths "$@"
     ;;
   read-result)
     [ "$#" -eq 1 ] || usage

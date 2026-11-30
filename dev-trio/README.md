@@ -718,7 +718,11 @@ one ledger and it outlives them.
 **Privacy.** The ledger holds review text, so its directories get the checks a log
 directory gets (owner, group and other write on every ancestor, and on macOS the ACL
 check), and each must be yours with permission bits `0700`; a setgid bit inherited from the
-parent directory is not looked at. A directory that fails is refused with the `chmod` to
+parent directory is not looked at. Every command, reads included, checks every link and
+every directory the path goes through to reach the ledger — a directory a later `..` leaves
+and the targets of links inside links included — and each link must be yours or root's.
+`open` refuses a `..` after a part of the path that is not there yet, and a link that
+leads to nothing. A directory that fails is refused with the `chmod` to
 run; nothing is repaired for you. Under a Linux default ACL the first `open` can
 create the ledger directory group-writable and then refuse it, leaving it empty: run the
 `chmod 700` and `open` again. Files are `0600` whatever your umask. The
@@ -781,8 +785,9 @@ another record.
 - The round number is your label. Nothing checks it.
 - Nothing is fsynced, as nothing is in the wrappers' own files. A file a crash cut short is
   reported as damaged.
-- `show` and `recall` check the owner and mode of the directories they read, and not their
-  ACL entries; that check runs when a command writes.
+- `show` and `recall` check the ledger directory and the path to it as every command does,
+  ACL entries included; the thread directories under it get only the owner and mode check
+  when read, and the ACL check when a command writes into one.
 - An ignore rule does not untrack: ledger files someone force-added to a repository stay
   tracked.
 
