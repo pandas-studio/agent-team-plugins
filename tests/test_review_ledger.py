@@ -876,6 +876,76 @@ class PrivacyTests(LedgerCase):
         self.assertIn("unsafe log ancestor", result.stderr)
         self.assertFalse((ancestor / "ledger").exists())
 
+    def mkdir_failing_for(self, target):
+        """The environment with a mkdir that fails, with a marker, only when
+        its last argument is `target` (root is not stopped by modes)."""
+        real = shutil.which("mkdir", path=self.env["PATH"])
+        marker = "mkdir shim: cannot create %s" % target
+        bin_dir = self.root / "mkdir shim"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "mkdir").write_text(
+            "#!/bin/sh\nfor last; do :; done\n"
+            "if [ \"$last\" = %s ]; then printf '%%s\\n' %s >&2; exit 1; fi\n"
+            "exec %s \"$@\"\n" % (shlex.quote(str(target)), shlex.quote(marker), shlex.quote(real)))
+        (bin_dir / "mkdir").chmod(0o755)
+        return self.env | {"PATH": "%s%s%s" % (bin_dir, os.pathsep, self.env["PATH"])}, marker
+
+    def assert_cannot_create(self, result, path, marker=None):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("cannot create the directory %s" % path, result.stderr)
+        self.assertNotIn("refused", result.stderr)
+        if marker is not None:
+            self.assertIn(marker, result.stderr)
+
+    def test_a_directory_that_cannot_be_created_is_a_file_system_error(self):
+        # #326: exit 1, as a failed write is, not the exit 2 of a refusal.
+        env, marker = self.mkdir_failing_for(self.ledger)
+        self.assert_cannot_create(self.cmd("open", "gate", env=env), self.ledger, marker)
+        self.assertFalse(self.ledger.exists())
+        if os.geteuid() != 0:
+            sealed = self.root / "sealed"
+            sealed.mkdir(0o700)
+            sealed.chmod(0o500)
+            self.addCleanup(sealed.chmod, 0o700)
+            result = self.run_ledger("open", "gate", "--ledger-dir", str(sealed / "ledger"))
+            self.assert_cannot_create(result, sealed / "ledger")
+        # A thread directory is made by the ledger itself first, so the
+        # helper's `mkdir -p` of an existing thread succeeds on a real file
+        # system; the shim makes that call fail on an existing thread.
+        thread = self.open()
+        record_id = self.recorded()
+        env, marker = self.mkdir_failing_for(thread)
+        for args in (("open", "gate"),
+                     ("record", "--thread", "gate", "--round", "1", "--summary",
+                      str(self.summary_file(summary_doc(stem="reviewer-m-1"))),
+                      "--exit-status", "0"),
+                     ("void", "--thread", "gate", "--record", record_id, "--reason", "r")):
+            with self.subTest(command=args[0]):
+                self.assert_cannot_create(self.cmd(*args, env=env), thread, marker)
+        self.assertEqual(len(self.record_files()), 1)
+        self.assertEqual(list(thread.glob("*.void.json")), [])
+
+    def test_only_the_helpers_create_status_is_a_file_system_error(self):
+        # A shell that dies on an expansion error exits 1 before any
+        # `|| return 2` runs, so a 1 from the helper stays a refusal.
+        patch = ("real = ledger.run_helper\n"
+                 "def run_helper(verb, argument=None, data=None):\n"
+                 "    if verb == 'prepare-dir':\n"
+                 "        return ledger.subprocess.CompletedProcess([], int(os.environ['RC']),\n"
+                 "                                                  b'', b'helper said no\\n')\n"
+                 "    return real(verb, argument, data)\n"
+                 "ledger.run_helper = run_helper\n")
+        for rc, code, said in ((1, 2, "was refused: helper said no"),
+                               (2, 2, "was refused: helper said no"),
+                               (4, 1, "cannot create the directory %s: helper said no"
+                                % self.ledger)):
+            with self.subTest(helper_rc=rc):
+                self.env["RC"] = str(rc)
+                result = self.child(patch, "open", "gate")
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(said, result.stderr)
+                self.assertFalse(self.ledger.exists())
+
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
                          "needs Linux and setfacl")
     def test_a_default_acl_that_takes_the_owners_bits_does_not_hide_a_record(self):

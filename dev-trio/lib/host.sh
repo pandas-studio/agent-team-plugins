@@ -222,8 +222,13 @@ dev_trio_check_platform() {
 
 # Check the existing path before creating anything, then return the physical
 # team directory so artifact paths cannot re-traverse a validated symlink.
+# Status 3: mkdir ran and could not create the directory (a file-system
+# error, with mkdir's message on stderr). Status 2: refused, or it could not
+# be checked.
+# Not 1: bash exits 1 on an expansion error before a `|| return 2` runs, so a
+# 1 can be a failed check.
 dev_trio_prepare_log_dir() {
-  local requested="$1" physical uid caller private_gid existing existing_physical team_arg
+  local requested="$1" physical uid caller private_gid existing existing_physical team_arg mkdir_rc
   case "$requested" in /*) ;; *) requested="$PWD/$requested" ;; esac
   dev_trio_check_platform || return 2
   case "$_DEV_TRIO_OS" in Darwin|Linux) ;; *) echo 'dev-trio: unsupported OS for log validation' >&2; return 2 ;; esac
@@ -250,7 +255,11 @@ dev_trio_prepare_log_dir() {
   team_arg=""
   [ "$existing" != "$requested" ] || team_arg="$existing_physical"
   _dev_trio_check_log_ancestors "$existing_physical" "$team_arg" "$uid" "$private_gid" "$caller" || return 2
-  (umask 077; mkdir -p "$requested") || return 2
+  # mkdir reports its failure as 1 (BSD, GNU and uutils alike). Any other
+  # status is a mkdir that never ran (126, 127) or died of a signal: 2.
+  mkdir_rc=0
+  (umask 077; mkdir -p "$requested") || mkdir_rc=$?
+  case "$mkdir_rc" in 0) ;; 1) return 3 ;; *) return 2 ;; esac
   physical=$(cd -P "$requested" && pwd -P && printf x) || return 2
   physical=${physical%??}
   # Callers read the printed path with $(...), which would drop this newline.

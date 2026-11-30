@@ -5570,6 +5570,105 @@ exit 0
         self.assertEqual(result.stderr.splitlines()[1:], lines)
         self.assertEqual(list(log_dir.iterdir()), [])
 
+    def mkdir_shim(self, target, fail="exit 1"):
+        """PATH whose mkdir fails, with a marker, only when its last argument
+        is `target`; every other call runs the real mkdir. Root is not
+        stopped by modes, so this is what makes mkdir fail on every host."""
+        real = shutil.which("mkdir", path=self.env["PATH"])
+        marker = f"mkdir shim: cannot create {target}"
+        body = (f'for last; do :; done\n'
+                f'if [ "$last" = {shlex.quote(str(target))} ]; then\n'
+                f'  printf "%s\\n" {shlex.quote(marker)} >&2; {fail}\n'
+                f'fi\n'
+                f'exec {shlex.quote(real)} "$@"')
+        bin_dir = self.root / "mkdir shim"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "mkdir").write_text("#!/bin/sh\n" + body + "\n")
+        (bin_dir / "mkdir").chmod(0o755)
+        return f"{bin_dir}{os.pathsep}{self.env['PATH']}", marker
+
+    def test_a_failed_mkdir_is_status_3_and_a_refusal_stays_2(self):
+        # #326: the function's callers tell creating from refusing apart.
+        logs = self._private_dir(self.root / "logs")
+        team = logs / "host-test"
+        path, marker = self.mkdir_shim(team)
+
+        def prepare(request, path=self.env["PATH"]):
+            return subprocess.run(
+                ["bash", "-c", '. "$1"; dev_trio_prepare_log_dir "$2"', "_",
+                 str(self.plugin / "lib/host.sh"), str(request)],
+                env=self.env | dict(PATH=path), stdin=subprocess.DEVNULL, text=True,
+                capture_output=True, timeout=10)
+
+        def helper(request, path=self.env["PATH"]):
+            return subprocess.run(
+                ["bash", str(self.plugin / "lib/ledger-helpers.sh"), "prepare-dir", str(request)],
+                env=self.env | dict(PATH=path), stdin=subprocess.DEVNULL, text=True,
+                capture_output=True, timeout=10)
+
+        failed = prepare(team, path)
+        self.assertEqual(failed.returncode, 3, failed.stderr)
+        self.assertEqual(failed.stdout, "")
+        self.assertIn(marker, failed.stderr)
+        self.assertFalse(team.exists())
+        failed = helper(team, path)
+        self.assertEqual(failed.returncode, 4, failed.stderr)
+        self.assertIn(marker, failed.stderr)
+        if os.geteuid() != 0:
+            sealed = self._private_dir(self.root / "sealed", 0o500)
+            self.addCleanup(sealed.chmod, 0o700)
+            failed = prepare(sealed / "host-test")
+            self.assertEqual(failed.returncode, 3, failed.stderr)
+            self.assertIn(str(sealed / "host-test"), failed.stderr)
+            self.assertEqual(helper(sealed / "host-test").returncode, 4)
+        loose = self._private_dir(self.root / "loose", 0o777)   # not sticky
+        for run in (prepare, helper):
+            with self.subTest(refused=run.__name__):
+                refused = run(loose / "host-test")
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertIn("unsafe log ancestor", refused.stderr)
+                self.assertFalse((loose / "host-test").exists())
+        # mkdir reports a failure as 1. A status the shell gives a command it
+        # could not run (126, 127), or one that died of a signal, is not a
+        # file-system error.
+        for fail in ("exit 126", "exit 127", 'kill -TERM "$$"'):
+            shutil.rmtree(self.root / "mkdir shim")
+            path, marker = self.mkdir_shim(team, fail=fail)
+            for run in (prepare, helper):
+                with self.subTest(fail=fail, run=run.__name__):
+                    other = run(team, path)
+                    self.assertEqual(other.returncode, 2, other.stderr)
+                    self.assertIn(marker, other.stderr)
+                    self.assertFalse(team.exists())
+        made = prepare(team)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(made.stdout, f"{team}\n")
+
+    def test_wrappers_still_exit_2_when_the_log_directory_cannot_be_made(self):
+        # #326 changed the function's status for this case; the wrappers'
+        # own exit status for it must not change.
+        logs = self._private_dir(self.root / "logs")
+        path, marker = self.mkdir_shim(logs / "host-test")
+        for wrapper in ("ask-reviewer.sh", "ask-researcher.sh"):
+            with self.subTest(wrapper=wrapper):
+                result = self.run_cli(wrapper, "private input", PATH=path,
+                                      DEV_TRIO_LOG_DIR=str(logs))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(marker, result.stderr)
+                self.assertFalse((logs / "host-test").exists())
+        self.assertEqual(self.recorded(), [])
+        base, head, _ = self.pr_repo()
+        env = self.gh_stub(self.pr_payload(base, head))
+        log_dir = self.workspace / ".dev-trio/log/host-test"
+        path, marker = self.mkdir_shim(log_dir)
+        result = self.pr_context("55", **(env | dict(PATH=path)))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.splitlines(),
+                         [marker, f"[pr-context] could not write the context file under {log_dir}",
+                          self.pr_marker("failed: context-write", 2)])
+        self.assertFalse(log_dir.exists())
+
     def test_pr_context_keeps_the_file_when_stdout_is_closed(self):
         base, head, fork = self.pr_repo()
         payload = self.pr_payload(base, head)

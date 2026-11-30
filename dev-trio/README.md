@@ -726,7 +726,8 @@ create the ledger directory group-writable and then refuse it, leaving it empty:
 does not mention it; it must stay a regular file holding `*`.
 
 **Exit codes.** 0 done, a repeat that changed nothing included. 1 a file-system error: run
-the same command again. 2 usage, an unsupported platform, a thread or record that is not
+the same command again. A ledger or thread directory that cannot be created is one: the
+message names the directory and the underlying error. 2 usage, an unsupported platform, a thread or record that is not
 there, a ledger that is missing or not private. A thread whose `thread.json` is missing or
 damaged is not open: `record`, `void`, `show --thread` and `recall --thread` exit 2 when
 given that thread, while `open` finishes a missing one and refuses a damaged one with exit 4. 3 the summary cannot be recorded, or a read
