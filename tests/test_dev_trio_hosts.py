@@ -5619,7 +5619,10 @@ exit 0
             self.addCleanup(sealed.chmod, 0o700)
             failed = prepare(sealed / "host-test")
             self.assertEqual(failed.returncode, 3, failed.stderr)
-            self.assertIn(str(sealed / "host-test"), failed.stderr)
+            # uutils mkdir (Ubuntu 26.04) says "mkdir: Permission denied"
+            # without the path; the ledger's own message names it.
+            self.assertIn("mkdir", failed.stderr)
+            self.assertFalse((sealed / "host-test").exists())
             self.assertEqual(helper(sealed / "host-test").returncode, 4)
         loose = self._private_dir(self.root / "loose", 0o777)   # not sticky
         for run in (prepare, helper):
