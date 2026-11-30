@@ -70,6 +70,12 @@
 # Binary resolution precedence (registry_resolve_command):
 #   1. REGISTRY_CMD_OVERRIDE (legacy per-role *_CLI env, set by the caller)
 #   2. model env_command value      3. model command
+# The env_command value is the caller's: when a wrapper took an entry snapshot
+# of its environment (dev_trio_env_snapshot in dev-trio's ask-reviewer.sh and
+# ask-researcher.sh, #317), it is read from that copy, so no variable the
+# wrapper or this file assigns can stand in for it, and an env_command naming
+# the snapshot's own arrays is refused (rc 3). Without a snapshot it is the live
+# variable, as it always was.
 #
 # Dependency: jq (1.6+). Sourced into scripts that run `set -euo pipefail`, so
 # every helper is written to be safe under -e (guarded tests, explicit returns).
@@ -497,6 +503,41 @@ registry_model_is_builtin() {
 
 # ---- resolution -------------------------------------------------------------
 
+# rc 0 when a wrapper took an entry snapshot: _REGISTRY_ENV_NAMES is an array,
+# which no environment can supply (the _REGISTRY_ prefix is this file's own, so
+# a caller's array of that name is not expected). Builtins only, so no missing
+# tool or exported function can turn a snapshot off; the declaration is matched
+# in a subshell with xtrace off, so a planted scalar's value never reaches a
+# trace.
+_registry_env_snapshot_taken() {
+  # The pattern's opening parenthesis is needed: bash 3.2 cannot parse a case
+  # inside $(...) without it.
+  [ "$(set +x
+       case "$(builtin declare -p _REGISTRY_ENV_NAMES 2>/dev/null)" in
+         ('declare -a'*) printf y ;;
+       esac)" = y ]
+}
+
+# registry_env_value <name> — print the caller's value of an environment
+# variable: the entry snapshot's when there is one (see the precedence notes at
+# the top), otherwise the live variable. Unset prints nothing. Capture it with a
+# sentinel (`v="$(registry_env_value N; printf x)"; v="${v%x}"`) to keep
+# trailing newlines.
+registry_env_value() {
+  if _registry_env_snapshot_taken; then
+    local i=0
+    while [ "$i" -lt "${#_REGISTRY_ENV_NAMES[@]}" ]; do
+      if [ "${_REGISTRY_ENV_NAMES[i]}" = "$1" ]; then
+        printf '%s' "${_REGISTRY_ENV_VALUES[i]}"
+        return 0
+      fi
+      i=$((i + 1))
+    done
+    return 0
+  fi
+  printf '%s' "${!1-}"
+}
+
 # registry_resolve_command <model-id>
 #   Echo the binary to exec. Honors REGISTRY_CMD_OVERRIDE (caller's legacy
 #   per-role *_CLI override), then the model's env_command, then command.
@@ -521,7 +562,19 @@ registry_resolve_command() {
     return 3
   }
   if [ -n "$envvar" ]; then
-    val="${!envvar:-}"
+    # Read in place without a snapshot, so a caller that takes none reads
+    # exactly what it read before (#317).
+    if _registry_env_snapshot_taken; then
+      # Exact comparisons: nocasematch must not reserve `_registry_env_names`.
+      if [ "$envvar" = _REGISTRY_ENV_NAMES ] || [ "$envvar" = _REGISTRY_ENV_VALUES ]; then
+        echo "registry: model '$id' has env_command $envvar, a name the wrapper's entry snapshot of the environment reserves; name another variable" >&2
+        return 3
+      fi
+      val="$(registry_env_value "$envvar"; printf x)"
+      val="${val%x}"
+    else
+      val="${!envvar:-}"
+    fi
     if [ -n "$val" ]; then
       printf '%s\n' "$val"
       return 0
@@ -630,9 +683,10 @@ registry_run() { _registry_run_as auto "$@"; }
 registry_run_native() { _registry_run_as native "$@"; }
 
 # _registry_run_as <auto|native> <model-id> <prompt> [final-file]. The mode
-# stays in $1 rather than a local: registry_resolve_command reads an
-# env_command override with ${!name}, so any variable that holds a value at
-# that point is one a model's env_command could resolve to.
+# stays in $1 rather than a local: for a caller without an entry snapshot
+# (#317), registry_resolve_command reads an env_command override with
+# ${!name}, so any variable that holds a value at that point is one a model's
+# env_command could resolve to.
 _registry_run_as() {
   local id="$2" prompt="$3" final_file="${4:-}"
   local workspace="${REGISTRY_WORKSPACE:-}" cli_log="${REGISTRY_CLI_LOG:-}"
