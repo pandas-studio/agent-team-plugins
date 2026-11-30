@@ -2342,6 +2342,18 @@ stream_header() {
         return [(e["round"], e["role"], e["file"]) for line in (debate / "index.jsonl").read_text().splitlines()
                 if (e := json.loads(line)).get("t") == "end" and e["rc"] == 0]
 
+    def test_padded_decimal_counts(self):
+        for padded, expected in (("008", 8), ("010", 10)):
+            fresh = self.run_cli("debate.sh", "-n", padded, "topic")
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            debate = self.latest_debate()
+            self.assertEqual(len(self.ends(debate)), expected)
+            resumed = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", padded, "topic")
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertEqual(len(self.ends(debate)), 2 * expected)
+            for args in ((), ("--continue-from", str(debate))):
+                self.assertEqual(self.run_cli("debate.sh", *args, "-n", "0", "topic").returncode, 2)
+
     def test_continue_runs_rounds_from_1000000(self):
         for rotate in ((), ("--rotate",)):
             with self.subTest(rotate=rotate):

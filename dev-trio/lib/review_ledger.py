@@ -588,14 +588,18 @@ def checked_thread_for_write(root, name):
 class ThreadFiles(object):
     """What one thread directory holds, each file read once."""
 
-    def __init__(self, path, name):
+    def __init__(self, path, name, record_id=None):
         self.records = {}      # record id -> object, sound and with a sound marker if any
         self.voids = {}        # record id -> marker, for a record in self.records
         self.damaged = []      # (file name, reason)
         self.leftovers = []    # names that are not published files of this ledger
         markers = {}
         broken_markers = set()
-        for entry in sorted(os.listdir(path)):
+        entries = os.listdir(path)
+        if record_id is not None:
+            wanted = {record_id.casefold() + suffix for suffix in (RECORD_SUFFIX, VOID_SUFFIX)}
+            entries = [entry for entry in entries if entry.casefold() in wanted]
+        for entry in sorted(entries):
             if entry == THREAD_FILE:
                 continue
             # Suffixes are matched without case: a file renamed in case only
@@ -788,7 +792,7 @@ def files_without_damage(path, name, record_id):
     """The thread's files, or exit 4 when a file of this record, the record
     itself or its void marker, is damaged: a record whose marker cannot be
     read is not a sound record, and nothing is written beside it."""
-    files = ThreadFiles(path, name)
+    files = ThreadFiles(path, name, record_id)
     damage = files.damage_for(record_id)
     if damage:
         raise LedgerError(EXIT_CONFLICT, "%s; %s" % ("; ".join(

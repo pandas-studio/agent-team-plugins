@@ -85,12 +85,16 @@ def safe_case_file(case_dir: Path, value: str) -> tuple[Path, bytes]:
     return path, read_regular(path, MAX_TEXT)
 
 
+def raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def copy_directory(source: Path, target: Path) -> list[dict[str, Any]]:
     require(stat.S_ISDIR(source.lstat().st_mode), f"not a directory: {source}")
     target.mkdir(mode=0o700, parents=True)
     manifest: list[dict[str, Any]] = []
     total = 0
-    for root, dirs, files in os.walk(source, followlinks=False):
+    for root, dirs, files in os.walk(source, followlinks=False, onerror=raise_walk_error):
         relative_root = Path(root).relative_to(source)
         dirs[:] = sorted(d for d in dirs if not (relative_root == Path(".") and d == ".git"))
         for name in dirs:
@@ -121,12 +125,12 @@ def source_fingerprint(sub: dict[str, Any], case_dir: Path) -> str:
         head = git(path, "rev-parse", "--verify", "--end-of-options", f"{sub.get('head', '')}^{{commit}}").decode().strip()
         return digest(f"{base}\n{head}\n".encode())
     if kind == "file":
-        return digest(read_regular(path))
+        return digest(bytes([bool(path.lstat().st_mode & stat.S_IXUSR)]) + read_regular(path))
     require(kind == "directory", "invalid submission kind")
     require(stat.S_ISDIR(path.lstat().st_mode), f"not a directory: {path}")
     manifest = []
     total = 0
-    for root, dirs, files in os.walk(path, followlinks=False):
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=raise_walk_error):
         relative_root = Path(root).relative_to(path)
         dirs[:] = sorted(d for d in dirs if not (relative_root == Path(".") and d == ".git"))
         for name in dirs:
@@ -210,8 +214,12 @@ def freeze(case: dict[str, Any], case_dir: Path, run_dir: Path) -> dict[str, Any
         else:
             data = read_regular(source)
             (frozen / "head").mkdir(mode=0o700)
-            write_private(frozen / "head" / source.name, data)
-            info["head_manifest"] = [{"path": source.name, "sha256": digest(data), "mode": 0o644}]
+            dest = frozen / "head" / source.name
+            write_private(dest, data)
+            executable = bool(source.lstat().st_mode & stat.S_IXUSR)
+            if executable:
+                dest.chmod(0o700)
+            info["head_manifest"] = [{"path": source.name, "sha256": digest(data), "mode": 0o755 if executable else 0o644}]
     else:
         raise EvalError("submission.kind must be git, directory or file")
     info["manifest_sha256"] = digest(json.dumps(info, sort_keys=True).encode())
