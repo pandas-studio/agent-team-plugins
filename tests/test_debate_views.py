@@ -1207,6 +1207,31 @@ class PruneViewTests(RealTmuxFixture):
                         time.sleep(0.1)
                     self.assertEqual(self.tmux("display-message", "-p", "-t", gen, "#{pane_dead}").stdout.strip(), "1")
                 self.assertEqual(self.kept(session), "modified: pane %s does not run this view's gen viewer" % gen)
+        bash_env = self.root / "bash-env-nocasematch"
+        bash_env.write_text("shopt -s nocasematch\n")
+        upper = original.replace(tail, "'/tmp/other/bin/TAIL-ROLE.SH'")
+        with self.subTest("uppercase viewer path under a nocasematch from BASH_ENV"):
+            self.assertEqual(self.tmux("respawn-pane", "-k", "-t", gen, upper).returncode, 0)
+            self.assertEqual(self.kept(session, BASH_ENV=str(bash_env)),
+                             "modified: pane %s does not run this view's gen viewer" % gen)
+
+    def test_record_naming_another_log_dir_under_the_same_base_is_kept(self):
+        ctx = self.view()
+        session = ctx["session"]
+        log_dir = Path(ctx["log_dir"])
+        run = log_dir / "debate-20261130-000000"
+        run.mkdir(parents=True)
+        (run / ".lock").symlink_to("host=x pid=1 started=x run=1")
+        record = json.loads(self.tmux("show-options", "-wqv", "-t", "=" + session + ":", "@debate-view").stdout)
+        moved = str(log_dir.parent / "elsewhere")
+        record["log_dir"] = moved
+        self.assertEqual(self.tmux("set-option", "-w", "-t", "=" + session + ":", "@debate-view",
+                                   json.dumps(record)).returncode, 0)
+        digest = subprocess.run(["cksum"], input=moved, capture_output=True, text=True).stdout.split()[0]
+        renamed = "debate-view-%s-%s" % (record["team"], digest)
+        self.assertEqual(self.tmux("rename-session", "-t", "=" + session, renamed).returncode, 0)
+        self.assertEqual(self.rows(self.prune(FAKE_NOW=self.later(renamed)))[renamed],
+                         ("keep", "modified: its record names a log directory that is not <log base>/<team>"))
 
     def test_window_linked_elsewhere_keeps_the_view(self):
         session = self.view()["session"]

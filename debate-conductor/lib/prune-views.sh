@@ -18,10 +18,11 @@
 set -euo pipefail
 # The lock scan globs: a noglob inherited through SHELLOPTS, or a GLOBIGNORE
 # set by a BASH_ENV file, would hide locks from it, and a failglob set there
-# would end the whole report at a log directory that holds no run.
+# would end the whole report at a log directory that holds no run. A
+# nocasematch set there would let the viewer check match in any case.
 set +f
 unset GLOBIGNORE
-shopt -u failglob
+shopt -u failglob nocasematch
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/view.sh"
 
@@ -176,6 +177,10 @@ classify() {
   view_geometry_matches "$id:" "$record" || { REASON='modified: its panes are not the recorded viewers'; return; }
   base=${dir%/*}
   [ -n "$base" ] || base=/
+  # Preparation writes <log base>/<team>. The viewers are checked against the
+  # base and the lock scan reads the full path, so both must name one directory.
+  [ "${base%/}/$team" = "$dir" ] || {
+    REASON='modified: its record names a log directory that is not <log base>/<team>'; return; }
   for role in gen crit; do
     pane=$(printf '%s' "$record" | jq -r ".$role") || { REASON='cannot read its view record'; return; }
     start=$(view_tmux display-message -p -t "$pane" '#{pane_start_command}') || {
