@@ -363,6 +363,7 @@ refuse_unless_regular_or_absent() {
   fi
 }
 
+RESUME_NOTE=""
 if [ -n "$CONTINUE_FROM" ]; then
   # Append more rounds to an existing debate dir. Caller may pass either an
   # absolute path or a `latest-debate` symlink — resolve to the real dir so
@@ -393,7 +394,9 @@ if [ -n "$CONTINUE_FROM" ]; then
   LAST_ROUND="${COMPLETED_ROUNDS##*$'\n'}"
   if [ -z "$LAST_ROUND" ]; then
     [ -f "$DEBATE_DIR/topic.txt" ] || { echo "no completed round in $DEBATE_DIR — start a fresh debate with /run instead of /continue" >&2; exit 2; }
-    echo "debate: no completed round in $DEBATE_DIR; resuming from round 1" >&2
+    # Said only once round 1's attempt has started (the round loop): every
+    # refusal and setup failure between here and there would make it untrue.
+    RESUME_NOTE="debate: no completed round in $DEBATE_DIR; resuming from round 1"
     LAST_ROUND=0
   fi
   # context.md and models.json are each either absent or a regular file this
@@ -1222,6 +1225,10 @@ for r in $(round_range "$START_ROUND" "$END_ROUND"); do
     GEN_MODEL=$(round_model "$r" gen)
     OUT=$(round_file "$r" gen "$GEN_MODEL")
     begin_attempt "$r" gen "$GEN_MODEL" "$OUT"
+    if [ -n "$RESUME_NOTE" ]; then
+      echo "$RESUME_NOTE" >&2
+      RESUME_NOTE=""
+    fi
     print_header "$r" "Generator" "$GEN_MODEL"
     # Each attempt reads /dev/null, not debate.sh's stdin: the wrappers take any
     # non-terminal stdin as context, and an inherited open pipe would hang them.
