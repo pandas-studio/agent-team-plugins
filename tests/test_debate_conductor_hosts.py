@@ -2187,6 +2187,123 @@ stream_header() {
                     self.assertEqual(selection.read_bytes(), selected)
                     self.assertFalse(self.lock_of(debate).is_symlink())
 
+    RESUME_NOTE = "resuming from round 1"
+
+    def failed_first_round(self, *args, **env):
+        """A debate whose round 1 failed: topic.txt saved, no completed round."""
+        result = self.run_cli("debate.sh", *args, "t", STUB_RC="9", **env)
+        self.assertEqual(result.returncode, 9, result.stderr)
+        debate = self.latest_debate()
+        self.assertEqual([r["t"] for r in self.index_records(debate)], ["start", "end"])
+        self.assertTrue((debate / "topic.txt").is_file())
+        return debate
+
+    def test_a_refused_retry_of_round_one_does_not_say_it_resumes(self):
+        missing = self.root / "no agy"
+
+        def drop_rotate(debate):
+            metadata = json.loads((debate / "models.json").read_text())
+            del metadata["rotate"]
+            (debate / "models.json").write_text(json.dumps(metadata))
+            for f in debate.glob("round-*.md"):
+                f.unlink()
+
+        def forget_models(debate):
+            (debate / "models.json").unlink()
+            for f in debate.glob("round-*.md"):
+                f.unlink()
+            self.config.write_text('{"roles":')
+
+        # (label, fresh-run args, damage, continue args, env, rc, the refusal's own line)
+        cases = (
+            ("context.md is a directory", ("-n", "2"), lambda d: (d / "context.md").mkdir(),
+             ("-n", "1"), {}, 2, lambda d: "context.md is not a regular file"),
+            ("models.json is not JSON", ("-n", "2"),
+             lambda d: (d / "models.json").write_text('{"generator":'),
+             ("-n", "1"), {}, 2, self.models_json_refusal),
+            ("rotation unknown", ("--rotate", "-n", "2"), drop_rotate,
+             ("-n", "1"), {}, 2, self.unknown_rotation_refusal),
+            ("--rotate added", ("-n", "2"), lambda d: None,
+             ("--rotate", "-n", "1"), {}, 2, lambda d: "--rotate cannot be added"),
+            ("rotated pair changed", ("--rotate", "-n", "2"), lambda d: None,
+             ("--primary-crit", "claude", "-n", "1"), {"DEBATE_CONDUCTOR_PM_HOST": "codex"}, 2,
+             lambda d: "cannot change model pair"),
+            ("output beyond the retry round", ("-n", "4"),
+             lambda d: (d / "round-3-gen.md").write_text("kept\n"),
+             ("-n", "1"), {}, 2,
+             lambda d: ("debate: round-3-gen.md contains output beyond retry round 1 without "
+                        "complete ledger history; start a fresh debate instead of continuing\n")),
+            ("too many rounds", ("-n", "2"), lambda d: None,
+             ("-n", "1000000000000000"), {}, 2,
+             lambda d: self.unschedulable(1, "1000000000000000", "1000000000000000")),
+            ("unknown generator", ("-n", "2"), lambda d: None,
+             ("--primary-gen", "no-such-model", "-n", "1"), {}, 2,
+             lambda d: "primary-gen: unknown model 'no-such-model'"),
+            ("same generator and critic", ("-n", "2"), lambda d: None,
+             ("--primary-crit", "agy", "-n", "1"), {}, 2,
+             lambda d: "primary-gen and primary-crit must differ (both = agy)"),
+            ("generator CLI missing", ("-n", "2"), lambda d: None,
+             ("-n", "1"), {"AGY_CLI": str(missing)}, 2,
+             lambda d: f"debate-conductor: CLI not found: {missing} (model=agy)\n"),
+            ("registry config malformed", ("-n", "2"), forget_models,
+             ("-n", "1"), {}, 3, lambda d: f"registry: config is not valid JSON: {self.config}"),
+        )
+        valid_config = self.config.read_bytes()
+        for label, fresh, damage, args, env, rc, refusal in cases:
+            with self.subTest(refusal=label):
+                debate = self.failed_first_round(*fresh)
+                try:
+                    damage(debate)
+                    calls = self.recorded()
+                    result = self.run_cli("debate.sh", "--continue-from", str(debate), *args, "t", **env)
+                finally:
+                    self.config.write_bytes(valid_config)
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertIn(refusal(debate), result.stderr)
+                self.assertNotIn(self.RESUME_NOTE, result.stderr)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def test_a_round_one_retry_that_cannot_start_does_not_say_it_resumes(self):
+        # begin_attempt writes the stream header, then the ledger start record;
+        # either failing ends the run before the generator is called.
+        self.inject_debate_hooks(r'''
+eval "real_$(declare -f index_append)"
+index_append() {
+  case "$FAULT_STAGE:$1" in start:*'"t":"start"'*) return 1 ;; esac
+  real_index_append "$@"
+}
+eval "real_$(declare -f stream_header)"
+stream_header() {
+  if [ "$FAULT_STAGE" = header ]; then
+    echo "fault: stream header $1 $2" >&2
+    return 1
+  fi
+  real_stream_header "$@"
+}
+''')
+        # The header fault names the attempt it stopped, so an earlier failure
+        # cannot pass for it.
+        for stage, line in (("start", "debate: cannot record attempt start"),
+                            ("header", "fault: stream header gen <!-- debate-round: 1 gen agy id=")):
+            with self.subTest(stage=stage):
+                debate = self.failed_first_round("-n", "2", FAULT_STAGE="none")
+                calls = self.recorded()
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t",
+                                      FAULT_STAGE=stage)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(line, result.stderr)
+                self.assertNotIn(self.RESUME_NOTE, result.stderr)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+                # Three rounds, so a second generator round would repeat the note.
+                retry = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "3", "t",
+                                     FAULT_STAGE="none")
+                self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertEqual(retry.stderr.count(
+                    f"debate: no completed round in {debate}; resuming from round 1\n"), 1, retry.stderr)
+                self.assertEqual(self.index_records(debate)[-1]["round"], 3)
+
     def test_unreadable_models_json_refuses_continuation(self):
         debate = self.completed_debate("-n", "1")
         for label, text in (("empty", ""), ("whitespace", " \n\t\n"), ("not JSON", '{"generator":'),

@@ -16,8 +16,8 @@
 #   read-result          review_result_read on stdin; prints the document
 #
 # Exit 2: usage, a missing library or tool, a directory the checks refuse.
-# Exit 3: read-result rejected the document. main-worktree fails with the
-# status of the git probe.
+# Exit 3: read-result rejected the document. Exit 4: prepare-dir could not
+# create a directory. main-worktree fails with the status of the git probe.
 set -euo pipefail
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) || exit 2
@@ -80,7 +80,13 @@ case "${1:-}" in
   prepare-dir)
     [ "$#" -eq 2 ] || usage
     case "$2" in /*) ;; *) usage ;; esac
-    dev_trio_prepare_log_dir "$2" || exit 2
+    _rc=0
+    dev_trio_prepare_log_dir "$2" || _rc=$?
+    case "$_rc" in
+      0) ;;
+      3) exit 4 ;;
+      *) exit 2 ;;
+    esac
     ;;
   check-paths)
     shift
