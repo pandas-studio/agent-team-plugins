@@ -64,6 +64,7 @@ STATUSES = ("ok", "parse-failed", "invocation-failed", "permission-denied")
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELPERS = os.path.join(PLUGIN_ROOT, "lib", "ledger-helpers.sh")
+HELPER_CANNOT_CREATE = 4   # ledger-helpers.sh prepare-dir: mkdir failed
 
 REPAIR = "move it out of the ledger by hand and run the command again"
 
@@ -312,8 +313,11 @@ def prepare_dir(path):
     proc = run_helper("prepare-dir", path)
     if proc.returncode != 0 or not proc.stdout.endswith(b"\n"):
         detail = proc.stderr.decode("utf-8", "replace").strip()
-        raise LedgerError(EXIT_USAGE, "the directory %s was refused%s"
-                          % (shown(path), ": " + shown(detail) if detail else ""))
+        detail = ": " + shown(detail) if detail else ""
+        # The helper's exit 4 is mkdir failing; anything else is a refusal.
+        if proc.returncode == HELPER_CANNOT_CREATE:
+            raise LedgerError(EXIT_IO, "cannot create the directory %s%s" % (shown(path), detail))
+        raise LedgerError(EXIT_USAGE, "the directory %s was refused%s" % (shown(path), detail))
     return os.fsdecode(proc.stdout[:-1])
 
 
