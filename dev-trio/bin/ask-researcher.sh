@@ -25,8 +25,11 @@
 # lib/runstate.sh).
 # Override log root via DEV_TRIO_LOG_DIR=/abs/path.
 #
-# Exit: the model's own code, which an artifact never promotes; 5 when it exits
-# 0 leaving no answer; 6 when the answer could not be captured or inspected —
+# Exit: 3 when the model's capture mode could not be read, or a native model's
+# final_args has no {final}, before the model was started (#299; the run's
+# log and metadata may already exist); otherwise the model's own code, which an
+# artifact never promotes; 5 when it exits 0 leaving no answer; 6 when the
+# answer could not be captured or inspected —
 # and, narrowly, when the transcript opened and then failed to be written, e.g.
 # the disk filled mid-run: the captured copy travels through the same
 # descriptor, so its `tee` fails and the answer is not inspected. A log that
@@ -36,6 +39,50 @@
 # is not covered — the header write above still aborts the wrapper under
 # errexit, as it did before this change.
 set -euo pipefail
+# The caller's environment as it was when this script started, for a model's
+# env_command (#317). The function and why it is shaped so are in
+# ask-reviewer.sh, which holds the same function (checked by
+# tests/smoke-hardening/75-env-command.sh).
+dev_trio_env_snapshot() {
+  # Off for the copy, back on after it: a trace shows names, never values.
+  case $1 in *x*) set +x ;; esac
+  case $1 in *f*) ;; *) set -f ;; esac
+  local IFS='
+'
+  # One name per line, identifiers only: bash 3.2 also lists `X-Y` (and `${!1}`
+  # on it would end the script under set -e) and a name holding a newline,
+  # which -X drops before the split could make two names of it. builtin, so an
+  # exported function of that name is not run. Characters are listed, not
+  # ranged: a range follows the locale's collation.
+  # shellcheck disable=SC2046  # split on newlines only, with globbing off
+  set -- $(builtin compgen -e \
+    -X '*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*') "$1"
+  unset -v _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES
+  _REGISTRY_ENV_NAMES=()
+  _REGISTRY_ENV_VALUES=()
+  while [ "$#" -gt 1 ]; do
+    # Exact comparisons, not case patterns: nocasematch would drop `ifs`.
+    # `_` is bash's last argument, rewritten by every command.
+    if [ -n "$1" ] && [ "$1" != _ ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] \
+       && [ "$1" != BASHOPTS ] && [ "$1" != _REGISTRY_ENV_NAMES ] \
+       && [ "$1" != _REGISTRY_ENV_VALUES ]; then
+      case $1 in
+        [0123456789]*) ;;
+        *)
+          _REGISTRY_ENV_NAMES+=("$1")
+          _REGISTRY_ENV_VALUES+=("${!1-}")
+          ;;
+      esac
+    fi
+    shift
+  done
+  case $1 in *f*) ;; *) set +f ;; esac
+  case $1 in *x*) set -x ;; esac
+}
+dev_trio_env_snapshot "$-"
+# Baseline for the run metadata's completion.timing (run_clock and run_timing
+# in lib/run-lifecycle.sh, sourced later): the epoch second, or empty.
+RUN_T0=$(date +%s 2>/dev/null) || RUN_T0=""
 
 usage() {
   cat <<'EOF'
@@ -180,7 +227,7 @@ research_agy_denials() {
 }
 
 research_failure_hint() {
-  local env_name
+  local env_name env_value
   printf '[ask-researcher] research failed (model=%s, rc=%s); do not use this run as evidence.\n' \
     "$RESEARCHER_MODEL" "$1" >&2
   if [ -n "${LOG:-}" ]; then
@@ -196,10 +243,13 @@ research_failure_hint() {
     echo '[ask-researcher] read-only setup check (keep the same CLI overrides):' >&2
     printf '  DEV_TRIO_PM_HOST=%q DEV_TRIO_RESEARCHER_MODEL=%q AGENT_TEAM_MODELS_CONFIG=%q' \
       "$PM_HOST" "$RESEARCHER_MODEL" "$(registry_config_file)" >&2
+    # The caller's values, from the entry snapshot: this function's own local
+    # or a variable of this script must not be printed as an override (#317).
     for env_name in RESEARCHER_CLI "$(_registry_model_def "$RESEARCHER_MODEL" | jq -r '.env_command // ""' 2>/dev/null)"; do
-      if [[ "$env_name" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]] && [ -n "${!env_name:-}" ]; then
-        printf ' %s=%q' "$env_name" "${!env_name}" >&2
-      fi
+      [[ "$env_name" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]] || continue
+      env_value="$(registry_env_value "$env_name"; printf x)"
+      env_value="${env_value%x}"
+      [ -z "$env_value" ] || printf ' %s=%q' "$env_name" "$env_value" >&2
     done
     printf ' %q --research\n' "$SCRIPT_DIR/dev-trio-doctor.sh" >&2
   fi
@@ -267,6 +317,9 @@ if registry_has_workspace "$RESEARCHER_MODEL"; then
   PROMPT="$PROMPT
 
 $(dev_trio_agy_exec_note "$AGY_WORKSPACE" 0 "$AGY_GIT_OUTSIDE")"
+else
+  # Unreadable is a setup error, not "not workspace-aware" (#296).
+  case $? in 1) ;; *) exit 2 ;; esac
 fi
 
 CHECK_RC=0
@@ -307,7 +360,10 @@ run_write_header "$RESEARCHER_MODEL"
 # The answer artifact is filled natively by a model that can write its own last
 # message (final_args); otherwise it is this run's stdout, and the CLI's
 # diagnostics stay on stderr where they belong. run_begin_metadata records
-# which, decided per model from the registry, never per channel.
+# which, decided per model from the registry, never per channel. That is its own
+# read before the launch, best effort: registry_run_answer decides the capture
+# once more for the run itself, so a config edited in between can make the
+# recorded final_source differ from the mode that ran.
 RUNSTATE_ARGS=("input=question:$QUERY")
 [ -z "$STDIN_CONTEXT" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputdigest=context:$STDIN_CONTEXT")
 run_begin_metadata researcher dev-trio-research researcher "$RESEARCHER_MODEL" "${RUNSTATE_ARGS[@]}"
@@ -365,12 +421,15 @@ else
 fi
 # Where this run's own output starts: a notice quoted in the question or the
 # context above it is not evidence of a denial.
+run_mark_model_start
 set +e
 REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
   REGISTRY_CMD_OVERRIDE="${RESEARCHER_CLI:-}" registry_run_answer "$RESEARCHER_MODEL" "$PROMPT" "$FINAL" >&8 2>&8 7<&- 9>&-
 RC=$?
+run_mark_model_returned
 set -e
 [ -z "$LOG_OFFSET" ] || LOG_END="$(dev_trio_fd_size 8)" || LOG_END=""
+run_mark_model_end
 # Only an empty answer (5) is looked into: a run that answered is not a denial.
 if [ "$RC" -eq 5 ]; then
   AGY_DENIED="$(research_agy_denials 2>/dev/null)" || AGY_DENIED=""
@@ -399,5 +458,7 @@ if [ "$RC" -ne 0 ]; then
   REASON=failed
   research_failure_hint "$RC" || true
 fi
-[ -z "$RUNSTATE_LOG" ] || runstate_complete "$RUNSTATE_LOG" exit_code="$RC" reason="$REASON" || true
+run_timing
+[ -z "$RUNSTATE_LOG" ] || runstate_complete "$RUNSTATE_LOG" exit_code="$RC" reason="$REASON" \
+  ${RUN_TIMING[@]+"${RUN_TIMING[@]}"} || true
 exit "$RC"

@@ -40,8 +40,11 @@
 # has no {prompt} (the CLI would run without ever seeing the prompt, #119), or
 # any other prompt_via value is a configuration error (rc 3), as
 # `agent-team-models doctor` reports. For an argv model the template checked is
-# the one that runs: final_args when non-empty (registry_run uses a caller's
-# final file only then, and every wrapper passes one), otherwise args.
+# the one that runs: final_args when non-empty, otherwise args. Which one runs
+# is the caller's final-file argument: registry_run uses final_args only when
+# it is given one (registry_run_native always does), so a caller that passes
+# none, such as ralph-solo's worker, runs args even for a model that defines
+# final_args.
 #
 # Two optional, caller-gated prefixes (built-in agy defines both):
 #   "workspace_args": ["--add-dir", "{cwd}"]      # {cwd} = $REGISTRY_WORKSPACE
@@ -67,6 +70,12 @@
 # Binary resolution precedence (registry_resolve_command):
 #   1. REGISTRY_CMD_OVERRIDE (legacy per-role *_CLI env, set by the caller)
 #   2. model env_command value      3. model command
+# The env_command value is the caller's: when a wrapper took an entry snapshot
+# of its environment (dev_trio_env_snapshot in dev-trio's ask-reviewer.sh and
+# ask-researcher.sh, #317), it is read from that copy, so no variable the
+# wrapper or this file assigns can stand in for it, and an env_command naming
+# the snapshot's own arrays is refused (rc 3). Without a snapshot it is the live
+# variable, as it always was.
 #
 # Dependency: jq (1.6+). Sourced into scripts that run `set -euo pipefail`, so
 # every helper is written to be safe under -e (guarded tests, explicit returns).
@@ -315,22 +324,26 @@ registry_model_exists() {
   [ -n "$def" ] && [ "$def" != "null" ]
 }
 
-# rc=0 iff the model defines a non-empty workspace_args template — callers key
-# workspace-aware behaviour on this rather than on the binary's name.
-registry_has_workspace() {
-  local def
-  def="$(_registry_model_def "$1")" || return 3
+# registry_has_workspace / registry_has_final <model-id>: rc 0 if the model
+# defines a non-empty workspace_args / final_args template, 1 if it does not
+# (or the model is unknown), 3 if that cannot be read, with the reason on
+# stderr. Callers key workspace-aware behaviour and the capture mode on these
+# rather than on the binary's name. `if` sees 1 and 3 alike, so a caller tells
+# them apart with `case $? in` as the first statement of its else branch (#296).
+_registry_has_template() {
+  local id="$1" field="$2" def has
+  def="$(_registry_model_def "$id")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then return 1; fi
-  [ "$(printf '%s' "$def" | jq -r '((.workspace_args // []) | length) > 0')" = "true" ]
+  has="$(printf '%s' "$def" | jq -r --arg f "$field" '((.[$f] // []) | length) > 0' 2>/dev/null)" || {
+    echo "registry: cannot read the $field of model '$id'" >&2
+    return 3
+  }
+  [ "$has" = "true" ]
 }
 
-# rc=0 iff the model defines a non-empty final_args template.
-registry_has_final() {
-  local def
-  def="$(_registry_model_def "$1")" || return 3
-  if [ -z "$def" ] || [ "$def" = "null" ]; then return 1; fi
-  [ "$(printf '%s' "$def" | jq -r '((.final_args // []) | length) > 0')" = "true" ]
-}
+registry_has_workspace() { _registry_has_template "$1" workspace_args; }
+
+registry_has_final() { _registry_has_template "$1" final_args; }
 
 # registry_prompt_via <model-id> — echo "argv" or "stdin" (#102). rc 3, with the
 # reason on stderr, for an unknown model or any other prompt_via value.
@@ -341,7 +354,10 @@ registry_prompt_via() {
     echo "registry: unknown model '$1'" >&2
     return 3
   fi
-  via="$(printf '%s' "$def" | jq -r '.prompt_via // "argv"')"
+  via="$(printf '%s' "$def" | jq -r '.prompt_via // "argv"' 2>/dev/null)" || {
+    echo "registry: cannot read prompt_via of model '$1'" >&2
+    return 3
+  }
   case "$via" in
     argv|stdin) printf '%s\n' "$via" ;;
     *)
@@ -436,13 +452,15 @@ _registry_def_problem() {
 # copy of the rule: registry_check_model applies it to a configured model,
 # agent-team-models to a definition before saving it.
 registry_check_def() {
-  local id="$1" problem
+  local id="$1" problem reason
   if ! problem="$(_registry_def_problem "$2")" || [ -z "$problem" ]; then
     echo "registry: model '$id' has a definition that is not valid JSON" >&2
     return 3
   fi
   if [ "$problem" != null ]; then
-    echo "registry: model '$id' $(printf '%s' "$problem" | jq -r .reason)" >&2
+    reason="$(printf '%s' "$problem" | jq -r .reason 2>/dev/null)" && [ -n "$reason" ] ||
+      reason="breaks the definition rule (its reason could not be read)"
+    echo "registry: model '$id' $reason" >&2
     return 3
   fi
 }
@@ -471,12 +489,54 @@ registry_list_model_ids() {
   printf '%s' "$merged" | jq -r 'keys[]'
 }
 
-# rc=0 iff the model is one of the built-ins (not removable via the CLI).
+# rc 0 when the model is one of the built-ins (not removable via the CLI), 1
+# when it is not, 3 with the reason on stderr when that cannot be checked — a
+# caller that reads 3 as "not built-in" would let `add` redefine a built-in.
 registry_model_is_builtin() {
-  [ "$(_registry_builtin_models | jq -r --arg id "$1" 'has($id)')" = "true" ]
+  local builtin
+  builtin="$(_registry_builtin_models | jq -r --arg id "$1" 'has($id)' 2>/dev/null)" || {
+    echo "registry: cannot check whether model '$1' is built-in" >&2
+    return 3
+  }
+  [ "$builtin" = "true" ]
 }
 
 # ---- resolution -------------------------------------------------------------
+
+# rc 0 when a wrapper took an entry snapshot: _REGISTRY_ENV_NAMES is an array,
+# which no environment can supply (the _REGISTRY_ prefix is this file's own, so
+# a caller's array of that name is not expected). Builtins only, so no missing
+# tool or exported function can turn a snapshot off; the declaration is matched
+# in a subshell with xtrace off, so a planted scalar's value never reaches a
+# trace.
+_registry_env_snapshot_taken() {
+  # The pattern's opening parenthesis is needed: bash 3.2 cannot parse a case
+  # inside $(...) without it.
+  [ "$(set +x
+       case "$(builtin declare -p _REGISTRY_ENV_NAMES 2>/dev/null)" in
+         ('declare -a'*) printf y ;;
+       esac)" = y ]
+}
+
+# registry_env_value <name> — print the caller's value of an environment
+# variable: the entry snapshot's when there is one (see the precedence notes at
+# the top), otherwise the live variable. Unset prints nothing. Capture it with a
+# sentinel (`v="$(registry_env_value N; printf x)"; v="${v%x}"`) to keep
+# trailing newlines.
+registry_env_value() {
+  if _registry_env_snapshot_taken; then
+    local i=0
+    while [ "$i" -lt "${#_REGISTRY_ENV_NAMES[@]}" ]; do
+      if [ "${_REGISTRY_ENV_NAMES[i]}" = "$1" ]; then
+        printf '%s' "${_REGISTRY_ENV_VALUES[i]}"
+        return 0
+      fi
+      i=$((i + 1))
+    done
+    return 0
+  fi
+  printf '%s' "${!1-}"
+}
 
 # registry_resolve_command <model-id>
 #   Echo the binary to exec. Honors REGISTRY_CMD_OVERRIDE (caller's legacy
@@ -496,15 +556,34 @@ registry_resolve_command() {
     printf '%s\n' "$REGISTRY_CMD_OVERRIDE"
     return 0
   fi
-  envvar="$(printf '%s' "$def" | jq -r '.env_command // ""')"
+  # A failed read is not "no env_command": the override it names would be lost.
+  envvar="$(printf '%s' "$def" | jq -r '.env_command // ""' 2>/dev/null)" || {
+    echo "registry: cannot read the env_command of model '$id'" >&2
+    return 3
+  }
   if [ -n "$envvar" ]; then
-    val="${!envvar:-}"
+    # Read in place without a snapshot, so a caller that takes none reads
+    # exactly what it read before (#317).
+    if _registry_env_snapshot_taken; then
+      # Exact comparisons: nocasematch must not reserve `_registry_env_names`.
+      if [ "$envvar" = _REGISTRY_ENV_NAMES ] || [ "$envvar" = _REGISTRY_ENV_VALUES ]; then
+        echo "registry: model '$id' has env_command $envvar, a name the wrapper's entry snapshot of the environment reserves; name another variable" >&2
+        return 3
+      fi
+      val="$(registry_env_value "$envvar"; printf x)"
+      val="${val%x}"
+    else
+      val="${!envvar:-}"
+    fi
     if [ -n "$val" ]; then
       printf '%s\n' "$val"
       return 0
     fi
   fi
-  cmd="$(printf '%s' "$def" | jq -r '.command // ""')"
+  cmd="$(printf '%s' "$def" | jq -r '.command // ""' 2>/dev/null)" || {
+    echo "registry: cannot read the command of model '$id'" >&2
+    return 3
+  }
   if [ -z "$cmd" ]; then
     echo "registry: model '$id' has no command" >&2
     return 3
@@ -525,9 +604,17 @@ registry_resolve_role() {
     if [ -n "$val" ]; then printf '%s\n' "$val"; return 0; fi
   fi
   cfg="$(_registry_config_json)" || return 3
-  cfg="$(printf '%s' "$cfg" | jq -r --arg k "$key" '.roles[$k] // ""')"
+  # A failed read is not "unbound": the built-in default would then run in
+  # place of the model the user bound (#133, #294).
+  cfg="$(printf '%s' "$cfg" | jq -r --arg k "$key" '.roles[$k] // ""' 2>/dev/null)" || {
+    echo "registry: cannot read the role binding for '$key' from the config" >&2
+    return 3
+  }
   if [ -n "$cfg" ]; then printf '%s\n' "$cfg"; return 0; fi
-  def="$(_registry_builtin_roles | jq -r --arg k "$key" '.[$k] // ""')"
+  def="$(_registry_builtin_roles | jq -r --arg k "$key" '.[$k] // ""' 2>/dev/null)" || {
+    echo "registry: cannot read the built-in role binding for '$key'" >&2
+    return 3
+  }
   if [ -n "$def" ]; then printf '%s\n' "$def"; return 0; fi
   echo "registry: no model resolvable for role '$key'" >&2
   return 3
@@ -583,17 +670,53 @@ _registry_pick_stdbuf() {
 #
 #   Returns the CLI's own status, or 3 for a configuration error or an argv
 #   prompt that one Linux argument cannot hold (nothing was started).
-registry_run() {
-  local id="$1" prompt="$2" final_file="${3:-}"
+#
+# registry_run_native <model-id> <prompt> <final-file>
+#   registry_run for a caller that has already decided on native capture: the
+#   final_args template runs, and the CLI writes its last message to
+#   final-file. The models config is read on every query, so it may have
+#   changed since that decision (#299). When the template loaded here is not a
+#   native one — empty, or without {final}, which the definition rule does not
+#   require — the call returns 3 and starts nothing, instead of running a CLI
+#   that leaves no answer where the caller will look for one.
+registry_run() { _registry_run_as auto "$@"; }
+registry_run_native() { _registry_run_as native "$@"; }
+
+# _registry_run_as <auto|native> <model-id> <prompt> [final-file]. The mode
+# stays in $1 rather than a local: for a caller without an entry snapshot
+# (#317), registry_resolve_command reads an env_command override with
+# ${!name}, so any variable that holds a value at that point is one a model's
+# env_command could resolve to.
+_registry_run_as() {
+  local id="$2" prompt="$3" final_file="${4:-}"
   local workspace="${REGISTRY_WORKSPACE:-}" cli_log="${REGISTRY_CLI_LOG:-}"
   local bin field a line via
   bin="$(registry_resolve_command "$id")" || return $?
   via="$(registry_prompt_via "$id")" || return 3
   registry_check_model "$id" || return 3
   field="args"
-  if [ -n "$final_file" ] && registry_has_final "$id"; then
-    field="final_args"
-  fi
+  case "$1" in
+    auto)
+      if [ -n "$final_file" ]; then
+        if registry_has_final "$id"; then
+          field="final_args"
+        else
+          case $? in 1) ;; *) return 3 ;; esac
+        fi
+      fi
+      ;;
+    native)
+      if [ -z "$final_file" ]; then
+        echo "registry: a native-capture run of model '$id' needs a final file; nothing was started" >&2
+        return 3
+      fi
+      field="final_args"
+      ;;
+    *)
+      echo "registry: unknown capture mode '$1'; nothing was started" >&2
+      return 3
+      ;;
+  esac
   # Elements arrive NUL-delimited, so one holding a newline stays one (#130).
   # A template may be empty (a stdin CLI with no arguments): every expansion
   # below is ${a[@]+"${a[@]}"}, since bash 3.2 under set -u calls an empty
@@ -602,6 +725,21 @@ registry_run() {
   while IFS= read -r -d '' line; do
     tmpl+=("$line")
   done < <(_registry_model_array "$id" "$field")
+  # The template that runs is the one just loaded, so it decides: a native run
+  # whose template has no {final} would leave its answer nowhere the caller
+  # looks (#299). The scan reuses `a`: a new local would inherit the export
+  # (or readonly) attribute of a caller's variable of that name. It is
+  # cleared first, so an empty template cannot leave a caller's value there.
+  if [ "$1" = native ]; then
+    a=""
+    for a in ${tmpl[@]+"${tmpl[@]}"}; do
+      [ "$a" != "{final}" ] || break
+    done
+    if [ "${a-}" != "{final}" ]; then
+      echo "registry: model '$id' has no final_args template with {final}, so it cannot capture its final natively (its definition has none, or the models config changed after this run chose native capture); nothing was started" >&2
+      return 3
+    fi
+  fi
   # registry_check_model checked the template that normally runs. A caller that
   # gives no final file to a model with final_args selects args instead, and an
   # argv model must carry the prompt there too (#119). Checked before the
@@ -689,7 +827,13 @@ registry_run() {
 # report a CLI that exited 0 and wrote a valid answer without printing anything
 # as a failed run and drop its answer.
 #
+# With ANSWER_PATH, which of the two applies is read once, before the model is
+# started, and that decision holds for the whole call (#299).
+#
 # Returns, in priority order:
+#   3 when, with ANSWER_PATH, the model's definition or its capture mode cannot
+#     be read, or a native run's final_args has no {final} (registry_run_native)
+#     — the model was not started;
 #   the model's exit code, when it is nonzero — an artifact never promotes it;
 #   6 when the model exited 0 but the answer could not be inspected or captured
 #     (the temp file could not be created or written, grep failed, or
@@ -727,7 +871,31 @@ registry_run_answer() {
       echo "registry_run_answer: cannot create a temp file to inspect the answer" >&2
       exit 6
     }
-    registry_run "$@" | tee "$tmp"
+    # Where the answer will be is decided once, before the run, and never read
+    # again (#299): the models config may change while the CLI runs. The
+    # decision is kept in the positional parameters, not a variable that a
+    # model's env_command could resolve to. A native run that can no longer be
+    # one starts nothing (registry_run_native, rc 3).
+    if [ -n "$answer_path" ]; then
+      registry_check_model "$1" || exit 3
+      if registry_has_final "$1"; then
+        set -- "$1" "$2" "$answer_path" native
+      else
+        case $? in 1) ;; *)
+          echo "registry_run_answer: cannot tell where model '$1' would leave its answer; nothing was started" >&2
+          exit 3
+          ;;
+        esac
+        set -- "$1" "$2" "$answer_path" stdout
+      fi
+    else
+      set -- "$1" "$2" "" stdout
+    fi
+    if [ "$4" = native ]; then
+      registry_run_native "$1" "$2" "$3" | tee "$tmp"
+    else
+      registry_run "$1" "$2" | tee "$tmp"
+    fi
     statuses=("${PIPESTATUS[@]}")
     if [ "${statuses[0]}" -ne 0 ]; then
       [ "${statuses[1]}" -eq 0 ] || echo "registry_run_answer: tee also failed (rc=${statuses[1]})" >&2
@@ -739,15 +907,14 @@ registry_run_answer() {
     fi
     # What the answer is, and where to look for it.
     inspect="$tmp"
-    if [ -n "$answer_path" ]; then
-      if registry_has_final "$1"; then
-        inspect="$answer_path"
-      elif ! cat "$tmp" > "$answer_path"; then
+    if [ "$4" = native ]; then
+      inspect="$answer_path"
+    elif [ -n "$answer_path" ]; then
+      if ! cat "$tmp" > "$answer_path"; then
         echo "registry_run_answer: could not capture the answer to $answer_path" >&2
         exit 6
-      else
-        inspect="$answer_path"
       fi
+      inspect="$answer_path"
     fi
     if [ -n "$answer_path" ] && { [ ! -f "$inspect" ] || [ ! -r "$inspect" ]; }; then
       echo "registry: model '$1' exited 0 without leaving an answer at $inspect — treating as failure (rc=5)" >&2

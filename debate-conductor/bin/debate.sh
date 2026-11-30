@@ -164,6 +164,10 @@ PM_HOST="$(debate_conductor_host)" || exit $?
 case "$ROUNDS" in
   ''|*[!0-9]*) echo "ROUNDS must be a positive integer (got: $ROUNDS)" >&2; exit 2 ;;
 esac
+# Decided by the shell's own integer test: past 2^63-1 it fails (rc 2), while
+# arithmetic would wrap the value without a word.
+[ "$ROUNDS" -le 9223372036854775807 ] 2>/dev/null \
+  || { echo "ROUNDS must be at most 9223372036854775807 (got: $ROUNDS)" >&2; exit 2; }
 [ "$ROUNDS" -lt 1 ] && { echo "ROUNDS must be >= 1" >&2; exit 2; }
 
 # In converge mode without an explicit -n, raise the cap from the 4-round
@@ -187,6 +191,18 @@ round_model() {
     crit:0) echo "$PRIMARY_GEN" ;;
     *) echo "round_model: bad combination r=$r role=$role" >&2; exit 1 ;;
   esac
+}
+
+# round_range FIRST LAST: the integers FIRST..LAST, one per line. Not seq: macOS
+# seq prints 1000000 as 1e+06 (#321).
+round_range() {
+  local r="$1"
+  while [ "$r" -le "$2" ]; do
+    echo "$r"
+    # Never step past LAST: at 2^63-1 the increment would wrap.
+    [ "$r" -lt "$2" ] || break
+    r=$((r + 1))
+  done
 }
 
 round_file() {
@@ -335,6 +351,16 @@ allocate_debate_dir() {
   done
 }
 
+# Exit 2 when the saved file NAME in $DEBATE_DIR exists but is not a regular
+# file: a directory, anything else, or any symlink (a dangling one included).
+refuse_unless_regular_or_absent() {
+  local path="$DEBATE_DIR/$1"
+  if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+    echo "debate: $path is not a regular file; remove it or start a fresh debate" >&2
+    exit 2
+  fi
+}
+
 if [ -n "$CONTINUE_FROM" ]; then
   # Append more rounds to an existing debate dir. Caller may pass either an
   # absolute path or a `latest-debate` symlink — resolve to the real dir so
@@ -357,19 +383,23 @@ if [ -n "$CONTINUE_FROM" ]; then
   debate_index_can_continue "$DEBATE_DIR" || exit 2
   # Only successful ledger ends advance the resume point. Empty/start-only
   # ledgers can retry round 1 when the saved topic shows the debate started.
-  LAST_ROUND="$(last_completed_round "$DEBATE_DIR")"
+  # This is the run's one read of the completed rounds: the placeholder cleanup
+  # below reuses it, because a read failing there would come after this run had
+  # already written models.json and the scheduled round files. Under the lock and
+  # before any attempt, the ledger cannot change in between.
+  COMPLETED_ROUNDS="$(completed_rounds "$DEBATE_DIR")" || exit 2
+  LAST_ROUND="${COMPLETED_ROUNDS##*$'\n'}"
   if [ -z "$LAST_ROUND" ]; then
     [ -f "$DEBATE_DIR/topic.txt" ] || { echo "no completed round in $DEBATE_DIR — start a fresh debate with /run instead of /continue" >&2; exit 2; }
     echo "debate: no completed round in $DEBATE_DIR; resuming from round 1" >&2
     LAST_ROUND=0
   fi
-  # context.md is either absent or a regular file this script wrote. Anything
-  # else (a directory, a symlink) would be skipped on reuse or swallow the copy
-  # on save, so refuse before this run touches latest-debate or models.json.
-  if [ -L "$DEBATE_DIR/context.md" ] || { [ -e "$DEBATE_DIR/context.md" ] && [ ! -f "$DEBATE_DIR/context.md" ]; }; then
-    echo "debate: $DEBATE_DIR/context.md is not a regular file; remove it or start a fresh debate" >&2
-    exit 2
-  fi
+  # context.md and models.json are each either absent or a regular file this
+  # script wrote. Anything else (a directory, a symlink) would be skipped on
+  # reuse or swallow the copy on save, so refuse before this run touches
+  # latest-debate or models.json.
+  refuse_unless_regular_or_absent context.md
+  refuse_unless_regular_or_absent models.json
   START_ROUND=$((LAST_ROUND + 1))
   debate_index_can_resume_at "$DEBATE_DIR" "$START_ROUND" || exit 2
   END_ROUND=$((LAST_ROUND + ROUNDS))
@@ -379,6 +409,21 @@ else
   START_ROUND=1
   END_ROUND="$ROUNDS"
 fi
+# Every scheduled round must be one the ledger reads back: _index_completed_rounds
+# (lib/index.sh) refuses a completed round above 999999999999999, so a round past
+# it, once written, would leave a debate that cannot be continued. The first test
+# also catches LAST_ROUND + ROUNDS wrapping past 2^63-1, which would schedule no
+# round and still report success.
+if ! [ "$END_ROUND" -ge "$START_ROUND" ] 2>/dev/null || ! [ "$END_ROUND" -le 999999999999999 ] 2>/dev/null; then
+  echo "debate: cannot schedule rounds $START_ROUND..$END_ROUND (-n $ROUNDS is too large: the last round can be at most 999999999999999)" >&2
+  exit 2
+fi
+# The generator and critic keep their role logs, and the latest-gen.log /
+# latest-crit.log links, in the directory this run settled on. Left to work it
+# out again from AGENT_TEAM and DEBATE_LOG_DIR, they agree for a fresh debate,
+# but a debate continued from another tmux window or herdr tab would keep its
+# rounds beside the debate and send its role logs to the caller's team.
+export DEBATE_ROLE_LOG_DIR="$LOG_DIR"
 
 # Continue must keep the original model pair unless this invocation explicitly
 # selects a replacement through flags or per-role env vars. Global config still
@@ -459,26 +504,42 @@ infer_rotation_from_files() {
   return 0
 }
 
+# The two readers of a saved models.json. An absent file is no metadata; a field
+# that is missing or of the wrong type is an empty value, and the caller infers
+# it from the round files (a "rotate" that no rotated round file can supply
+# refuses the continue). A file that does not hold exactly one JSON object
+# (empty, unparseable, several documents), or a jq that fails, returns 2: with no
+# round file yet, models.json is the only record of --rotate, so guessing past an
+# unreadable one would continue the debate with the wrong generator.
 metadata_value() {
-  local file="$1" key="$2"
+  local file="$1" key="$2" out
   [ -f "$file" ] || return 0
-  jq -r --arg key "$key" '
-    if $key == "rotate" then
-      if (.[$key] | type) == "boolean" then (.[$key] | tostring) else "" end
-    elif (.[$key] | type) == "string" then
-      .[$key]
-    else
-      ""
-    end
-  ' "$file" 2>/dev/null || true
+  out="$(jq -rs --arg key "$key" '
+    if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end
+    | if $key == "rotate" then
+        if (.[$key] | type) == "boolean" then (.[$key] | tostring) else "" end
+      elif (.[$key] | type) == "string" then
+        .[$key]
+      else
+        ""
+      end
+  ' "$file" 2>/dev/null)" || return 2
+  [ -z "$out" ] || printf '%s\n' "$out"
 }
 
 metadata_source_value() {
-  local file="$1" key="$2"
+  local file="$1" key="$2" out
   [ -f "$file" ] || return 0
-  jq -r --arg key "$key" '
-    if (.sources[$key] | type) == "string" then .sources[$key] else "" end
-  ' "$file" 2>/dev/null || true
+  out="$(jq -rs --arg key "$key" '
+    if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end
+    | if (.sources | type) == "object" and (.sources[$key] | type) == "string" then .sources[$key] else "" end
+  ' "$file" 2>/dev/null)" || return 2
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+metadata_unreadable() {
+  echo "debate: cannot read $DEBATE_DIR/models.json (it must hold one JSON object); repair it or start a fresh debate" >&2
+  exit 2
 }
 
 write_model_metadata() {
@@ -505,19 +566,19 @@ PERSISTED_GEN_SOURCE=""
 PERSISTED_CRIT_SOURCE=""
 PERSISTED_ROTATE_SOURCE=""
 if [ -n "$CONTINUE_FROM" ] && [ -f "$DEBATE_DIR/models.json" ]; then
-  PERSISTED_GEN="$(metadata_value "$DEBATE_DIR/models.json" generator)"
-  PERSISTED_CRIT="$(metadata_value "$DEBATE_DIR/models.json" critic)"
-  PERSISTED_ROTATE="$(metadata_value "$DEBATE_DIR/models.json" rotate)"
+  PERSISTED_GEN="$(metadata_value "$DEBATE_DIR/models.json" generator)" || metadata_unreadable
+  PERSISTED_CRIT="$(metadata_value "$DEBATE_DIR/models.json" critic)" || metadata_unreadable
+  PERSISTED_ROTATE="$(metadata_value "$DEBATE_DIR/models.json" rotate)" || metadata_unreadable
   if [ -n "$PERSISTED_GEN" ]; then
-    PERSISTED_GEN_SOURCE="$(metadata_source_value "$DEBATE_DIR/models.json" generator)"
+    PERSISTED_GEN_SOURCE="$(metadata_source_value "$DEBATE_DIR/models.json" generator)" || metadata_unreadable
     [ -n "$PERSISTED_GEN_SOURCE" ] || PERSISTED_GEN_SOURCE="metadata"
   fi
   if [ -n "$PERSISTED_CRIT" ]; then
-    PERSISTED_CRIT_SOURCE="$(metadata_source_value "$DEBATE_DIR/models.json" critic)"
+    PERSISTED_CRIT_SOURCE="$(metadata_source_value "$DEBATE_DIR/models.json" critic)" || metadata_unreadable
     [ -n "$PERSISTED_CRIT_SOURCE" ] || PERSISTED_CRIT_SOURCE="metadata"
   fi
   if [ -n "$PERSISTED_ROTATE" ]; then
-    PERSISTED_ROTATE_SOURCE="$(metadata_source_value "$DEBATE_DIR/models.json" rotate)"
+    PERSISTED_ROTATE_SOURCE="$(metadata_source_value "$DEBATE_DIR/models.json" rotate)" || metadata_unreadable
     [ -n "$PERSISTED_ROTATE_SOURCE" ] || PERSISTED_ROTATE_SOURCE="metadata"
   fi
   case "$PERSISTED_ROTATE" in
@@ -545,6 +606,15 @@ fi
 if [ -n "$CONTINUE_FROM" ] && [ -z "$PERSISTED_ROTATE" ]; then
   PERSISTED_ROTATE="$(infer_rotation_from_files)"
   [ -n "$PERSISTED_ROTATE" ] && PERSISTED_ROTATE_SOURCE="round-files"
+fi
+# Every models.json this script has written holds a boolean "rotate". One that
+# exists without it, with no rotated round file to say rotation was on, cannot
+# tell a rotated debate from an unrotated one, and guessing "off" would give
+# round 3 the wrong generator. An absent models.json keeps the existing
+# fallback (round markers and filenames, then defaults).
+if [ -n "$CONTINUE_FROM" ] && [ -z "$PERSISTED_ROTATE" ] && [ -f "$DEBATE_DIR/models.json" ]; then
+  echo "debate: $DEBATE_DIR/models.json has no \"rotate\": true or false, and no rotated round file shows it was on; set \"rotate\" in it or start a fresh debate" >&2
+  exit 2
 fi
 if [ -n "$CONTINUE_FROM" ] && [ "$ROTATE_SET" = "1" ] && [ "$PERSISTED_ROTATE" != "true" ]; then
   echo "debate: --rotate cannot be added while continuing a non-rotated debate; start a fresh debate instead" >&2
@@ -601,8 +671,12 @@ fi
 # transcript directory, so a failed preflight cannot steal latest-debate. Limit
 # the probe to role/model pairs that will actually run in START_ROUND..END_ROUND.
 scheduled_uses() {
-  local role="$1" model="$2" r
-  for r in $(seq "$START_ROUND" "$END_ROUND"); do
+  local role="$1" model="$2" r last=$((START_ROUND + 3))
+  # round_model repeats every 4 rounds, so the first 4 scheduled rounds hold every
+  # role/model pair the range uses; listing the whole range costs seconds per
+  # million rounds.
+  [ "$last" -le "$END_ROUND" ] || last="$END_ROUND"
+  for r in $(round_range "$START_ROUND" "$last"); do
     if [ $((r % 2)) -eq 1 ]; then
       [ "$role" = "gen" ] && [ "$(round_model "$r" gen)" = "$model" ] && return 0
     else
@@ -689,7 +763,7 @@ fi
 # round files (GNU `tail -F` drops bytes on an in-place truncate that is
 # rewritten past its old offset) and remains harmless for any external
 # follower of round files.
-for _r in $(seq "$START_ROUND" "$END_ROUND"); do
+for _r in $(round_range "$START_ROUND" "$END_ROUND"); do
   if [ $((_r % 2)) -eq 1 ]; then
     _f="$(round_file "$_r" gen "$(round_model "$_r" gen)")"
   else
@@ -702,7 +776,10 @@ done
 # A resume shorter than the original run leaves that run's placeholders past
 # END_ROUND behind: empty, no successful ledger end, never written. Remove
 # these unused placeholders; keep any file with content or a successful end.
+# "A successful end" is the COMPLETED_ROUNDS this run read under the lock.
 if [ -n "$CONTINUE_FROM" ]; then
+  _nl='
+'
   for _f in "$DEBATE_DIR"/round-*.md; do
     [ -e "$_f" ] || continue
     _base="${_f##*/}"
@@ -715,7 +792,7 @@ if [ -n "$CONTINUE_FROM" ]; then
     case "$_n" in ""|*[!0-9]*) continue ;; esac
     [ "$_n" -gt "$END_ROUND" ] || continue
     [ -s "$_f" ] && continue
-    round_is_complete "$DEBATE_DIR" "$_n" && continue
+    case "$_nl$COMPLETED_ROUNDS$_nl" in *"$_nl$_n$_nl"*) continue ;; esac
     rm -f "$_f"
   done
 fi
@@ -1138,7 +1215,7 @@ trap 'on_signal HUP 129' HUP
 gen_args()  { printf -- "--model %s" "$1"; }
 crit_args() { printf -- "--model %s" "$1"; }
 
-for r in $(seq "$START_ROUND" "$END_ROUND"); do
+for r in $(round_range "$START_ROUND" "$END_ROUND"); do
   if [ $((r % 2)) -eq 1 ]; then
     GEN_MODEL=$(round_model "$r" gen)
     OUT=$(round_file "$r" gen "$GEN_MODEL")
@@ -1218,7 +1295,7 @@ done
 if [ "$UNTIL_CONVERGED" = "1" ]; then
   if [ -n "$CONVERGED" ]; then
     if [ "$CONVERGED" -lt "$END_ROUND" ]; then
-      for _r in $(seq $((CONVERGED + 1)) "$END_ROUND"); do
+      for _r in $(round_range $((CONVERGED + 1)) "$END_ROUND"); do
         if [ $((_r % 2)) -eq 1 ]; then
           _f="$(round_file "$_r" gen "$(round_model "$_r" gen)")"
         else
@@ -1238,11 +1315,14 @@ fi
 # read and the write. Success only — a failed round never reaches this line.
 if [ -n "$DEBATE_RECEIPT" ]; then
   RECEIPT_DIR="$(cd "$DEBATE_DIR" && pwd -P)" || { echo "debate: cannot resolve $DEBATE_DIR" >&2; exit 1; }
-  RECEIPT_LAST="$(last_completed_round "$DEBATE_DIR")"
+  # A ledger read that fails stops here (its own diagnostic), whatever it printed:
+  # an empty critic answer would publish null critic fields, which the reader
+  # takes as "no critic round" and skips its critic checks for.
+  RECEIPT_LAST="$(last_completed_round "$DEBATE_DIR")" || exit 1
   # Reaching this line means every scheduled round completed, so an empty
   # answer here is a broken read, not an empty debate.
   [ -n "$RECEIPT_LAST" ] || { echo "debate: no completed round to report in $DEBATE_DIR" >&2; exit 1; }
-  RECEIPT_CRIT="$(last_completed_round_of_role "$DEBATE_DIR" crit)"
+  RECEIPT_CRIT="$(last_completed_round_of_role "$DEBATE_DIR" crit)" || exit 1
   RECEIPT_FILE=""
   if [ -n "$RECEIPT_CRIT" ]; then
     # A lookup that fails is an error, not "no critic round completed": the

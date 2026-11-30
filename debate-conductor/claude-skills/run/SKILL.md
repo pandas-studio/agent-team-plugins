@@ -17,13 +17,21 @@ You are the **conductor**. You orchestrate; you do not generate or critique.
 Read and follow the [viewing and dispatch contract](../../lib/view-workflow.md).
 Consume its leading view/open controls before resolving the topic below.
 
-## 1 · Parse role/model labels, mode flags, and topic from `$ARGUMENTS`
+## Arguments
 
-Strip any explicit CLI flags or natural-language role/model assignments from `$ARGUMENTS` before resolving the topic string:
+<arguments>
+$ARGUMENTS
+</arguments>
+
+Everything between the tags is the argument string the user typed. It may be empty.
+
+## 1 · Parse role/model labels, mode flags, and topic from the argument string
+
+Strip any explicit CLI flags or natural-language role/model assignments from the argument string before resolving the topic string:
 
 - **Role / model assignment** (`agy` / `antigravity`, `claude`, `codex`, `kimi-code` / `kimi`, or any registered model id):
-  - Flags: `--primary-gen=<model>` (or `--gen=<model>`), `--primary-crit=<model>` (or `--crit=<model>`).
-  - Natural-language labels in the prompt (e.g. `gen=claude crit=codex`, `Generator: agy, Critic: kimi`, `claude vs codex로`): translate them into `--primary-gen=<model>` and/or `--primary-crit=<model>` flags on `debate.sh` and strip them from the topic text.
+  - Flags: `--primary-gen='<model>'` (or `--gen='<model>'`), `--primary-crit='<model>'` (or `--crit='<model>'`).
+  - Natural-language labels in the prompt (e.g. `gen=claude crit=codex`, `Generator: agy, Critic: kimi`, `claude vs codex로`): translate them into `--primary-gen='<model>'` and/or `--primary-crit='<model>'` flags on `debate.sh` and strip them from the topic text.
   - Defaults (when not specified): Generator = `agy`, Critic = `codex` (or `agy` if Generator is `codex`). Generator and Critic must differ.
 - **Mode & round flags**:
   - `--rotate` (or "rotate ON"): alternate Generator and Critic models every two rounds.
@@ -38,14 +46,14 @@ Strip any explicit CLI flags or natural-language role/model assignments from `$A
 
 3. **Single short token (no spaces, ≤15 chars)** → topic name fragment. Glob `$PWD/topics/*<fragment>*.txt`. If exactly one matches, use it. If multiple match, ask which. If none match, **fall through to step 4 with the token as free-form**.
 
-4. **Anything else (contains a space OR longer than 15 chars)** → **free-form topic**. Use `$ARGUMENTS` (or its leading portion, minus any trailing rounds integer) **verbatim** as the topic. Pass the string directly to `debate.sh`. **Do NOT** look it up in `topics/`. **Do NOT** ask the user "should I create a topic file?". **Do NOT** suggest existing topics. Just run the debate.
+4. **Anything else (contains a space OR longer than 15 chars)** → **free-form topic**. Use the remaining argument text (minus any trailing rounds integer) **verbatim** as the topic. Pass the string directly to `debate.sh`. **Do NOT** look it up in `topics/`. **Do NOT** ask the user "should I create a topic file?". **Do NOT** suggest existing topics. Just run the debate.
 
    Examples that go straight to free-form (no questions asked):
    - `/debate-conductor:run 찍먹 vs 부먹` → topic = `"찍먹 vs 부먹"`, default 4 rounds
    - `/debate-conductor:run "FastAPI vs Django for new project" 5` → topic = `"FastAPI vs Django for new project"`, 5 rounds
    - `/debate-conductor:run Server Components 도입 시점` → topic = `"Server Components 도입 시점"`, default rounds
 
-**Optional rounds**: if `$ARGUMENTS` ends with a bare integer (1–9) separated by space, use it as the round count and strip it from the topic. Default 4: proposal, critique, revision, final critique. Use `2` for a quick pass.
+**Optional rounds**: if the argument string ends with a bare integer (1–9) separated by space, use it as the round count and strip it from the topic. Default 4: proposal, critique, revision, final critique. Use `2` for a quick pass.
 
 **Workspace `topics/` always takes priority** over the plugin's bundled examples (`${CLAUDE_SKILL_DIR}/../../topics/`). Only fall back to bundled if `$PWD/topics/` does not exist or is empty. Do not mix sources.
 
@@ -54,7 +62,7 @@ Strip any explicit CLI flags or natural-language role/model assignments from `$A
 - **Rounds**: Default 4 (or cap 6 with `--until-converged`). Honour explicit `-n` or trailing integer. Ask the user only when the count is non-default and ambiguous.
 - **Repository context (`<topic>` + optional `context-file.md`)**: Generator and Critic run in **non-interactive headless mode**, where arbitrary shell search commands (`rg`, `find`, `grep`, compound commands) are auto-denied and abort the round.
   - If the topic is a general/self-contained question (e.g. `"FastAPI vs Django"`, `"찍먹 vs 부먹"`), pass it directly.
-  - If the topic references **repository-internal entities** (e.g. `"Track 4"`, local roadmap/spec docs, module names, or current codebase constraints) that are not self-contained in the user's message, use `Glob` / `Grep` / `Read` to gather the relevant facts first. Put the **essential repository facts and constraints directly into the `<topic>` string** (because every round — both Generator and Critic — receives `Topic: $TOPIC`), and optionally pass a `[context-file.md]` (`--context=<file>`, written under `.debate-conductor/log/` or `$TMPDIR`) when Round 1's Generator needs longer supporting material (note: only Round 1's Generator reads `context-file.md`).
+  - If the topic references **repository-internal entities** (e.g. `"Track 4"`, local roadmap/spec docs, module names, or current codebase constraints) that are not self-contained in the user's message, use `Glob` / `Grep` / `Read` to gather the relevant facts first. Put the **essential repository facts and constraints directly into the `<topic>` string** (because every round — both Generator and Critic — receives `Topic: $TOPIC`), and optionally pass a `[context-file.md]` (`--context='<file>'`, written under `.debate-conductor/log/` or `$TMPDIR`) when Round 1's Generator needs longer supporting material (note: only Round 1's Generator reads `context-file.md`).
 
 ## 3 · Run the debate
 
@@ -76,26 +84,29 @@ short run.
 
 For a **topics/ reference**:
 ```
-run-debate.sh --host=claude --context '<context_file>' -- -n <ROUNDS> [model/mode flags] "<read topic-file content as one argument>" [context-file.md]
+run-debate.sh --host=claude --context '<context_file>' -- -n '<ROUNDS>' [model/mode flags] '<read topic-file content as one argument>' ['<context-file.md>']
 ```
 
 For a **free-form topic**:
 ```
-run-debate.sh --host=claude --context '<context_file>' -- -n <ROUNDS> [model/mode flags] "<the user's topic text, verbatim>" [context-file.md]
+run-debate.sh --host=claude --context '<context_file>' -- -n '<ROUNDS>' [model/mode flags] '<the user'\''s topic text, verbatim>' ['<context-file.md>']
 ```
 
-Pass the topic as one argument. Only `present` permits saying the current
+Pass the topic as one argument: one single-quoted word, with a `'` inside it
+written `'\''`; so is every other substituted value (`context_file`, model ids,
+the round count, a context file). Never double quotes: inside `"..."` the
+shell still runs `$(...)` and backticks and expands `$VAR`. Only `present` permits saying the current
 panes are ready. `ready-detached` needs the emitted attach command in another
 terminal; a background session alone is not visible. `manual` needs both tail
 commands. Do not paste full transcripts into chat.
 
-For role rotation experiments, add `--rotate` (model alternates each pair of rounds). For non-default model assignments, pass `--primary-gen=<model>` (`--gen=<model>`) and/or `--primary-crit=<model>` (`--crit=<model>`).
+For role rotation experiments, add `--rotate` (model alternates each pair of rounds). For non-default model assignments, pass `--primary-gen='<model>'` (`--gen='<model>'`) and/or `--primary-crit='<model>'` (`--crit='<model>'`).
 
 **Run until the debate converges** instead of a fixed count: add `--until-converged`. The debate then stops as soon as a Critic round returns `Verdict: STRENGTHEN`, and `-n` becomes the upper bound (a hard cap; default cap 6 if `-n` is omitted). Use this when the user asks to debate "합의/수렴할 때까지", "until they agree", or "keep going until the critic is satisfied". Reach for it instead of guessing a round count:
 
 ```
-run-debate.sh --host=claude --context '<context_file>' -- --until-converged "<topic>" [context-file.md]       # cap 6
-run-debate.sh --host=claude --context '<context_file>' -- --until-converged -n 8 "<topic>" [context-file.md]  # cap 8
+run-debate.sh --host=claude --context '<context_file>' -- --until-converged '<topic>' ['<context-file.md>']       # cap 6
+run-debate.sh --host=claude --context '<context_file>' -- --until-converged -n 8 '<topic>' ['<context-file.md>']  # cap 8
 ```
 
 A converged run prints `✓ Converged at round N`; hitting the cap without a STRENGTHEN prints a `⚠ Reached round cap` alert — surface whichever fired when you summarise.

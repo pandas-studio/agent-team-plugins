@@ -9,6 +9,7 @@
 #   ask-reviewer.sh --model agy "focus"          # pick the reviewer model for this call
 #   ask-reviewer.sh -m agy "focus"               # same, short form
 #   ask-reviewer.sh --focus-file angles.txt      # focus read from a file
+#   ask-reviewer.sh --summary "focus"            # one JSON summary on stdout, no transcript
 #   ask-reviewer.sh -h | --help                  # usage; runs nothing, exit 0
 #
 # --focus-file exists for callers that cannot pass a computed argument: a
@@ -35,6 +36,21 @@
 # codex-no-memories; rc=2 for any other model or when the models config
 # redefines codex-no-memories.
 #
+# Continue an earlier Codex session instead of starting a fresh one:
+#   ask-reviewer.sh --model codex --resume-session UUID "focus"
+# UUID is the value after `session id: ` in the Codex header of the earlier
+# run's log (the header Codex prints first, under `=== RESPONSE ===`). The
+# caller names the session; this script does not look one up, remember one or
+# lock one. The reviewer gets the same prompt as a fresh round and also
+# remembers its earlier turns, so a fresh round stays the default.
+# rc=2, nothing started: a value that is not a UUID; a reviewer model other
+# than the built-in codex or codex-no-memories; a models config that redefines
+# that id; a call made under another wrapper (MANIFEST_PARENT_TMP), whose
+# manifest could not record the session. Once those pass, the run uses the
+# registry's built-in definitions only, so a models config edited meanwhile
+# changes nothing about it. A session Codex does not know, or one another
+# process is writing, is refused by Codex: an ordinary failed run.
+#
 # Result: sibling *.review.json contains verdict, findings and failure status.
 # Sibling *.run.json carries this invocation's metadata for the dashboard
 # (model, start time, inputs, completion) — see lib/runstate.sh.
@@ -58,7 +74,71 @@
 # transcript — so the verdict and findings can be parsed from a clean file even
 # when the streamed stdout duplicates or drops the closing block.
 # Override log root via DEV_TRIO_LOG_DIR=/abs/path.
+#
+# --summary replaces the stdout replay with one JSON document (see summary_emit)
+# once the model call has returned; before that, and on a signal during the
+# call, stdout stays empty. Exit code, stderr, receipt, manifest and the result
+# files are what the same run writes without it, but for one stderr notice:
+# an out-of-band transcript (see run_cleanup_files) is kept and named at exit,
+# after the `(log: …)` line, even when the review was published.
 set -euo pipefail
+# The caller's environment as it was when this script started, read by
+# registry_env_value (lib/registry.sh) for a model's env_command (#317): by the
+# time the CLI is resolved this script has assigned many variables of its own
+# and the registry functions declare locals, so a live `${!name}` would return
+# those whenever the names coincide. Defined and run here, before any
+# assignment and before anything is loaded, so --help still needs nothing.
+#
+# Two indexed arrays, _REGISTRY_ENV_NAMES and _REGISTRY_ENV_VALUES: bash never
+# passes an array to a child, even under `set -a`, and never imports one, so a
+# planted scalar of either name cannot pass for a snapshot. The function names
+# no other variable: the names arrive as positional parameters, the flags last.
+# Skipped: _, IFS, SHELLOPTS and BASHOPTS, which bash keeps itself (it never
+# takes IFS from the environment, and the other two follow the flags this
+# changes).
+# Limit: under `bash -a` the shell's own variables (RANDOM, …) are exported
+# before this runs, so they are copied like the caller's.
+# The same function is in ask-researcher.sh (tests/smoke-hardening/75-env-command.sh).
+dev_trio_env_snapshot() {
+  # Off for the copy, back on after it: a trace shows names, never values.
+  case $1 in *x*) set +x ;; esac
+  case $1 in *f*) ;; *) set -f ;; esac
+  local IFS='
+'
+  # One name per line, identifiers only: bash 3.2 also lists `X-Y` (and `${!1}`
+  # on it would end the script under set -e) and a name holding a newline,
+  # which -X drops before the split could make two names of it. builtin, so an
+  # exported function of that name is not run. Characters are listed, not
+  # ranged: a range follows the locale's collation.
+  # shellcheck disable=SC2046  # split on newlines only, with globbing off
+  set -- $(builtin compgen -e \
+    -X '*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*') "$1"
+  unset -v _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES
+  _REGISTRY_ENV_NAMES=()
+  _REGISTRY_ENV_VALUES=()
+  while [ "$#" -gt 1 ]; do
+    # Exact comparisons, not case patterns: nocasematch would drop `ifs`.
+    # `_` is bash's last argument, rewritten by every command.
+    if [ -n "$1" ] && [ "$1" != _ ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] \
+       && [ "$1" != BASHOPTS ] && [ "$1" != _REGISTRY_ENV_NAMES ] \
+       && [ "$1" != _REGISTRY_ENV_VALUES ]; then
+      case $1 in
+        [0123456789]*) ;;
+        *)
+          _REGISTRY_ENV_NAMES+=("$1")
+          _REGISTRY_ENV_VALUES+=("${!1-}")
+          ;;
+      esac
+    fi
+    shift
+  done
+  case $1 in *f*) ;; *) set +f ;; esac
+  case $1 in *x*) set -x ;; esac
+}
+dev_trio_env_snapshot "$-"
+# Baseline for the run metadata's completion.timing (run_clock and run_timing
+# in lib/run-lifecycle.sh, sourced later): the epoch second, or empty.
+RUN_T0=$(date +%s 2>/dev/null) || RUN_T0=""
 
 usage() {
   cat <<'EOF'
@@ -75,6 +155,13 @@ Options (any order relative to the focus):
   --focus-file FILE     read the focus from FILE instead of an argument
   -m, --model ID        reviewer model for this call (see: agent-team-models list)
   --no-memories         run Codex without its memory summary (codex reviewer only)
+  --resume-session UUID continue that Codex session instead of starting a fresh
+                        one (codex reviewer only); UUID is the value after
+                        "session id: " in the Codex header of the earlier
+                        run's log
+  --summary             print one JSON document on stdout (exit code, paths,
+                        the published result and the final review's text)
+                        instead of replaying the transcript
   --                    end of options: the one argument after it is the
                         focus, even if it starts with a dash
   -h, --help            show this help and exit
@@ -119,6 +206,17 @@ is_option_shaped() {
   return 0
 }
 
+# is_uuid VALUE — 8-4-4-4-12 hexadecimal digits. The digits are listed, not
+# written as ranges, so the answer does not depend on the locale.
+is_uuid() {
+  [ "${#1}" -eq 36 ] || return 1
+  [ "${1:8:1}${1:13:1}${1:18:1}${1:23:1}" = "----" ] || return 1
+  case "${1:0:8}${1:9:4}${1:14:4}${1:19:4}${1:24:12}" in
+    *[!0123456789abcdefABCDEF]*) return 1 ;;
+  esac
+  return 0
+}
+
 RESEARCH_FILE=""
 SPEC_FILE=""
 CONTEXT_FILE=""
@@ -126,6 +224,8 @@ FOCUS_FILE=""
 FOCUS=""
 MODEL_ARG=""
 NO_MEMORIES=0
+RESUME_SESSION=""
+SUMMARY=0
 POSITIONAL_SEEN=0
 take_positional() {
   [ "$POSITIONAL_SEEN" -eq 0 ] || usage_error "unexpected extra positional argument: $1"
@@ -154,6 +254,12 @@ while [ $# -gt 0 ]; do
         || usage_error "$1 requires a model id"
       MODEL_ARG="$2"; shift 2 ;;
     --no-memories) NO_MEMORIES=1; shift ;;
+    --resume-session)
+      [ -z "$RESUME_SESSION" ] || usage_error "--resume-session given more than once"
+      { [ $# -ge 2 ] && is_uuid "$2"; } \
+        || usage_error "--resume-session requires a session id: a UUID of 8-4-4-4-12 hexadecimal digits"
+      RESUME_SESSION="$2"; shift 2 ;;
+    --summary) SUMMARY=1; shift ;;
     --) shift
         while [ $# -gt 0 ]; do take_positional "$1"; shift; done ;;
     *)
@@ -248,6 +354,60 @@ if [ "$NO_MEMORIES" = 1 ]; then
     echo "error: --no-memories needs the built-in codex-no-memories model, but $(registry_config_file) redefines it" >&2
     exit 2
   fi
+fi
+
+# --resume-session continues a Codex session through `codex exec resume`, which
+# is Codex's own subcommand: only the two built-in Codex models are known to
+# take it. Checked after the --no-memories swap, so both spellings of the
+# no-memories reviewer are covered.
+RESUME_BIN=""
+RESUME_ARGV=()
+if [ -n "$RESUME_SESSION" ]; then
+  case "$REVIEWER_MODEL" in
+    codex|codex-no-memories) ;;
+    *) echo "error: --resume-session only applies to the codex reviewer; resolved model is '$REVIEWER_MODEL'" >&2; exit 2 ;;
+  esac
+  # The config is read once and its status kept: piped straight into jq, a
+  # config that had just become unreadable would look like one without the id.
+  RESUME_CONFIG="$(_registry_config_json)" || exit $?
+  if printf '%s' "$RESUME_CONFIG" | jq -e --arg m "$REVIEWER_MODEL" '.models | has($m)' >/dev/null; then
+    echo "error: --resume-session needs the built-in $REVIEWER_MODEL model, but $(registry_config_file) redefines it" >&2
+    exit 2
+  fi
+  # With MANIFEST_PARENT_TMP non-empty the manifest calls below record no
+  # input, so the parent's manifest would not name the session this run
+  # continued.
+  if manifest_is_nested; then
+    echo "error: --resume-session cannot be used under another wrapper (MANIFEST_PARENT_TMP is set)" >&2
+    exit 2
+  fi
+  # From here to the end of this run the registry answers from its built-in
+  # definitions alone. The model was just seen to be the built-in one, and
+  # everything later asks the registry about it again: the binary, the
+  # arguments, whether a workspace is prepared, the preflight, the recorded
+  # final source, and the capture mode the fallback for a missing final then
+  # follows (read once, before the run; #299). A models config edited
+  # while this run is going must not change any of those answers, least of
+  # all hand Codex's resume arguments to another program. The registry treats
+  # a config path that does not exist as "no config", and nothing can be
+  # created under /dev/null. The pin is this script's alone: the reviewer CLI
+  # still gets the caller's own value, or none (see reviewer_dispatch).
+  RESUME_CONFIG_WAS_SET="${AGENT_TEAM_MODELS_CONFIG+x}"
+  RESUME_CONFIG_ENV="${AGENT_TEAM_MODELS_CONFIG-}"
+  AGENT_TEAM_MODELS_CONFIG=/dev/null/built-in-models-only
+  # The definition's own final_args with `resume <id>` after `exec`, so a flag
+  # the fresh call carries (the no-memories switch) is carried here too.
+  # {final} is expanded at dispatch, when the path exists. The binary is the
+  # fresh call's: REVIEWER_CLI, then CODEX_CLI, then the definition's command.
+  RESUME_BIN="$(REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" registry_resolve_command "$REVIEWER_MODEL")" || exit $?
+  while IFS= read -r -d '' RESUME_ARG; do
+    RESUME_ARGV+=("$RESUME_ARG")
+  done < <(_registry_model_array "$REVIEWER_MODEL" final_args)
+  if [ "${#RESUME_ARGV[@]}" -lt 2 ] || [ "${RESUME_ARGV[0]}" != exec ]; then
+    echo "error: --resume-session cannot build a resume command from the built-in $REVIEWER_MODEL model" >&2
+    exit 2
+  fi
+  RESUME_ARGV=(exec resume "$RESUME_SESSION" "${RESUME_ARGV[@]:1}")
 fi
 
 DEFAULT_FOCUS="Review the full working-tree state in this repo (see role instructions for the inspection checklist — start with \`git status --short\`, then cover both tracked diffs AND untracked files)."
@@ -406,7 +566,7 @@ $INLINED_NOTE"
     if [ -n "$AGY_SCOPE" ]; then
       # Only an argv model needs room for the rest of its prompt. The built-in
       # agy model reads stdin, so the snapshot ceiling is the whole budget.
-      snapshot_via="$(registry_prompt_via "$REVIEWER_MODEL")" || exit 3
+      snapshot_via="$(registry_prompt_via "$REVIEWER_MODEL")" || exit 2
       budget="$ceiling"
       if [ "$snapshot_via" = argv ]; then
         limit="${REGISTRY_ARGV_MAX_BYTES:-131072}"
@@ -527,9 +687,27 @@ The <workspace_snapshot> covers only \`git diff ${AGY_RANGE_PIN}\`. When it has 
     skipped:disabled|skipped:focus|ok:*) ;;
     *) echo "[ask-reviewer] workspace snapshot skipped: ${SNAPSHOT_STATUS#skipped:}" >&2 ;;
   esac
+else
+  # Unreadable is a setup error, not "not workspace-aware" (#296).
+  case $? in 1) ;; *) exit 2 ;; esac
 fi
 
 REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" || exit $?
+
+# The capture mode, decided once for this run (#299): the dispatch and the
+# transcript fallback after it both follow this decision, whatever the models
+# config says by then. It is kept as a function, not a variable: the registry
+# reads an env_command override with ${!name}, so a variable set here is one a
+# model's env_command could resolve to. Unreadable is a setup error (#296).
+# The definition rule first, on every PM host (a Claude PM's dev_trio_check_cli
+# checks nothing): a malformed final_args gets the rule's reason, not a read error.
+registry_check_model "$REVIEWER_MODEL" || exit $?
+if registry_has_final "$REVIEWER_MODEL"; then
+  reviewer_final_is_native() { return 0; }
+else
+  case $? in 1) ;; *) exit 2 ;; esac
+  reviewer_final_is_native() { return 1; }
+fi
 
 LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
 # An optional caller-owned, fresh receipt binds the exact output paths.
@@ -546,6 +724,15 @@ run_paths reviewer review "$AGY_WORKSPACE"
 RESULT="${LOG%.log}.review.json"
 RUNSTATE_LOG=""
 REVIEW_PUBLISHED=0
+# Every name run_cleanup_files reads is set before the traps (#258), so a
+# variable inherited from the caller never names a file for it to remove.
+# Setting them cannot hide a caller's value from a model's env_command, which
+# reads the entry snapshot (#317). LATEST_TMP is the library's name.
+OWN_RESULT_TMP=""
+OWN_TRANSCRIPT_TMP=""
+OWN_FROZEN_TRANSCRIPT=""
+OWN_TRANSCRIPT_SNAP=""
+LATEST_TMP=""
 run_cleanup_files() {
   # After the completion run_cleanup records, so a failure here cannot cost
   # the dashboard its record. An out-of-band transcript is the only copy of
@@ -554,16 +741,23 @@ run_cleanup_files() {
   # been read and does not need it. The condition is this run's own flag, not
   # the presence of a result file: an interrupted run must not be talked out of
   # keeping its only copy.
-  if [ "${REVIEW_PUBLISHED:-0}" -eq 0 ] && [ -n "${TRANSCRIPT_TMP:-}" ] \
-     && [ -s "$TRANSCRIPT_TMP" ]; then
-    echo "[ask-reviewer] no review was published; the transcript is at $TRANSCRIPT_TMP" >&2
-    TRANSCRIPT_TMP=""
+  # With --summary the transcript is never replayed, so the out-of-band file is
+  # the only copy even when a review was published: it is kept then too, with
+  # the one notice worded for that case.
+  if [ -n "${OWN_TRANSCRIPT_TMP:-}" ] && [ -s "$OWN_TRANSCRIPT_TMP" ]; then
+    if [ "${REVIEW_PUBLISHED:-0}" -eq 0 ]; then
+      echo "[ask-reviewer] no review was published; the transcript is at $OWN_TRANSCRIPT_TMP" >&2
+      OWN_TRANSCRIPT_TMP=""
+    elif [ "${SUMMARY:-0}" -eq 1 ]; then
+      echo "[ask-reviewer] the transcript could not be logged and --summary does not replay it; it is at $OWN_TRANSCRIPT_TMP" >&2
+      OWN_TRANSCRIPT_TMP=""
+    fi
   fi
-  [ -z "${RESULT_TMP:-}" ] || rm -f "$RESULT_TMP" "$RESULT_TMP.denied" || true
+  [ -z "${OWN_RESULT_TMP:-}" ] || rm -f "$OWN_RESULT_TMP" "$OWN_RESULT_TMP.denied" || true
   [ -z "${LATEST_TMP:-}" ] || rm -f "$LATEST_TMP" || true
-  [ -z "${TRANSCRIPT_TMP:-}" ] || rm -f "$TRANSCRIPT_TMP" || true
-  [ -z "${FROZEN_TRANSCRIPT:-}" ] || rm -f "$FROZEN_TRANSCRIPT" || true
-  [ -z "${TRANSCRIPT_SNAP:-}" ] || rm -f "$TRANSCRIPT_SNAP" || true
+  [ -z "${OWN_TRANSCRIPT_TMP:-}" ] || rm -f "$OWN_TRANSCRIPT_TMP" || true
+  [ -z "${OWN_FROZEN_TRANSCRIPT:-}" ] || rm -f "$OWN_FROZEN_TRANSCRIPT" || true
+  [ -z "${OWN_TRANSCRIPT_SNAP:-}" ] || rm -f "$OWN_TRANSCRIPT_SNAP" || true
 }
 run_install_traps
 run_agy_log_fallback
@@ -573,6 +767,7 @@ run_agy_log_fallback
 manifest_init dev-trio-review "$LOG"
 manifest_add_role reviewer "$REVIEWER_MODEL" "$ROLE_FILE" "$(manifest_sha256_string "$PROMPT")"
 manifest_add_input kind=focus value="$FOCUS"
+[ -z "$RESUME_SESSION" ] || manifest_add_input kind=resume-session value="$RESUME_SESSION"
 [ -z "$AGY_GIT_OUTSIDE" ] || manifest_add_input kind=workspace-git-outside value="$AGY_GIT_OUTSIDE"
 [ -z "${SNAPSHOT_MANIFEST_ENTRY:-}" ] || manifest_add_input kind=workspace-snapshot value="$SNAPSHOT_MANIFEST_ENTRY"
 case "$SNAPSHOT_STATUS" in
@@ -586,6 +781,9 @@ run_open_log
 run_header_body() {
   echo "=== FOCUS ==="
   echo "$FOCUS"
+  if [ -n "$RESUME_SESSION" ]; then
+    echo "=== RESUME SESSION: $RESUME_SESSION ==="
+  fi
   if [ -n "$RESEARCH_FILE" ]; then
     echo "=== RESEARCH FILE: $RESEARCH_FILE ==="
   fi
@@ -599,6 +797,7 @@ run_header_body() {
 run_write_header "$REVIEWER_MODEL"
 
 RUNSTATE_ARGS=(result_path="$RESULT" "input=focus:$FOCUS")
+[ -z "$RESUME_SESSION" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "input=resume-session:$RESUME_SESSION")
 [ -z "$SNAPSHOT_STATUS" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "input=workspace-snapshot-status:$SNAPSHOT_STATUS")
 [ -z "$RESEARCH_FILE" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputpath=research:$RESEARCH_FILE")
 [ -z "$SPEC_FILE" ]     || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputpath=spec:$SPEC_FILE")
@@ -686,10 +885,10 @@ else
   # Keep the original inode for END while fd 8 captures the out-of-band run.
   if exec 9>&8; then ORIGINAL_LOG_FD=9; fi
   exec 8>&- 7<&- || true
-  TRANSCRIPT_TMP="$(mktemp "$LOG.transcript.XXXXXX")" || TRANSCRIPT_TMP=""
-  if [ -n "$TRANSCRIPT_TMP" ] && exec 8>>"$TRANSCRIPT_TMP" && exec 7<"$TRANSCRIPT_TMP"; then
+  OWN_TRANSCRIPT_TMP="$(mktemp "$LOG.transcript.XXXXXX")" || OWN_TRANSCRIPT_TMP=""
+  if [ -n "$OWN_TRANSCRIPT_TMP" ] && exec 8>>"$OWN_TRANSCRIPT_TMP" && exec 7<"$OWN_TRANSCRIPT_TMP"; then
     echo "[ask-reviewer] the transcript could not be logged to $LOG; keeping it out of band" >&2
-    TRANSCRIPT_PATH="$TRANSCRIPT_TMP"
+    TRANSCRIPT_PATH="$OWN_TRANSCRIPT_TMP"
     TRANSCRIPT_OFFSET=0
   else
     echo "[ask-reviewer] the transcript could not be logged; $LOG may be incomplete" >&2
@@ -706,17 +905,60 @@ fi
 # below reaches the caller. Nothing extra is handed to the CLI: a descriptor of
 # the caller's own streams is exactly what a leaked descendant must not be
 # given, which is why a saved duplicate was rejected for this.
+# reviewer_dispatch — run the reviewer CLI; its status is the CLI's.
+# A fresh round is a registry call: registry_run_native for a native capture
+# mode, registry_run with no final file otherwise. A resumed one runs the Codex command
+# prepared with the checks above, the way registry_run runs a stdin model: the
+# prompt as a here-string (written in full before the CLI starts, no writer
+# process left behind), and the same line-buffering choice.
+reviewer_dispatch() {
+  local a rc argv=()
+  if [ -z "$RESUME_SESSION" ]; then
+    # A final file only for the native run decided above (#299).
+    if reviewer_final_is_native; then
+      REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
+        REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" registry_run_native "$REVIEWER_MODEL" "$PROMPT" "$FINAL"
+    else
+      REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
+        REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" registry_run "$REVIEWER_MODEL" "$PROMPT"
+    fi
+    return
+  fi
+  for a in "${RESUME_ARGV[@]}"; do
+    case "$a" in
+      "{final}") argv+=("$FINAL") ;;
+      *)         argv+=("$a") ;;
+    esac
+  done
+  _registry_pick_stdbuf
+  # The CLI runs with the caller's AGENT_TEAM_MODELS_CONFIG, not the pin: a
+  # REVIEWER_CLI shim may read the registry itself. Nothing in this script
+  # asks the registry while the CLI runs, and the pin is back before the
+  # status is returned. A caller that did not set the variable needs nothing
+  # here: the pin then made a plain shell variable, which no child inherits.
+  [ -z "$RESUME_CONFIG_WAS_SET" ] || AGENT_TEAM_MODELS_CONFIG="$RESUME_CONFIG_ENV"
+  if [ -n "$_REGISTRY_STDBUF" ]; then
+    "$_REGISTRY_STDBUF" -oL "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+  else
+    "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+  fi
+  rc=$?
+  AGENT_TEAM_MODELS_CONFIG=/dev/null/built-in-models-only
+  return "$rc"
+}
+run_mark_model_start
 SIGNAL_RC=0
 trap 'SIGNAL_RC=130' INT
 trap 'SIGNAL_RC=143' TERM
 set +e
-REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
-  REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" registry_run "$REVIEWER_MODEL" "$PROMPT" "$FINAL" >&8 2>&8 7<&- 9>&-
+reviewer_dispatch >&8 2>&8 7<&- 9>&-
 RC=$?
+run_mark_model_returned
 set -e
 trap 'exit 130' INT
 trap 'exit 143' TERM
 [ -z "$TRANSCRIPT_OFFSET" ] || TRANSCRIPT_END="$(dev_trio_fd_size 8)" || TRANSCRIPT_END=""
+run_mark_model_end
 # An interrupted run owes the caller no review — a result parsed from a partial
 # transcript would be worse than none — and it does not put the partial
 # transcript on stdout either. It names its artifacts instead, in the same
@@ -735,10 +977,10 @@ fi
 # Read the exact bytes present at the post-call boundary through the held
 # descriptor. Path replacement after creation cannot alter replay or parsing.
 if [ -n "$TRANSCRIPT_OFFSET" ] && [ -n "$TRANSCRIPT_END" ]; then
-  FROZEN_TRANSCRIPT="$(mktemp "$LOG_DIR/ask-reviewer-frozen.XXXXXX")" || FROZEN_TRANSCRIPT=""
-  if [ -n "$FROZEN_TRANSCRIPT" ]; then
-    if run_freeze_range "$FROZEN_TRANSCRIPT" "$TRANSCRIPT_OFFSET" "$TRANSCRIPT_END"; then
-      TRANSCRIPT_PATH="$FROZEN_TRANSCRIPT"
+  OWN_FROZEN_TRANSCRIPT="$(mktemp "$LOG_DIR/ask-reviewer-frozen.XXXXXX")" || OWN_FROZEN_TRANSCRIPT=""
+  if [ -n "$OWN_FROZEN_TRANSCRIPT" ]; then
+    if run_freeze_range "$OWN_FROZEN_TRANSCRIPT" "$TRANSCRIPT_OFFSET" "$TRANSCRIPT_END"; then
+      TRANSCRIPT_PATH="$OWN_FROZEN_TRANSCRIPT"
       TRANSCRIPT_END=$((TRANSCRIPT_END - TRANSCRIPT_OFFSET))
       TRANSCRIPT_OFFSET=0
     else
@@ -758,26 +1000,82 @@ fi
 # either marker parses the way it always has. The snapshot is given the opening
 # marker the extractor keys on, which is also what lets the out-of-band fallback
 # — a transcript with no header at all — go through the same path.
-if ! registry_has_final "$REVIEWER_MODEL" && [ ! -s "$FINAL" ] \
-   && [ -n "$TRANSCRIPT_OFFSET" ] && [ -n "$TRANSCRIPT_END" ]; then
-  TRANSCRIPT_MARKER='=== RESPONSE ==='
-  if TRANSCRIPT_SNAP="$(mktemp "$LOG_DIR/ask-reviewer-transcript.XXXXXX")"; then
-    { printf '%s\n' "$TRANSCRIPT_MARKER"; transcript_range; } > "$TRANSCRIPT_SNAP" 2>/dev/null || true
-    # A snapshot that came up short — a full temp filesystem — would otherwise
-    # be extracted into a review that parses: a valid verdict line followed by
-    # findings that were never written. Leaving $FINAL absent instead routes it
-    # to the same rc=3 a missing native final gets.
-    if [ "$(wc -c < "$TRANSCRIPT_SNAP")" \
-         -eq "$((${#TRANSCRIPT_MARKER} + 1 + TRANSCRIPT_END - TRANSCRIPT_OFFSET))" ]; then
-      registry_extract_response "$TRANSCRIPT_SNAP" > "$FINAL" 2>/dev/null || true
-    else
-      echo "[ask-reviewer] the transcript could not be captured in full; no review was synthesized" >&2
+# The transcript fallback follows the capture mode decided before the run
+# (reviewer_final_is_native), never a read of the config after it (#299).
+if ! reviewer_final_is_native; then
+  if [ ! -s "$FINAL" ] && [ -n "$TRANSCRIPT_OFFSET" ] && [ -n "$TRANSCRIPT_END" ]; then
+    TRANSCRIPT_MARKER='=== RESPONSE ==='
+    if OWN_TRANSCRIPT_SNAP="$(mktemp "$LOG_DIR/ask-reviewer-transcript.XXXXXX")"; then
+      { printf '%s\n' "$TRANSCRIPT_MARKER"; transcript_range; } > "$OWN_TRANSCRIPT_SNAP" 2>/dev/null || true
+      # A snapshot that came up short — a full temp filesystem — would otherwise
+      # be extracted into a review that parses: a valid verdict line followed by
+      # findings that were never written. Leaving $FINAL absent instead routes it
+      # to the same rc=3 a missing native final gets.
+      if [ "$(wc -c < "$OWN_TRANSCRIPT_SNAP")" \
+           -eq "$((${#TRANSCRIPT_MARKER} + 1 + TRANSCRIPT_END - TRANSCRIPT_OFFSET))" ]; then
+        # LC_ALL=C, as in review_result_parse (#260). A subshell, because an
+        # assignment prefixed to a function call can outlive it in POSIX mode.
+        ( export LC_ALL=C; registry_extract_response "$OWN_TRANSCRIPT_SNAP" ) > "$FINAL" 2>/dev/null || true
+      else
+        echo "[ask-reviewer] the transcript could not be captured in full; no review was synthesized" >&2
+      fi
+      rm -f "$OWN_TRANSCRIPT_SNAP" || true
+      OWN_TRANSCRIPT_SNAP=""
     fi
-    rm -f "$TRANSCRIPT_SNAP" || true
-    TRANSCRIPT_SNAP=""
   fi
 fi
 INVOCATION_RC="$RC"
+# --summary: what this run prints on stdout instead of the transcript replay,
+# once the model call has returned. One JSON document:
+#   summary_version 1, exit_code, model, paths {log, final, result},
+#   result       the published .review.json as it is, or null when none was
+#                published (the review's fields keep their meaning there:
+#                a null findings.* is unknown, and so on)
+#   final_text   the .final.md text when result.status is "ok" and the text
+#                is at most 64 KiB, else null (a failed run's final is never
+#                read for a verdict); final_truncated says the size was why
+#   error        null, or "result-write-failed: <step>"
+# The verdict and counts are read from `result`; final_text is there for what
+# a caller used to read the final for (NEED RESEARCH, NEED CONTEXT). It is
+# jq's reading of the file: a byte that is not UTF-8 arrives as U+FFFD, and
+# the file at paths.final keeps the bytes.
+# Each input is read once. `result` and its status are what the caller already
+# validated, passed in, never the file again. The final is read by the one jq
+# call that renders the document, which also decides the size, so no second
+# read can disagree with the first. If rendering fails (an ok result whose
+# final is not a regular file or cannot be read counts), or the exit code is
+# not an integer, a fixed document is written instead; its exit_code is that
+# integer, or null. The write runs in a subshell: a builtin printf to a pipe
+# with no reader would kill this shell with SIGPIPE before the completion is
+# published (measured on Bash 3.2.57: rc 141 in place, the parent's own rc
+# from a subshell). None of this changes the exit code. Called once, after the
+# result, receipt and manifest are published (or have failed to be).
+SUMMARY_FINAL_MAX=65536
+summary_emit() {
+  local result_path="$1" result_json="$2" status="$3" error="$4" doc="" code=""
+  local final_src=/dev/null use_final=false
+  case "$RC" in '' | *[!0-9]*) ;; *) code="$RC" ;; esac
+  if [ "$status" = ok ]; then final_src="$FINAL"; use_final=true; fi
+  if [ -n "$code" ] && { [ "$use_final" = false ] || [ -f "$FINAL" ]; }; then
+    doc=$(printf '%s\n' "${result_json:-null}" | jq -c \
+      --argjson exit_code "$code" --arg model "$REVIEWER_MODEL" \
+      --arg log "$LOG" --arg final "$FINAL" --arg result "$result_path" --arg error "$error" \
+      --rawfile final_text "$final_src" --argjson use_final "$use_final" \
+      --argjson max "$SUMMARY_FINAL_MAX" \
+      '. as $res
+       | ($use_final and ($final_text | utf8bytelength) > $max) as $over
+       | {summary_version: 1, exit_code: $exit_code, model: $model,
+          paths: {log: $log, final: $final, result: (if $result == "" then null else $result end)},
+          result: $res,
+          final_text: (if $use_final and ($over | not) then $final_text else null end),
+          final_truncated: $over,
+          error: (if $error == "" then null else $error end)}' 2>/dev/null) || doc=""
+  fi
+  [ -n "$doc" ] \
+    || doc='{"summary_version":1,"exit_code":'"${code:-null}"',"result":null,"final_text":null,"error":"summary-unavailable"}'
+  ( printf '%s\n' "$doc" ) 2>/dev/null || true
+  return 0
+}
 result_output_failed() {
   # An I/O failure is not a successful review. Preserve a failed invocation's
   # rc, otherwise use 2. Completion metadata tells the dashboard it has ended,
@@ -789,12 +1087,19 @@ result_output_failed() {
   manifest_finalize || true
   # The transcript is still this wrapper's stdout on the failure path, and this
   # exits — without the replay here, a result-write failure would lose it.
-  emit_transcript
+  # With --summary the summary takes its place and names no result.
+  if [ "$SUMMARY" -eq 1 ]; then
+    summary_emit "" "" "" "result-write-failed: $1"
+  else
+    emit_transcript
+  fi
   run_finish_log "$RC"
   exec 8>&- 7<&- 9>&- || true
   echo "[ask-reviewer] result write failed: $1 (log: $LOG, final: $FINAL, rc=$RC)" >&2
   # Last, so nothing fallible can change the code after it is recorded.
-  [ -z "$RUNSTATE_LOG" ] || runstate_complete "$RUNSTATE_LOG" exit_code="$RC" reason=result-write-failed || true
+  run_timing
+  [ -z "$RUNSTATE_LOG" ] || runstate_complete "$RUNSTATE_LOG" exit_code="$RC" reason=result-write-failed \
+    ${RUN_TIMING[@]+"${RUN_TIMING[@]}"} || true
   exit "$RC"
 }
 # A review that failed to parse is a headless denial (#103) only when all of
@@ -810,7 +1115,7 @@ AGY_CONVERSATIONS=()
 agy_denial_result() {
   local line
   [ -n "$AGY_WORKSPACE" ] && [ "$RC" -eq 0 ] || return 1
-  jq -e '.status == "parse-failed"' "$RESULT_TMP" >/dev/null 2>&1 || return 1
+  jq -e '.status == "parse-failed"' "$OWN_RESULT_TMP" >/dev/null 2>&1 || return 1
   agy_denial_notice_in "$TRANSCRIPT_PATH" "$TRANSCRIPT_OFFSET" "$TRANSCRIPT_END" || return 1
   if [ -n "$AGY_CLI_LOG" ]; then
     while IFS= read -r line; do AGY_CONVERSATIONS+=("$line"); done \
@@ -819,19 +1124,19 @@ agy_denial_result() {
       < <(agy_denial_targets "$(dev_trio_agy_home)" "$AGY_CLI_LOG")
   fi
   agy_denial_notice_only "$FINAL" || return 1
-  review_result_permission_denied "$(cat "$RESULT_TMP")" \
+  review_result_permission_denied "$(cat "$OWN_RESULT_TMP")" \
     ${AGY_CONVERSATIONS[@]+"${AGY_CONVERSATIONS[@]}"} -- ${AGY_DENIED[@]+"${AGY_DENIED[@]}"}
 }
-RESULT_TMP=$(mktemp "$RESULT.tmp.XXXXXX") || result_output_failed 'create result temporary file'
-review_result_parse "$FINAL" "$RC" "$REVIEW_PROFILE" > "$RESULT_TMP" || result_output_failed 'parse result'
+OWN_RESULT_TMP=$(mktemp "$RESULT.tmp.XXXXXX") || result_output_failed 'create result temporary file'
+review_result_parse "$FINAL" "$RC" "$REVIEW_PROFILE" > "$OWN_RESULT_TMP" || result_output_failed 'parse result'
 if [ -n "$AGY_WORKSPACE" ] && AGY_DENIAL_JSON="$(agy_denial_result 2>/dev/null)" \
    && [ -n "$AGY_DENIAL_JSON" ]; then
   # Best-effort: if the replacement cannot be written, the parse result stands.
-  printf '%s\n' "$AGY_DENIAL_JSON" > "$RESULT_TMP.denied" 2>/dev/null \
-    && mv -f "$RESULT_TMP.denied" "$RESULT_TMP" 2>/dev/null || rm -f "$RESULT_TMP.denied" 2>/dev/null || true
+  printf '%s\n' "$AGY_DENIAL_JSON" > "$OWN_RESULT_TMP.denied" 2>/dev/null \
+    && mv -f "$OWN_RESULT_TMP.denied" "$OWN_RESULT_TMP" 2>/dev/null || rm -f "$OWN_RESULT_TMP.denied" 2>/dev/null || true
 fi
-mv "$RESULT_TMP" "$RESULT" || result_output_failed 'publish result'
-RESULT_TMP=""
+mv "$OWN_RESULT_TMP" "$RESULT" || result_output_failed 'publish result'
+OWN_RESULT_TMP=""
 RESULT_JSON=$(review_result_read "$RESULT") || result_output_failed 'read result'
 RC=$(printf '%s\n' "$RESULT_JSON" | jq -r '.exit_code') || result_output_failed 'read exit code'
 VERDICT=$(printf '%s\n' "$RESULT_JSON" | jq -r '.verdict // ""') || result_output_failed 'read verdict'
@@ -850,10 +1155,15 @@ if [ -n "$RECEIPT" ]; then
 fi
 manifest_finalize || result_output_failed 'finalize manifest'
 # Completion is published only after the final, result and manifest are ready.
-emit_transcript
+if [ "$SUMMARY" -eq 1 ]; then
+  summary_emit "$RESULT" "$RESULT_JSON" "$STATUS" ""
+else
+  emit_transcript
+fi
 run_finish_log "$RC"
 exec 8>&- 7<&- 9>&- || true
-echo || true
+# The blank line ends the replay; a summary is one document with nothing after it.
+[ "$SUMMARY" -eq 1 ] || echo || true
 if [ "$RC" -ne 0 ]; then
   ERROR=$(printf '%s\n' "$RESULT_JSON" | jq -r '.error')
   echo "[ask-reviewer] review failed: $ERROR (result: $RESULT)" >&2
@@ -875,6 +1185,8 @@ echo "(log: $LOG, final: $FINAL, result: $RESULT, rc=$RC)" >&2
 # Last, so nothing fallible runs after it: a completion recording rc=0 that the
 # caller never receives is worse than none at all (the EXIT trap then records
 # the real status).
-[ -z "$RUNSTATE_LOG" ] || runstate_complete "$RUNSTATE_LOG" exit_code="$RC" verdict="$VERDICT" reason=ok || true
+run_timing
+[ -z "$RUNSTATE_LOG" ] || runstate_complete "$RUNSTATE_LOG" exit_code="$RC" verdict="$VERDICT" reason=ok \
+  ${RUN_TIMING[@]+"${RUN_TIMING[@]}"} || true
 REVIEW_PUBLISHED=1
 exit "$RC"

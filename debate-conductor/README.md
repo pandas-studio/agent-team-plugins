@@ -262,7 +262,13 @@ this invocation passes `--primary-gen`, `--primary-crit`,
 `DEBATE_GENERATOR_MODEL`, `DEBATE_CRITIC_MODEL`, or `DEBATE_PRIMARY_GEN`.
 For rotated transcripts, continue also keeps the original model pair because
 prior round filenames encode the pair. Start a fresh debate to change model pairs
-inside rotation or to change whether rotation is enabled.
+inside rotation or to change whether rotation is enabled. Continue exits 2,
+before it changes the debate's saved data or the latest selection, when the
+debate's `models.json` or `context.md` exists but is not a regular file (a
+directory, or any symlink, a dangling one included); an absent file is allowed.
+A saved `models.json` whose `rotate` is missing or not `true`/`false` falls back
+to the round filenames; when no rotated round file exists either, continue exits
+2 instead of guessing that rotation was off.
 
 ```bash
 agent-team-models preset add kimi-code
@@ -294,7 +300,7 @@ $PWD/.debate-conductor/log/<team>/
 └── crit-<TS>.log
 ```
 
-`<team>` is the tmux window's `@team-name` option (default: `debate-conductor`), so multiple windows in the same workspace produce isolated log streams.
+`<team>` is the tmux window's `@team-name` option (the layout commands set it, to `debate-conductor` unless told otherwise), so multiple windows in the same workspace produce isolated log streams; a window without the option uses the tmux session name. `$AGENT_TEAM` overrides both. Outside tmux the team is `default`, or in a herdr tab `herdr-<tab id>` (`w6:t2` → `herdr-w6-t2`). `--continue-from` does not use the caller's team: `debate.sh` tells the generator and critic to write their role logs, and the `latest-gen.log` / `latest-crit.log` links, into the directory that holds the debate being continued (`DEBATE_ROLE_LOG_DIR`, set by `debate.sh` for every run), which is also where its `latest-debate` link goes. A debate started under `default` before the herdr name existed is therefore continued in place, and a debate directory that was moved is continued where it now is. The two wrappers replace `latest-gen.log` / `latest-crit.log` only when it is a link; a file or directory of that name is left alone, with a note on stderr. See [Team namespaces](../README.md#team-namespaces).
 
 Override the log location with `DEBATE_LOG_DIR=/path/to/logs`.
 
@@ -409,7 +415,7 @@ debate-conductor/
 {"v":1,"t":"end","id":"4242.1789473600.1","round":1,"role":"gen","file":"round-1-gen.md","rc":0,"ts":"…"}
 ```
 
-`id` is the same attempt id the role stream frames carry, so a row locates its own bytes in `stream-<role>.log` — including the bytes of an attempt that failed and was retried, which the round file no longer holds. A round counts as completed when the ledger holds an `end` record for it with `rc` 0; that is what `/continue` resumes from and what the doctor checks.
+`id` is the same attempt id the role stream frames carry, so a row locates its own bytes in `stream-<role>.log` — including the bytes of an attempt that failed and was retried, which the round file no longer holds. A round counts as completed when the ledger holds an `end` record for it with `rc` 0; that is what `/continue` resumes from and what the doctor checks. A record whose `round` is not a JSON number is malformed and skipped like the others; a numeric `round` must read as a plain decimal from 1 to 999999999999999 as jq prints it, and one that does not (`0`, `2.5`, or — with jq 1.7, which keeps a number's own spelling — `1e1` or `2.0`) fails the read, so `/continue` refuses with exit **2**, the receipt is not written, and the doctor reports the ledger read as failed.
 
 Read it the way `debate.sh` does. **Duplicate records are harmless and must stay harmless** — every query is a maximum or an existence test, never a count and never "the last end record". **A `start` with no `end` is an incomplete attempt**, whose round runs again; a run that was killed outright leaves exactly that. **A line that does not parse is skipped, not fatal** (`fromjson? // empty` in jq): a crash mid-append can leave a torn final line, and the next run re-establishes the line boundary before writing so the fragment cannot swallow the record after it. Nothing but `debate.sh` should ever write to this file, and a record claiming a round the debate never ran would move the resume point — the writer lock, not validation, is what keeps that from happening.
 

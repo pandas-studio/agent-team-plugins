@@ -93,6 +93,9 @@ detached tmux layout outside tmux and prints an attach command for a terminal.
 - `codex` (OpenAI Codex CLI) authenticated
 - Python 3.9+ for the policy installer and development tests
 - `jq` (1.6+) — required for the model registry and RFC 0004 run manifests
+- `gh` (GitHub CLI) authenticated — only for `pr-context.sh`, which also needs
+  `python3` for its git probes. In a partial clone (`--filter=…`) it needs
+  Git 2.45.0 or newer; an ordinary clone works with older Git
 
 Models and CLI binaries are configurable — see [Model configuration](#model-configuration). Quick binary overrides still work: `AGY_CLI` / `RESEARCHER_CLI` (researcher), `CODEX_CLI` / `REVIEWER_CLI` (reviewer).
 
@@ -126,7 +129,7 @@ If `REVIEWER_CLI`, `RESEARCHER_CLI` or `CODEX_CLI` / `CLAUDE_CLI` points at your
 | `dev-trio.researcher` | `agy` | `--model <id>` or `-m <id>` (one call), `DEV_TRIO_RESEARCHER_MODEL` env, or `agent-team-models set-role dev-trio.researcher <model>` | `RESEARCHER_CLI` (any model) · `AGY_CLI` (the `agy` model) |
 | `dev-trio.reviewer` | Claude PM: `codex`; Codex PM: `claude` | `--model <id>` or `-m <id>` (one call), `DEV_TRIO_REVIEWER_MODEL` env, or `agent-team-models set-role dev-trio.reviewer <model>` | `REVIEWER_CLI` (any model) · `CODEX_CLI` (the `codex` model) |
 
-Precedence is `--model` > the env var > the role binding > the default. `-m` is its short form. `--model` takes any id from `agent-team-models list`; an unknown id exits 2 before any CLI runs. It works the same through the skills: `/dev-trio:review --model agy "focus"`, `/dev-trio:research --model codex what changed in X?` (for research, only leading `--model`/`-m` options count; in a review focus, put text that mentions `-m` after `--`).
+Precedence is `--model` > the env var > the role binding > the default. `-m` is its short form. `--model` takes any id from `agent-team-models list`; an unknown id exits 2 before any CLI runs. It works the same through the skills: `/dev-trio:review --model agy "focus"`, `/dev-trio:research --model codex what changed in X?` (for research, only leading `--model`/`-m` options count; in a review focus, put text that mentions `-m` after `--`). One difference: `/dev-trio:review` also accepts several ids — a comma list (`-m agy,mymodel`), a repeated `-m`, or `agy`/`claude`/`codex` written after the value (`-m agy codex`) — and dispatches one wrapper call per id, while the wrapper itself takes one model per call and keeps the last `--model` it is given.
 
 ```bash
 ask-reviewer.sh --model agy "second opinion on the parser"   # this call only
@@ -141,7 +144,7 @@ The reviewer's final structured review is written to `<TS>.final.md` natively wh
 
 The result contains `schema_version: 1`, `profile`, `status`, `invocation_rc`, `exit_code`, `error`, `verdict`, `verdict_line`, and `findings` (`blocker`, `major`, `minor` arrays). Missing findings sections are `null` (unknown); empty sections are empty arrays. A successful review accepts one unfenced `## Verdict` immediately followed by `TOKEN — reason`, `TOKEN. reason` or `TOKEN: reason`, with `TOKEN` in `SHIP`, `NEEDS-FIX`, `DISCUSS`. Duplicate headings, unclosed/unsupported code fences, missing/empty native finals, and unknown verdicts fail parsing. Raw logs and earlier runs never supply a fallback verdict.
 
-A parsed review exits **0**, including `NEEDS-FIX` or `DISCUSS`; inspect `verdict` to decide the next action. A parse failure after a successful invocation exits **3** (`status: "parse-failed"`). An invocation failure preserves its original nonzero exit code (`status: "invocation-failed"`). A headless agy run that auto-denied a tool and produced no review also exits **3**, with `status: "permission-denied"`, the targets agy recorded as denied in `denied` (`<kind>(<target>)`, e.g. `command(git rev-parse --show-toplevel)`, the shape of the rule it would take; agy 1.2.9 ignores `unsandboxed(...)` rules, see step 3 below; empty when agy recorded none) and agy's `conversation_ids`; see [Resolve a confirmed agy permission denial](#resolve-a-confirmed-agy-permission-denial). All failure statuses leave `verdict: null`. `error` explains the failure. The reviewer requests `- None.` for empty sections in every language; the parser also accepts `- none` (case-insensitive, optional period) and Korean `- 없음` / `- 없음.`, allowing trailing whitespace on these markers. Other short bullets remain findings, with their text and whitespace preserved.
+A parsed review exits **0**, including `NEEDS-FIX` or `DISCUSS`; inspect `verdict` to decide the next action. A parse failure after a successful invocation exits **3** (`status: "parse-failed"`). An invocation failure preserves its original nonzero exit code (`status: "invocation-failed"`). A headless agy run that auto-denied a tool and produced no review also exits **3**, with `status: "permission-denied"`, the targets agy recorded as denied in `denied` (`<kind>(<target>)`, e.g. `command(git rev-parse --show-toplevel)`, the shape of the rule it would take; agy 1.2.9 ignores `unsandboxed(...)` rules, see step 3 below; empty when agy recorded none) and agy's `conversation_ids`; see [Resolve a confirmed agy permission denial](#resolve-a-confirmed-agy-permission-denial). All failure statuses leave `verdict: null`. `error` explains the failure. The reviewer requests `- None.` for empty sections in every language; the parser also accepts `- none` (case-insensitive, optional period) and Korean `- 없음` / `- 없음.`, allowing trailing ASCII whitespace on these markers. Other short bullets remain findings, with their text and whitespace preserved. The final is read as bytes, so how it parses does not depend on the caller's locale: only ASCII whitespace is whitespace, and a byte that is not UTF-8 is not a read error (a finding that carries one is published with U+FFFD in its place, and the final keeps the byte).
 
 An empty marker and finding bullets in the same severity are contradictory, in either order and even across repeated headings. This fails parsing with an error naming the severity; the verdict and all finding arrays become `null`, and the dashboard reports the failure without counts. Put resolved-finding explanations and positive evidence under `## What I checked`, outside the Findings sections. The final Markdown is preserved unchanged. A `SHIP` verdict alone never clears finding arrays.
 
@@ -156,6 +159,17 @@ A result/receipt I/O failure prints a diagnostic and completes the log with a no
 `DEV_TRIO_REVIEW_PROFILE=spec` explicitly adds `OUT-OF-SCOPE` to the vocabulary. The spec-trio driver sets this profile; update spec-trio alongside dev-trio when using the two plugins together. Other role overrides must follow the selected profile's output contract. Nested dispatches still leave verdict ownership to the parent manifest.
 
 **Reviewing without Codex memories.** With Codex's memories feature enabled in `~/.codex/config.toml`, `codex exec` adds the memory summary from earlier Codex sessions to the review prompt. Pass `--no-memories` (`ask-reviewer.sh --no-memories "focus"` or `/dev-trio:review --no-memories ...`) to run the built-in `codex-no-memories` model instead, which adds `-c features.memories=false`. Setting `DEV_TRIO_REVIEWER_MODEL=codex-no-memories` selects the same model without the flag (and without the checks below). With the flag, `ask-reviewer.sh` exits with rc=2 before starting any CLI when the reviewer role resolves to a model other than `codex` / `codex-no-memories`, or when the models config defines its own `codex-no-memories`.
+
+**Continuing a Codex review session.** `ask-reviewer.sh --model codex --resume-session UUID "focus"` runs `codex exec resume UUID …` instead of a fresh `codex exec`, so the reviewer answers with its earlier turns in memory. (`--model codex` matters under a Codex PM, where the reviewer defaults to Claude.) The prompt is the one a fresh round gets, and the exit codes, the `.final.md`, the `.review.json`, `--summary` and the shape of the run metadata are those of a fresh codex round; the run metadata and the manifest gain one input, described below. A fresh round stays the default: a reviewer that remembers its earlier findings checks them well and looks past what it did not see the first time.
+
+- **The id is yours to supply.** It is the value after `session id: ` in the Codex header of the earlier run's log: the block Codex prints first, right under the wrapper's `=== RESPONSE ===` line, between two `--------` rules. Copy the UUID alone, and take it from that header, not from a later line that merely contains those words. The wrapper does not look a session up, remember one or lock one. It records the id it was given: a `=== RESUME SESSION: … ===` line in the log, and a `resume-session` input in the run metadata and the manifest.
+- **Refused with rc=2 before any CLI starts:** a value that is not a UUID (8-4-4-4-12 hexadecimal digits); a reviewer that resolves to anything but the built-in `codex` or `codex-no-memories` model; a models config that defines its own model under that id; a call made under another wrapper (`MANIFEST_PARENT_TMP` set), where the manifest could not record the session.
+- **Built-in definitions only.** Once those checks pass, the run asks the registry's built-in definitions alone, so a models config edited while it runs changes nothing about it: the command (`REVIEWER_CLI`, then `CODEX_CLI`, then `codex`), the arguments (the built-in ones with `resume UUID` after `exec`), and the native final capture all stay Codex's.
+- **Refused by Codex, as an ordinary failed run:** an id Codex does not know (measured: rc 1, `no rollout found for thread id …`), and a session another process is writing (`already has an active writer`). Start a fresh round by leaving the option out.
+- **One writer at a time.** Close an interactive view of the session before resuming it. Measured with codex-cli 0.171.0: after `/quit` in an interactive Codex that runs through the shared background server, the session stayed locked for 45–60 seconds; one opened with `codex resume --no-daemon UUID` was free at once.
+- **Same checkout.** Measured: a session resumed from another directory runs in the caller's directory under the caller's sandbox policy, not the one it started with. Resume a session only from the checkout it reviewed.
+- **`--no-memories`.** The resumed command carries `-c features.memories=false` as the fresh one does. What that switch does to a turn of a session that already exists has not been measured.
+- **One call.** Use it on a single `ask-reviewer.sh` call. The `/dev-trio:review` skills do not take the option, and an id copied across several reviewers would reach models that refuse it or put two writers on one session.
 
 **Arguments.** Both wrappers read their arguments before loading anything, so `ask-reviewer.sh --help` / `ask-researcher.sh --help` (or `-h`) print usage and exit 0 without starting a CLI or writing a log. A token shaped like an option — `-name` or `--name[=value]`, where the name is a letter followed by letters, digits, `_` or `-` — must be one the wrapper knows; anything else exits **2** before any CLI runs, so a typo such as `--no_memories` never becomes the review focus. Prose that starts with a dash (`"- item"`, `"-What is X?"`, a multi-line `NEED RESEARCH` body) is still the focus or question. A one-word focus or question shaped like an option (`-foo`) needs `--` in front of it: `ask-reviewer.sh -- "--help"`. A mistyped option with trailing whitespace (`"--hlep "`) is not option-shaped and is passed through as text. Each wrapper takes at most one focus/question; a second one, a `--with-*` flag without a path, or `ask-researcher.sh` with no question also exit 2.
 
@@ -224,24 +238,36 @@ claude --plugin-dir ./agent-team-plugins/dev-trio
    ```
    /dev-trio:install-pm
    ```
-   This appends a marked block to `$PWD/CLAUDE.md` between `<!-- BEGIN dev-trio PM policy -->` / `<!-- END dev-trio PM policy -->`. Re-running upgrades in place; safe to run again after plugin updates.
+   This appends a marked block to `$PWD/CLAUDE.md` between `<!-- BEGIN dev-trio PM policy -->` / `<!-- END dev-trio PM policy -->`. Re-running upgrades in place; safe to run again after plugin updates. The block is a copy, so a plugin update does not reach it: after updating to 0.8.68, re-run it in each workspace and start a new session. A block from before 0.8.65 reads the full transcript and resolves PRs by hand; one from before 0.8.66 also trusts a result without comparing its `exit_code` with the wrapper's exit status; one from before 0.8.68 also puts the focus and reviewer questions in double quotes, where the shell still runs `$(...)`.
 
 4. Drive normally. The PM policy tells Claude when to dispatch:
    ```
-   ask-researcher.sh "What's the recommended way to stream tokens with langchain-anthropic 0.3.x?"
-   ask-reviewer.sh "review the new retry logic in src/agent.py — concurrency safety"
+   ask-researcher.sh -- 'What'\''s the recommended way to stream tokens with langchain-anthropic 0.3.x?'
+   ask-reviewer.sh --summary -- 'review the new retry logic in src/agent.py — concurrency safety'
    ```
    `ask-researcher.sh` exits **5** when the researcher CLI exits 0 with nothing but whitespace on stdout (for example, headless agy after soft-denying a tool). It exits **6** when the answer cannot be checked: the temp file cannot be created (the CLI is not run), or the CLI exits 0 but `tee` or the check fails. Treat both as failed research, not as an empty answer.
 
    Or use the wrapping skills:
    ```
    /dev-trio:research <question>
-   /dev-trio:review  [focus] [--with-research <file>] [--with-spec <file>] [--with-context <file>]
+   /dev-trio:review  [focus] [-m <id>[,<id>...]] [--with-research <file>] [--with-spec <file>] [--with-context <file>]
    ```
+
+   Name several reviewers (`-m agy codex`, `-m agy,codex`) and the skill dispatches one `ask-reviewer.sh` call per reviewer in parallel, with the same focus and attachments, and reports the verdicts side by side. The wrapper itself still runs one model per call.
 
    When calling `ask-reviewer.sh` directly, a long focus can be passed as `--focus-file <file>` instead of an argument. That works where a host refuses a computed `"$(cat angles.txt)"` argument, and it needs no shell quoting. `/dev-trio:review` itself takes the focus as text.
 
-   **Reviewers may run without network access** (Codex's sandbox disables it by default), so the PM supplies repository facts. For a PR, resolve the base/head commits with `gh pr view` first and pass them as `--with-context <file>` with a `<merge-base>..<head>` range focus; a bare `"pr 55"` focus leaves a sandboxed reviewer unable to identify the commits. When a reviewer still needs a remote fact it returns a `## NEED CONTEXT` block of read-only commands; the PM runs them, appends the output to the context file, and re-reviews once with every original flag.
+   **Reviewers may run without network access** (Codex's sandbox disables it by default), so the PM supplies repository facts. For a PR, the PM resolves the base/head commits with `pr-context.sh` (below) and passes them as `--with-context <file>` with a `<merge-base>..<head>` range focus; a bare `"pr 55"` focus leaves a sandboxed reviewer unable to identify the commits. When a reviewer still needs a remote fact it returns a `## NEED CONTEXT` block of read-only commands; for a review whose parsed result is `ok` and whose exit status matches the result's `exit_code`, the PM runs them, writes the output to a new context file that starts with a copy of the old one, and re-reviews once with every original flag.
+
+   `pr-context.sh` does that PR resolution in one call. It asks `gh` once, checks that the head and base commits are in this repository, takes their merge base, writes the context file and prints one JSON line with `context_file` and `focus`:
+
+   ```bash
+   pr-context.sh 55        # or '#55', or the PR's URL; --with-context FILE appends a file
+   # {"pr_context_version":1,"number":55,…,"context_file":"/abs/…/pr-55-context-…","focus":"review <merge-base>..<head> (PR #55)"}
+   ask-reviewer.sh --summary --with-context '<context_file>' -- '<focus>'   # values from the JSON, single-quoted
+   ```
+
+   It starts no review and never fetches: a head or base commit that is missing locally ends it with exit 4, what to fetch, and `(pr: 55, missing: head, rc=4)` as the last stderr line (`missing: base`, `missing: head base`). Head and base that share no history here end it with exit 4 and `missing: merge-base`, with nothing to fetch named. A usage error is exit 2 with the `--help` hint as the last line; any other failure it detects is exit 2 with `(pr: 55, failed: <reason>, rc=2)`. A signal, or a tool failing where no check expects it, ends it with that status and no marker. Discard stdout whenever the exit status is not 0. A PR URL must name the repository `gh` selects in this directory. `gh` runs with no timeout of its own, so the caller's time limit bounds the call.
 
 ## Research troubleshooting
 
@@ -399,9 +425,9 @@ stub checks are not evidence of a successful live research call.
 
 | Skill | What it does |
 | :--- | :--- |
-| `/dev-trio:bootstrap` | One-time per session: splits the current tmux pane into 3 and starts the researcher/reviewer dashboards. |
+| `/dev-trio:bootstrap` | Optional, one-time per session: splits the current tmux pane into 3 and starts the researcher/reviewer dashboards. |
 | `/dev-trio:research <question>` | One-shot Antigravity lookup. Streaming output lands in the top-right pane; chat-side surfaces the lead + cited URLs. |
-| `/dev-trio:review [focus] [--with-research <file>] [--with-spec <file>] [--with-context <file>]` | One-shot Codex review (default = git-uncommitted scope). Chat-side surfaces verdict (`SHIP / NEEDS-FIX / DISCUSS`) + Blocker/Major counts. Handles `## NEED RESEARCH` (via Antigravity) and `## NEED CONTEXT` (via the PM's read-only `gh`/`git`) blocks. |
+| `/dev-trio:review [focus] [-m <id>[,<id>...]] [--with-research <file>] [--with-spec <file>] [--with-context <file>]` | One-shot Codex review (default = git-uncommitted scope); several `-m` ids run one review each, in parallel. A `pr N` or PR URL focus is resolved with `pr-context.sh` first; every review runs with `--summary`. Chat-side surfaces verdict (`SHIP / NEEDS-FIX / DISCUSS`) + Blocker/Major counts. Handles `## NEED RESEARCH` (via Antigravity) and `## NEED CONTEXT` (via the PM's read-only `gh`/`git`) blocks. |
 | `/dev-trio:install-pm` | Writes/upgrades the PM orchestration policy in the workspace's `CLAUDE.md` (idempotent, marker-guarded). |
 
 Claude skills carry `disable-model-invocation: true`; Codex skills use
@@ -453,10 +479,30 @@ A research stdin context is recorded there only as its `bytes` and `sha256`,
 so a large context cannot push the file past the dashboard's size bound; the
 manifest keeps its full text.
 A second atomic rewrite of the same file adds `completion`
-(`ended_at`, `exit_code`, `verdict`, `reason`) when the run ends — including on
+(`ended_at`, `exit_code`, `verdict`, `reason`, `timing`) when the run ends — including on
 an abort, published from the wrapper's EXIT trap, so an interrupted run does not
 read as live forever. Unlike the RFC 0004 manifest, this file exists while the
 run is live and is written for nested dispatches too.
+
+`completion.timing` splits the run in whole seconds: `pre_model_s` from the
+wrapper's first line to the model call (argument parsing, the workspace
+snapshot, building the prompt), `model_s` inside the wrapper's one registry
+call (up to and including sampling the transcript's end, just after it
+returns), and
+`post_model_s` from there to just before the completion is written (parsing
+the answer and publishing the result). `started_at` falls
+inside `pre_model_s`: it is stamped once the prompt is built, so the setup
+before that is in `pre_model_s` and not after `started_at`. For research,
+`model_s` also covers capturing and checking the answer. A value is `null` when
+the run never got that far: all three when the run ends before the start mark
+(taken just before the model call), `post_model_s` when it ends after the start
+mark but before the call returns. A run stopped between the start mark and the
+launch therefore records a `model_s` near 0 for a call that never ran. The
+clock is `date +%s`, a wall clock: a step of the system clock during a run
+shifts the values, and one that would be negative is `null`. Each value needs
+its own two readings and is `null` when either failed, so one failed reading
+costs only the values that use it. Run metadata written before this field
+existed has no `timing` key.
 Research completion reasons are `ok` for exit 0, `failed` for a nonzero return,
 and `aborted` for the EXIT-trap backstop. `failed` records the outcome, not a
 diagnosis of permission denial.
@@ -506,6 +552,46 @@ log path out of it and recovers the partial transcript from the log itself, so
 naming the artifacts serves it better than replaying bytes onto a stdout it may
 not have captured. `result:` is absent because no review exists.
 
+**`--summary`.** With `ask-reviewer.sh --summary`, stdout carries one JSON
+document on one line instead of the transcript replay (median 498 KB in local
+run logs). The exit code, stderr, receipt, manifest, `*.review.json` and
+`*.final.md` are what the same run writes without the flag.
+
+```json
+{"summary_version": 1, "exit_code": 0, "model": "codex",
+ "paths": {"log": "…", "final": "…", "result": "…"},
+ "result": {"…": "the published *.review.json, as it is"},
+ "final_text": "## Verdict\nSHIP — …", "final_truncated": false, "error": null}
+```
+
+- `result` is the published review result unchanged, so its fields keep their
+  meaning (a `null` `findings.*` is unknown, not zero). Read the verdict and the
+  counts from it once the process's exit status matches `result.exit_code`.
+- `final_text` is the `*.final.md` text only when `result.status` is `ok` and
+  the text is at most 64 KiB; otherwise it is `null`, and `final_truncated` is
+  `true` when the size was the reason. A failed run's final is not a review.
+  The text is jq's reading of the file: a byte that is not UTF-8 arrives as
+  U+FFFD, and the file at `paths.final` keeps the bytes.
+- A run whose result could not be written has `result: null`,
+  `paths.result: null` and `error: "result-write-failed: <step>"`.
+- If the document cannot be rendered — an `ok` result whose final is no longer
+  a readable regular file counts — stdout is the fixed
+  `{"summary_version":1,"exit_code":N,"result":null,"final_text":null,"error":"summary-unavailable"}`.
+  `N` is the exit code, or `null` if the wrapper's own code is not an integer.
+  Neither case, nor a stdout with no reader, changes the exit code.
+- `exit_code` is the code the wrapper was about to exit with when it wrote the
+  document. The process status is the authority: a wrapper killed after that
+  point (a stderr with no reader) exits differently.
+- Stdout is empty for a usage error, a setup failure before the model call, and
+  a signal during the call. `--help` still prints the usage.
+- The one stderr difference: when the log could not be opened, the transcript
+  went to a private temp file and, with no replay, that file is the only copy.
+  It is kept even after a published review, and stderr names it once at exit,
+  after the artifact line. So read the paths from the last line that starts with
+  `(log:`, not from the last line of stderr. A run whose result could not be
+  written has no such line: its paths are in the
+  `[ask-reviewer] result write failed: <step> (log: …, rc=…)` line.
+
 **Researcher answer.** `researcher-<TS>-<PID>.final.md` holds the answer on its own,
 captured by `registry_run_answer`: the model's own last message when it defines
 `final_args`, otherwise that function's existing copy of stdout — stdout alone,
@@ -516,9 +602,14 @@ injects the answer.
 
 Capture lives in the library because only there is the CLI's own exit status
 still in hand. A caller sees one number and cannot tell a CLI that chose to
-exit 5 from the library judging stdout empty. The exit codes: the model's own,
-which an artifact on disk never promotes; **5** when it exits 0 leaving no
-answer; **6** when the answer could not be captured or inspected. Passing no
+exit 5 from the library judging stdout empty. Which of the two captures applies
+is read once, before the model starts, and holds for the run even if the models
+config is edited while it runs. The exit codes: **3** when that cannot be read,
+or a native model's final_args has no `{final}` (in its definition, or after a
+config edit), and the model was not
+started (the run's log and metadata may already exist); the model's own, which
+an artifact on disk never promotes; **5** when it exits 0 leaving no answer;
+**6** when the answer could not be captured or inspected. Passing no
 answer path keeps the previous stdout-only behaviour, which is what
 debate-conductor's generator and critic use.
 
@@ -528,6 +619,10 @@ debate-conductor's generator and critic use.
 2. tmux window option `@team-name` (set by `bootstrap`)
 3. tmux session name
 4. `default`
+
+Outside tmux, in a herdr tab, steps 2 and 3 are replaced by the tab:
+`HERDR_TAB_ID` `w6:t2` → `herdr-w6-t2`. These runs used to land in `default`;
+see [Team namespaces](../README.md#team-namespaces) for what moves on upgrade.
 
 Override the log root with `DEV_TRIO_LOG_DIR=/path/to/logs`. The wrappers create
 missing log directories with private permissions. An existing team log directory
@@ -559,6 +654,137 @@ example, `/private/tmp` when the requested path uses macOS `/tmp`). An unclean
 termination can leave private `*.manifest.json.tmp.*`, `*.run.json.tmp.*`, or
 `review-receipt.*.tmp.*` staging files there; remove them after confirming that
 the run is no longer active.
+
+## Review ledger
+
+`review-ledger.sh` keeps the review runs you choose as private, immutable records, filed
+under a named thread and a round number. With them, "what did past reviews say about this
+file?" is a text lookup, and the per-round table of verdicts and counts is printed instead
+of written by hand. It stores records and nothing else: which findings are fresh, which
+unit they land in and which fix caused them stay your count.
+
+```bash
+export DEV_TRIO_LOG_DIR="$HOME/.dev-trio/log"   # the wrapper's run files, kept, outside the checkout
+out=$(mktemp -d) || exit   # private (0700); it follows TMPDIR, which must be outside the checkout
+ask-reviewer.sh --summary -- 'focus' > "$out/summary.json" 2> "$out/review.err"; status=$?
+review-ledger.sh open auth-rework-code --title 'Code review of the auth rework'
+review-ledger.sh record --thread auth-rework-code --round 1 --summary "$out/summary.json" --exit-status "$status" &&
+  rm -r "$out"             # only when the record exists
+review-ledger.sh show --thread auth-rework-code
+review-ledger.sh recall -- 'src/agent.py'
+```
+
+The summary can hold the reviewer's whole final message, and your shell creates both files
+before the wrapper can set a umask of its own. Send them to a private directory outside the
+checkout, where `git add -A` cannot pick them up. Delete them only after `record` has
+succeeded: when it fails, `$out/summary.json` is what you retry with. Without
+`DEV_TRIO_LOG_DIR` the wrapper writes its transcript, final and result under
+`$PWD/.dev-trio/log`, which only a repository with an ignore rule for it (this one has
+`.dev-trio/log/`) keeps out of `git add -A`. Keep that directory for as long as you want a
+record's `paths.log` to lead somewhere.
+
+| Command | What it does |
+|---|---|
+| `open <thread> [--title TEXT]` | Opens a thread: one review loop, such as the plan gate of a change or its code review. A name is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter or a digit. Opening an open thread changes nothing. This is the only command that creates a ledger |
+| `record --thread T --round N --summary PATH --exit-status S` | Records one `ask-reviewer.sh --summary` call. `PATH` holds that call's stdout and nothing else; `S` is the exit status you saw. Prints the record id. Recording the same summary again under the same thread and round changes nothing |
+| `void --thread T --record ID --reason TEXT` | Takes a record out of `recall`. The reason is 1 to 1,000 characters. `show --thread` still lists it with its counts, flagged `void`, and the record file is not touched |
+| `show` | The open threads, each with the number of record files it holds (void ones included), then anything else in the ledger directory |
+| `show --thread T` | One row per record, by round: record id, model, verdict (or the status of a failed attempt), Blocker / Major / Minor counts (`?` for a section the review did not have, `-` for a failed attempt) and flags (`void`, `duplicate-source`); then damaged files and leftovers |
+| `show --thread T --record ID` | One JSON object: `{"record": {…}, "void": {…}}`, with `void` `null` when the record is not void |
+| `recall [--thread T] [--include-void] -- TEXT` | Every stored finding that contains `TEXT` (literal, case-sensitive), each on one line with thread, round, record id, model and position (`B1`, `M3`, `m1`). The last line says what was searched |
+
+Rows and lines are tab-separated. Every command takes `--ledger-dir PATH`.
+
+**What a record is.** The wrapper prints its summary only after it has published the result
+and read it back, and it then exits with the result's `exit_code`. So `record` needs two
+things that agree: the summary, and the exit status of the call. When they differ, the call
+did not end the way its summary says (a wrapper killed after printing it, for example) and
+nothing is recorded. A failed attempt (`parse-failed`, `invocation-failed`,
+`permission-denied`) is recorded with its status and never contributes findings. The ledger
+opens none of the run's own files, so a record can be made, and made again, after the log
+directory is gone.
+
+**Where it is.** `--ledger-dir PATH`, else `DEV_TRIO_LEDGER_DIR` (absolute), else
+`.dev-trio/ledger` in this repository's **main** worktree, so every linked worktree shares
+one ledger and it outlives them.
+
+```
+<ledger>/.gitignore                         # one line: *
+<ledger>/<thread>/thread.json
+<ledger>/<thread>/<record_id>.record.json   # record_id = <run stem>.<12 hex digits>
+<ledger>/<thread>/<record_id>.void.json
+```
+
+**Privacy.** The ledger holds review text, so its directories get the checks a log
+directory gets (owner, group and other write on every ancestor, and on macOS the ACL
+check), and each must be yours with permission bits `0700`; a setgid bit inherited from the
+parent directory is not looked at. A directory that fails is refused with the `chmod` to
+run; nothing is repaired for you. Under a Linux default ACL the first `open` can
+create the ledger directory group-writable and then refuse it, leaving it empty: run the
+`chmod 700` and `open` again. Files are `0600` whatever your umask. The
+`.gitignore` keeps the ledger out of `git add -A` in a repository whose own ignore file
+does not mention it; it must stay a regular file holding `*`.
+
+**Exit codes.** 0 done, a repeat that changed nothing included. 1 a file-system error: run
+the same command again. 2 usage, an unsupported platform, a thread or record that is not
+there, a ledger that is missing or not private. A thread whose `thread.json` is missing or
+damaged is not open: `record`, `void`, `show --thread` and `recall --thread` exit 2 when
+given that thread, while `open` finishes a missing one and refuses a damaged one with exit 4. 3 the summary cannot be recorded, or a read
+was incomplete: `show` and `recall` print what they could read, name each damaged file and
+each directory they did not read on stderr, and exit 3, so an empty answer with exit 0
+means the whole ledger was searched. 4 the file that is already there is damaged, or is
+another record.
+
+**Repairs, all by hand.**
+
+- A damaged file (cut short, edited, or copied in from another thread) is named and never
+  used or overwritten. Move it out of the ledger, then put back what it held:
+  - a damaged `*.record.json`: run `record` again with the summary;
+  - a damaged `*.void.json`: its record is named as well ("its void marker is damaged"),
+    and that record is sound. Leave it in place, move only the marker out, and run `void`
+    again for the record, with the old reason if you can still read it. Until you do, the
+    record is back in `recall`;
+  - a damaged `thread.json`: run `open` again for the thread, with its title.
+- A thread directory with no `thread.json` (an `open` that was killed): run `open` again.
+- A leftover `*.tmp`: delete it. No command reads one.
+- A record under the wrong round: `void` it and record it again under the right one. Until
+  then both are flagged `duplicate-source`.
+- Undo a `void`: delete its `.void.json`.
+
+**Limits.**
+
+- A summary written or edited by hand is recorded like any other, and `--exit-status` is
+  your statement: the ledger cannot see the process. When a reviewer's own exit status
+  equals the status the wrapper's death gives (137, 143, 130), the pair still agrees; what
+  is recorded then is a failed attempt, which is what the call was.
+- A run made without `--summary`, or whose stdout was not kept apart from stderr, cannot be
+  recorded. The review skills share one output file for both; cut the line that starts with
+  `{"summary_version":1` into a file of its own first.
+- The record holds the result, the model and the three paths. It does not hold the focus,
+  the attachments or the final's text; `paths.log` and `paths.final` point at them while
+  the log directory lasts.
+- The tool names every file and directory of a ledger, and one that is renamed by hand is
+  outside what it promises. A record or a void marker renamed in case only is reported as
+  damaged, and `show` lists what it does not recognize; nothing more is promised for a
+  ledger that was rearranged by hand.
+- `record` and `void` look at the thread directory before and after the directory checks.
+  If you move or replace that directory later, while the command is still running, the
+  file can land in the replacement. Nobody else can do that: the directory is yours alone.
+- A title, a void reason and the text given to `recall` are read as UTF-8.
+- A command whose stdout cannot be written is exit 1. `--help` is the exception: printed to
+  a stdout that is open but not writable, it is Python's own exit 120. A closed stdout
+  is seen only if it reaches the program closed: uutils `env` (Ubuntu 26.04's
+  `/usr/bin/env`, which the script's first line runs) reopens it on `/dev/null`, so the
+  command runs, its output is discarded and it exits as it would with stdout open (0 when it
+  succeeds). Run it as `bash review-ledger.sh`
+  there to keep the refusal.
+- The round number is your label. Nothing checks it.
+- Nothing is fsynced, as nothing is in the wrappers' own files. A file a crash cut short is
+  reported as damaged.
+- `show` and `recall` check the owner and mode of the directories they read, and not their
+  ACL entries; that check runs when a command writes.
+- An ignore rule does not untrack: ledger files someone force-added to a repository stay
+  tracked.
 
 ## Live dashboard
 
@@ -614,6 +840,20 @@ tail -F .dev-trio/log/${AGENT_TEAM:-default}/latest-researcher.log
 tail -F .dev-trio/log/${AGENT_TEAM:-default}/latest-reviewer.log
 ```
 
+`default` is the team only when nothing else names one: inside a tmux layout or
+a herdr tab, use the directory the wrapper prints when it starts.
+
+**In herdr** there is no layout command yet. Create a pane in the tab the PM
+runs in, with the same checkout as its working directory, and start the
+dashboard there by the absolute path of dev-trio's `bin/dashboard.sh`
+(the directory `ask-reviewer.sh` is in) followed by `reviewer` or
+`researcher`. A bare `dashboard.sh` is not enough: a new pane's shell does not
+have the plugin's `bin/` on `PATH`, and ralph-trio ships a `dashboard.sh` of
+its own. A pane created in the same tab has the same `HERDR_TAB_ID`, so the
+dashboard follows the team the wrappers write to. `AGENT_TEAM` or
+`DEV_TRIO_LOG_DIR` exported only in the PM's shell are not inherited by a new
+pane; set them there too.
+
 The wrapper scripts print both the dashboard command and the raw `tail -F` hint to stderr when they start.
 
 ## Layout commands
@@ -655,6 +895,8 @@ dev-trio/
 ├── bin/                       # on plugin PATH while active
 │   ├── ask-researcher.sh             # Researcher wrapper
 │   ├── ask-reviewer.sh           # Reviewer wrapper
+│   ├── pr-context.sh          # PR → review range + context file (gh, no fetch)
+│   ├── review-ledger.sh       # review runs kept as private records, by thread and round
 │   ├── agent-team-models.sh   # shared model-registry CLI (vendored)
 │   ├── dashboard.sh           # live dashboard (researcher|reviewer)
 │   ├── team-layout.sh         # tmux 3-pane splitter
@@ -663,6 +905,8 @@ dev-trio/
 │   ├── manifest.sh            # RFC 0004 run-manifest helper (byte-identical copy of ralph-trio's)
 │   ├── registry.sh            # shared model registry + runner (vendored)
 │   ├── host.sh                # host defaults and CLI/login checks
+│   ├── ledger-helpers.sh      # the shell functions review_ledger.py calls
+│   ├── review_ledger.py       # the review ledger's logic
 │   ├── pm.md                  # Claude PM policy
 │   ├── pm-codex.md            # Codex PM policy
 │   └── roles/

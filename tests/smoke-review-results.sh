@@ -31,6 +31,13 @@ no_match_tree() { ! grep -rq "$1" "$2"; }
 no_runstate_begin() { ! runstate_begin "$1" channel=reviewer wrapper=ask-reviewer.sh 2>/dev/null; }
 no_runstate_complete() { ! runstate_complete "$1" exit_code=0 2>/dev/null; }
 no_runstate_read() { ! runstate_read "$1" >/dev/null 2>&1; }
+# completion.timing shapes (dev-trio/lib/runstate.sh). Each names all three
+# keys, so a missing key and a null value are told apart.
+TIMING_SECONDS='type == "number" and . >= 0 and floor == .'
+TIMING_KEYS='(.completion.timing | keys) == ["model_s", "post_model_s", "pre_model_s"]'
+TIMING_ALL="$TIMING_KEYS and (.completion.timing | all(.[]; $TIMING_SECONDS))"
+TIMING_NO_POST="$TIMING_KEYS and .completion.timing.post_model_s == null and (.completion.timing | [.pre_model_s, .model_s] | all(.[]; $TIMING_SECONDS))"
+TIMING_NONE='.completion.timing == {pre_model_s: null, model_s: null, post_model_s: null}'
 fixture() {
   printf '## Verdict\n%s\n\n## Findings\n\n### Blocker\n- 없음.\n\n### Major\n- None.\n\n### Minor / Nit\n- 없음\n' "$1" > "$TMP/review.md"
 }
@@ -423,8 +430,12 @@ INVOKE_ENV=(
   CODEX_CLI="$TMP/reviewer" CLAUDE_CLI="$TMP/reviewer"
   TEST_REVIEW_FILE="$TMP/review.md"
 )
+# INVOKE_ARGS are wrapper options for every invoke (empty unless a section sets
+# them, e.g. --summary).
+INVOKE_ARGS=()
 invoke() {
-  env "${INVOKE_ENV[@]}" "$@" "$ROOT/dev-trio/bin/ask-reviewer.sh" 'fixture review'
+  env "${INVOKE_ENV[@]}" "$@" "$ROOT/dev-trio/bin/ask-reviewer.sh" \
+    ${INVOKE_ARGS[@]+"${INVOKE_ARGS[@]}"} 'fixture review'
 }
 run_review() {
   local expected="$1" rc=0; shift
@@ -688,6 +699,7 @@ for invocation_rc in 0 7; do
   check 'artifact failure warns about the incomplete log' grep -q 'final log append failed' "$TMP/io.err"
   check 'artifact failure retains its completion reason' json_is "${failed_log%.log}.run.json" \
     ".completion.exit_code==$expected_rc and .completion.verdict==null and .completion.reason==\"result-write-failed\""
+  check 'artifact failure still times the run' json_is "${failed_log%.log}.run.json" "$TIMING_ALL"
 done
 
 # Swapping the pathname after capture must not retarget the held END descriptor.
@@ -992,6 +1004,10 @@ for interrupt_signal in TERM INT; do
     test "$interrupted_rc" -eq "$expected_rc"
   check "an interrupted run records an aborted completion ($interrupt_signal)" \
     json_is "${interrupted_log%.log}.run.json" ".completion.reason==\"aborted\" and .completion.exit_code==$expected_rc"
+  # The signal is recorded while the call runs, the call comes back, and only
+  # then does the wrapper exit: both marks exist when the abort is published.
+  check "an interrupted run times the call that came back ($interrupt_signal)" \
+    json_is "${interrupted_log%.log}.run.json" "$TIMING_ALL"
   check "an interrupted run publishes no review ($interrupt_signal)" \
     test ! -f "${interrupted_log%.log}.review.json"
   check "an interrupted run names its artifacts ($interrupt_signal)" \
@@ -1043,6 +1059,101 @@ oob2_log="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.
 check 'interrupted swap was exercised' test -d "$oob2_log"
 rmdir "$oob2_log"
 mv "$oob2_log.saved" "$oob2_log"
+fixture 'SHIP — leaked descendant'
+
+# #258: no variable inherited from the caller names a file for the EXIT cleanup.
+# A caller's environment can hold any name the cleanup reads, and a model's
+# env_command can name any variable, so two things are pinned: a caller's file
+# under such a name survives each way of ending a run tried here, and dispatch
+# still reads an env_command name as the caller set it (initializing the old
+# names would have cleared it).
+# The env_command guards come first and pass on the unchanged wrapper, so a
+# baseline run that fails afterwards fails on a preservation check, not on setup.
+mkdir -p "$TMP/own258"
+fixture 'SHIP — env_command override'
+for own258_name in RESULT_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP; do
+  rm -f "$TMP/own258/ran-override" "$TMP/own258/ran-fallback"
+  # Written afresh for each name: the override path is itself what the variable
+  # names, and the wrapper under test may remove it.
+  for own258_role in override fallback; do
+    cat > "$TMP/own258/$own258_role" <<STUB
+#!/usr/bin/env bash
+cat > /dev/null
+: > "$TMP/own258/ran-$own258_role"
+cat "$TMP/review.md"
+STUB
+    chmod +x "$TMP/own258/$own258_role"
+  done
+  printf '{"models":{"own258":{"command":"%s","env_command":"%s","prompt_via":"stdin","args":[]}}}\n' \
+    "$TMP/own258/fallback" "$own258_name" > "$TMP/own258/models.json"
+  own258_rc=0
+  invoke AGENT_TEAM_MODELS_CONFIG="$TMP/own258/models.json" DEV_TRIO_REVIEWER_MODEL=own258 \
+    "$own258_name=$TMP/own258/override" > "$TMP/own258/guard.out" 2> "$TMP/wrapper.err" || own258_rc=$?
+  check "an env_command named $own258_name still selects its override (rc $own258_rc)" test "$own258_rc" -eq 0
+  check "an env_command named $own258_name runs the override" test -e "$TMP/own258/ran-override"
+  check "an env_command named $own258_name does not run the fallback" test ! -e "$TMP/own258/ran-fallback"
+done
+fixture 'SHIP — caller files kept'
+OWN258_NAMES='RESULT_TMP LATEST_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP OWN_RESULT_TMP OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT OWN_TRANSCRIPT_SNAP'
+own258_seed() {
+  rm -rf "$TMP/own258/files"
+  mkdir "$TMP/own258/files"
+  OWN258_ENV=()
+  for own258_name in $OWN258_NAMES; do
+    printf 'caller\n' > "$TMP/own258/files/$own258_name"
+    OWN258_ENV+=("$own258_name=$TMP/own258/files/$own258_name")
+  done
+  printf 'caller\n' > "$TMP/own258/files/RESULT_TMP.denied"
+  printf 'caller\n' > "$TMP/own258/files/OWN_RESULT_TMP.denied"
+}
+own258_kept() {
+  local own258_file
+  for own258_file in $OWN258_NAMES RESULT_TMP.denied OWN_RESULT_TMP.denied; do
+    check "#258 a caller's $own258_file survives $1" grep -qx caller "$TMP/own258/files/$own258_file"
+  done
+}
+# The directory the caller's files sit in, matched literally in a stderr file.
+# Only grep's "no match" passes: a missing file or a read error is not "names no
+# caller file".
+own258_unnamed() {
+  local own258_grep_rc=0
+  [ -f "$1" ] || return 1
+  grep -qF -- "$TMP/own258/files" "$1" || own258_grep_rc=$?
+  [ "$own258_grep_rc" -eq 1 ]
+}
+
+# TERM while the model call runs.
+own258_seed
+interrupt_review TERM "${OWN258_ENV[@]}"
+check '258 setup: the stub was running when signalled' test "$interrupted_ready" -eq 1
+check '258 setup: the run exits on the signal' test "$interrupted_rc" -eq 143
+own258_kept 'a signal during the model call'
+check '#258 stderr names no caller file after a signal' own258_unnamed "$TMP/interrupted.err"
+
+# A run that completes, on a native-final model and on one whose final is
+# synthesized from the transcript.
+for own258_model in codex claude; do
+  own258_seed
+  own258_rc=0
+  invoke "${OWN258_ENV[@]}" DEV_TRIO_REVIEWER_MODEL="$own258_model" \
+    > "$TMP/own258/done.out" 2> "$TMP/wrapper.err" || own258_rc=$?
+  check "258 setup: a $own258_model run completes" test "$own258_rc" -eq 0
+  own258_kept "a completed $own258_model run"
+done
+
+# A run that ends in manifest_init, before the first latest-* link is made.
+mkdir "$TMP/own258/mktemp-shim"
+printf '#!/bin/sh\ncase "$*" in *".manifest.json.tmp."*) exit 1 ;; esac\nexec %s "$@"\n' \
+  "$(command -v mktemp)" > "$TMP/own258/mktemp-shim/mktemp"
+chmod +x "$TMP/own258/mktemp-shim/mktemp"
+own258_seed
+own258_rc=0
+invoke "${OWN258_ENV[@]}" PATH="$TMP/own258/mktemp-shim:$PATH" DEV_TRIO_LOG_DIR="$TMP/own258/log" \
+  > "$TMP/own258/early.out" 2> "$TMP/wrapper.err" || own258_rc=$?
+check '258 setup: the run fails' test "$own258_rc" -ne 0
+check '258 setup: it fails in manifest_init' grep -q 'manifest_init: cannot create' "$TMP/wrapper.err"
+own258_kept 'a run that ends in manifest_init'
+check '#258 stderr names no caller file after an early failure' own258_unnamed "$TMP/wrapper.err"
 fixture 'SHIP — leaked descendant'
 
 # An ordinary run pays nothing for the bound — the failure mode the first
@@ -1105,9 +1216,32 @@ check 'metadata binds its own artifacts' json_is "$RUN" \
   ".log_path==\"$LOG\" and .result_path==\"$RESULT\" and .final_path==\"$FINAL\""
 check 'metadata records completion once the run ends' json_is "$RUN" \
   '.completion.exit_code==0 and .completion.verdict=="SHIP" and .completion.reason=="ok"'
+check 'a finished run records the time before, in and after the model call' json_is "$RUN" "$TIMING_ALL"
 check 'standalone run is not marked nested' json_is "$RUN" '.nested==false'
 check 'metadata carries the focus it was given' json_is "$RUN" \
   '(.inputs|map(select(.kind=="focus"))|length)==1'
+
+# model_s is the time inside the model call. A 1.2 s call crosses at least one
+# whole-second boundary, so it reads 1 or more however the clock falls.
+cat > "$TMP/pausing-reviewer" <<'STUB'
+#!/usr/bin/env bash
+sleep 1.2
+exec "$PAUSING_REVIEWER" "$@"
+STUB
+chmod +x "$TMP/pausing-reviewer"
+fixture 'SHIP — timed run'
+run_review 0 CODEX_CLI="$TMP/pausing-reviewer" PAUSING_REVIEWER="$TMP/reviewer"
+TIMED_RUN="${LOG%.log}.run.json"
+check 'time spent in the model call is counted as model time' json_is "$TIMED_RUN" \
+  "$TIMING_ALL and .completion.timing.model_s >= 1"
+# The clock is the epoch, not Bash's SECONDS, which the caller controls: an
+# inherited value (large or negative) changes nothing.
+for inherited_seconds in 100000 -100; do
+  fixture "SHIP — inherited SECONDS=$inherited_seconds"
+  run_review 0 SECONDS="$inherited_seconds"
+  check "an inherited SECONDS=$inherited_seconds leaves the timing whole" json_is "${LOG%.log}.run.json" \
+    "$TIMING_ALL and .completion.timing.pre_model_s < 1000"
+done
 
 # A nested dispatch emits no manifest by contract, but the dashboard still has
 # to be able to describe it — so it does emit run metadata.
@@ -1132,6 +1266,22 @@ check 'completing a run with no metadata fails' \
   no_runstate_complete "$TMP/log/review-test/orphan-20000101-000000-1.log"
 check 'failed completion invents no metadata' \
   test ! -e "$TMP/log/review-test/orphan-20000101-000000-1.run.json"
+# completion.timing at the function: what a caller with no marks publishes, and
+# that a bad timing value costs only itself, never the completion.
+UNMARKED="$TMP/log/review-test/unmarked-20000101-000000-1.log"
+runstate_begin "$UNMARKED" channel=reviewer wrapper=ask-reviewer.sh
+runstate_complete "$UNMARKED" exit_code=4 reason=failed
+check 'a completion with no timing arguments has three null timings' \
+  json_is "${UNMARKED%.log}.run.json" "$TIMING_NONE and .completion.exit_code==4"
+BADTIME="$TMP/log/review-test/badtime-20000101-000000-1.log"
+runstate_begin "$BADTIME" channel=reviewer wrapper=ask-reviewer.sh
+check 'a bad timing value does not fail the completion' \
+  runstate_complete "$BADTIME" exit_code=0 pre_model_s=3 model_s=abc post_model_s=-1
+check 'a bad timing value is published as null beside the good one' \
+  json_is "${BADTIME%.log}.run.json" \
+  '.completion.exit_code==0 and .completion.timing == {pre_model_s: 3, model_s: null, post_model_s: null}'
+check 'metadata with null timings is readable' runstate_read "${BADTIME%.log}.run.json" >/dev/null
+check 'metadata with timings from a real run is readable' runstate_read "$TIMED_RUN" >/dev/null
 # Malformed metadata yields nothing at all — never a half-populated frame.
 for bad in '{"schema_version": 1, "chan' '' '[]' '{"schema_version":2}'; do
   printf '%s' "$bad" > "$TMP/bad.run.json"
@@ -1182,6 +1332,7 @@ check 'callers receive the answer on stdout' grep -q 'loader resolves the role' 
 check 'callers do not receive diagnostics as an answer' no_match 'Ripgrep not found' "$TMP/research.out"
 check 'research metadata describes the channel' json_is "$AGY_RUN" \
   '.channel=="researcher" and .role=="researcher" and .completion.exit_code==0'
+check 'a finished research run records all three timings' json_is "$AGY_RUN" "$TIMING_ALL"
 check 'research metadata has no review result' json_is "$AGY_RUN" '.result_path==null'
 research_dashboard
 check 'research dashboard shows the lead' grep -q 'loader resolves the role' "$TMP/dashboard.out"
@@ -1239,7 +1390,11 @@ cat > "$TMP/slow-researcher" <<'STUB'
 sleep 30
 STUB
 chmod +x "$TMP/slow-researcher"
+# The marks are inherited too. An end mark that survived would give this run
+# a post_model_s it never had (and a negative model_s, published as null), and
+# a surviving RUN_MODEL_RETURNED would cost it the model_s it has.
 env -u DEV_TRIO_RESEARCHER_MODEL -u RESEARCHER_CLI -u AGY_CLI \
+  RUN_MODEL_T0=1 RUN_MODEL_T1=1 RUN_MODEL_RETURNED=1 \
   AGENT_TEAM=review-test TMUX='' DEV_TRIO_LOG_DIR="$TMP/log" \
   AGY_CLI="$TMP/slow-researcher" RESEARCH_STARTED="$TMP/started" \
   "$ROOT/dev-trio/bin/ask-researcher.sh" 'aborted question' \
@@ -1255,8 +1410,117 @@ ABORTED_RUN="${ABORTED_RUN%.log}.run.json"
 check 'aborted run publishes a completion' json_is "$ABORTED_RUN" '.completion != null'
 check 'aborted run is recorded as aborted' json_is "$ABORTED_RUN" '.completion.reason=="aborted"'
 check 'aborted run records the signal exit code' json_is "$ABORTED_RUN" '.completion.exit_code==143'
+# The research wrapper exits from its signal trap while the call is still
+# running: the start mark exists, the end mark does not.
+check 'aborted run times the call up to the abort, and nothing after it' \
+  json_is "$ABORTED_RUN" "$TIMING_NO_POST"
 research_dashboard
 check 'aborted run is not reported as still running' no_match 'no completion recorded' "$TMP/dashboard.out"
+
+# A run that ends after its metadata exists but before the model call: the
+# latest link cannot be made, errexit ends the wrapper, and the EXIT trap
+# publishes the completion with no timing.
+mkdir "$TMP/latest-ln-shim"
+cat > "$TMP/latest-ln-shim/ln" <<'SHIM'
+#!/bin/sh
+case "$*" in *"/.latest-"*) exit 1 ;; esac
+exec /bin/ln "$@"
+SHIM
+chmod +x "$TMP/latest-ln-shim/ln"
+fixture 'SHIP — never reached'
+premodel_rc=0
+invoke PATH="$TMP/latest-ln-shim:$PATH" DEV_TRIO_LOG_DIR="$TMP/premodel-log" \
+  > "$TMP/premodel.out" 2> "$TMP/premodel.err" || premodel_rc=$?
+PREMODEL_RUN=$(find "$TMP/premodel-log" -name 'reviewer-*.run.json')
+check 'a run that fails before the model call exits nonzero' test "$premodel_rc" -ne 0
+check 'a run that fails before the model call has one metadata file' \
+  test "$(printf '%s\n' "$PREMODEL_RUN" | grep -c .)" -eq 1
+check 'a run that fails before the model call publishes no timing' json_is "$PREMODEL_RUN" \
+  "$TIMING_NONE and .completion.reason==\"aborted\" and .completion.exit_code==$premodel_rc"
+
+# A BASH_ENV that unsets SECONDS changes nothing: it is not the clock.
+printf 'unset SECONDS\n' > "$TMP/unset-seconds.sh"
+help_without_seconds() { env BASH_ENV="$TMP/unset-seconds.sh" "$ROOT/dev-trio/bin/$1" --help > /dev/null; }
+for wrapper in ask-reviewer.sh ask-researcher.sh; do
+  check "an unset SECONDS leaves --help working ($wrapper)" help_without_seconds "$wrapper"
+done
+fixture 'SHIP — unset SECONDS'
+run_review 0 BASH_ENV="$TMP/unset-seconds.sh"
+check 'an unset SECONDS leaves the timing whole' json_is "${LOG%.log}.run.json" "$TIMING_ALL"
+
+# A clock that cannot be read costs the timing, nothing else: only `date +%s`
+# fails here, so the other timestamps are still written.
+REAL_DATE=$(command -v date)
+mkdir "$TMP/clockless-shim"
+cat > "$TMP/clockless-shim/date" <<SHIM
+#!/bin/sh
+[ "\${1:-}" != +%s ] || exit 1
+exec "$REAL_DATE" "\$@"
+SHIM
+chmod +x "$TMP/clockless-shim/date"
+fixture 'SHIP — no clock'
+run_review 0 PATH="$TMP/clockless-shim:$PATH"
+check 'a run with no clock still records its completion' json_is "${LOG%.log}.run.json" \
+  "$TIMING_NONE and .completion.reason==\"ok\" and .completion.exit_code==0"
+
+# Each mark runs `date`, so where a mark sits decides what happens while that
+# `date` runs. This shim acts on the Nth `date +%s` of a review: 1 is the
+# wrapper's baseline, 2 the start mark, 3 the end mark.
+mkdir "$TMP/acting-clock"
+cat > "$TMP/acting-clock/date" <<'SHIM'
+#!/bin/sh
+if [ "${1:-}" = +%s ]; then
+  n=$(( $(cat "$CLOCK_COUNT" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$CLOCK_COUNT"
+  if [ "$n" = "$CLOCK_ACT_AT" ]; then
+    case "$CLOCK_ACT" in
+      term)
+        i=0
+        while [ ! -s "$CLOCK_PIDFILE" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        kill -TERM "$(cat "$CLOCK_PIDFILE")"
+        sleep 0.3 ;;
+      late) printf 'LATE-CLOCK-BYTES\n' >&8 ;;
+    esac
+  fi
+fi
+exec "$CLOCK_REAL_DATE" "$@"
+SHIM
+chmod +x "$TMP/acting-clock/date"
+cat > "$TMP/marking-reviewer" <<'STUB'
+#!/usr/bin/env bash
+: > "$MODEL_RAN"
+exec "$MARKED_REVIEWER" "$@"
+STUB
+chmod +x "$TMP/marking-reviewer"
+
+# A TERM during the start mark ends the run before the model is launched: the
+# mark is taken before the traps that only record a signal.
+fixture 'SHIP — cancelled at the start mark'
+rm -f "$TMP/clock-count" "$TMP/clock-pid" "$TMP/model-ran"
+env "${INVOKE_ENV[@]}" PATH="$TMP/acting-clock:$PATH" CLOCK_REAL_DATE="$REAL_DATE" \
+  CLOCK_COUNT="$TMP/clock-count" CLOCK_ACT_AT=2 CLOCK_ACT=term CLOCK_PIDFILE="$TMP/clock-pid" \
+  CODEX_CLI="$TMP/marking-reviewer" MARKED_REVIEWER="$TMP/reviewer" MODEL_RAN="$TMP/model-ran" \
+  DEV_TRIO_LOG_DIR="$TMP/cancel-log" \
+  "$ROOT/dev-trio/bin/ask-reviewer.sh" 'fixture review' > "$TMP/cancel.out" 2> "$TMP/cancel.err" &
+cancel_pid=$!
+echo "$cancel_pid" > "$TMP/clock-pid"
+cancel_rc=0
+wait "$cancel_pid" || cancel_rc=$?
+check 'a TERM during the start mark exits 143' test "$cancel_rc" -eq 143
+check 'a TERM during the start mark launches no model' test ! -e "$TMP/model-ran"
+check 'a TERM during the start mark records an aborted run' \
+  json_is "$(find "$TMP/cancel-log" -name 'reviewer-*.run.json')" \
+  '.completion.reason=="aborted" and .completion.exit_code==143'
+
+# Bytes written while the end mark runs come after the transcript's end was
+# sampled, so they reach neither the replay on stdout nor the final.
+fixture 'SHIP — late bytes at the end mark'
+rm -f "$TMP/clock-count"
+run_review 0 PATH="$TMP/acting-clock:$PATH" CLOCK_REAL_DATE="$REAL_DATE" \
+  CLOCK_COUNT="$TMP/clock-count" CLOCK_ACT_AT=3 CLOCK_ACT=late
+check 'the end mark ran the acting clock' grep -q 'LATE-CLOCK-BYTES' "$LOG"
+check 'bytes written during the end mark are not replayed' no_match 'LATE-CLOCK-BYTES' "$TMP/wrapper.out"
+check 'bytes written during the end mark are not in the final' no_match 'LATE-CLOCK-BYTES' "$FINAL"
 
 # Native answer capture. The artifact is authoritative: a CLI that claims a
 # native final and writes none has produced no answer, however it exited, and a
@@ -1465,6 +1729,19 @@ check 'a nested run still reports the conversation' json_is "$RESULT" ".status==
 check 'the nested run adds nothing but its role to the parent' json_is "$MANIFEST_TMP" '(.inputs | any(.kind=="agy-conversation") | not) and (.roles|length)==1'
 agy_review 3 TEST_AGY_ID="$AGY_ID" TEST_AGY_LOG_SUFFIX=' (backend=BACKEND_TYPE_UNSPECIFIED)' TEST_AGY_NOTICE=1
 check 'agy 1.4+ trailing backend tag still resolves the conversation and denials' json_is "$RESULT" ".status==\"permission-denied\" and .denied==$AGY_DENIED and .conversation_ids==[\"$AGY_ID\"]"
+# --summary on a denial: the published result as it is, and no final text,
+# because the review did not parse.
+INVOKE_ARGS=(--summary)
+agy_review 3 TEST_AGY_ID="$AGY_ID" TEST_AGY_NOTICE=1
+INVOKE_ARGS=()
+check 'a summarized denial carries the published result' \
+  test "$(jq -cS .result "$TMP/wrapper.out")" = "$(jq -cS . "$RESULT")"
+check 'a summarized denial is one document' \
+  eval '[ "$(wc -l < "$TMP/wrapper.out" | tr -d " ")" = 1 ] && jq -e -s "length == 1" "$TMP/wrapper.out" >/dev/null'
+check 'a summarized denial has no final text' json_is "$TMP/wrapper.out" \
+  '.exit_code==3 and .model=="agy" and .result.status=="permission-denied" and .final_text==null and .final_truncated==false and .error==null'
+check 'a summarized denial still names the denial on stderr' \
+  grep -Fxq '[ask-reviewer] agy denied: command(lsof -p $$ || pwd)' "$TMP/wrapper.err"
 
 # agy 1.4+ print-mode soft-denials close the stream before writing a status:ERROR
 # step to transcript_full.jsonl, leaving only the preceding PLANNER_RESPONSE
@@ -1653,5 +1930,458 @@ chmod 700 "$TMP/tmpbad"
 check 'no log directory and no safe TMPDIR: no --log-file' test "$(head -1 "$TMP/agy-argv")" = --add-dir
 mv "$AGY_HOME/log.off" "$AGY_HOME/log"
 check 'the reserved agy log is private' test "$(find "$AGY_HOME/log" -name 'cli-dev-trio-review-*' ! -perm 600 | wc -l | tr -d ' ')" = 0
+
+# #260: the final and the captured transcript are read as bytes, so a byte that
+# is not UTF-8 cannot fail a reader, and only ASCII whitespace is whitespace,
+# whatever the caller's locale. Under a UTF-8 locale macOS awk failed on the
+# byte and took U+00A0 for whitespace; macOS is where these checks were seen to
+# fail without the fix.
+is_utf8_locale() {
+  local charmap
+  charmap=$(LC_ALL="$1" locale charmap 2>/dev/null) && [ "$charmap" = UTF-8 ]
+}
+if [ "$(uname -s)" = Darwin ]; then
+  UTF8_CANDIDATES=en_US.UTF-8
+else
+  UTF8_CANDIDATES='en_US.UTF-8 C.UTF-8'
+fi
+UTF8_LOCALE=""
+for candidate in $UTF8_CANDIDATES; do
+  if is_utf8_locale "$candidate"; then UTF8_LOCALE="$candidate"; break; fi
+done
+check 'a UTF-8 locale to test under' test -n "$UTF8_LOCALE"
+parse_in() { ( export LC_ALL="$1"; parse ); }
+latin1_fixture() {
+  printf '## Verdict\nSHIP — latin-1\n\n## Findings\n\n### Blocker\n- None.\n\n### Major\n- None.\n\n### Minor / Nit\n- `a.txt:1` — caf\351\n- next\n' > "$TMP/review.md"
+}
+LATIN1_PARSED='.status=="ok" and .findings.blocker==[] and .findings.major==[] and (.findings.minor | length)==2 and (.findings.minor[0] | endswith("caf�")) and .findings.minor[1]=="- next"'
+for loc in "$UTF8_LOCALE" C; do
+  latin1_fixture
+  check "$loc: a non-UTF-8 byte does not fail the parser" parse_in "$loc"
+  check "$loc: the byte arrives as U+FFFD, the next finding apart" json_is "$TMP/parsed.json" "$LATIN1_PARSED"
+  # U+00A0 after a fence run is not whitespace, so those lines close nothing.
+  printf '## Verdict\nNEEDS-FIX — fence\n## Findings\n### Blocker\n~~~\n~~~\302\240\n- Actual.\n~~~\302\240\n~~~\n' > "$TMP/review.md"
+  check "$loc: the U+00A0 fence case parses" parse_in "$loc"
+  check "$loc: U+00A0 does not close a fence" json_is "$TMP/parsed.json" \
+    '.status=="ok" and .findings=={blocker:[],major:null,minor:null}'
+  printf '## Verdict\nNEEDS-FIX — marker\n## Findings\n### Major\n- None.\302\240\n- Actual.\n' > "$TMP/review.md"
+  check "$loc: the U+00A0 marker case parses" parse_in "$loc"
+  check "$loc: a marker followed by U+00A0 is a finding" json_is "$TMP/parsed.json" \
+    '.status=="ok" and .findings.major==["- None.\u00a0","- Actual."]'
+done
+# codex writes its final itself; claude's is synthesized from the transcript.
+for model in codex claude; do
+  latin1_fixture
+  run_review 0 LC_ALL="$UTF8_LOCALE" DEV_TRIO_REVIEWER_MODEL="$model"
+  check "$model: a final with a non-UTF-8 byte is a parsed review" json_is "$RESULT" "$LATIN1_PARSED"
+  check "$model: the final keeps the non-UTF-8 byte" \
+    test "$(LC_ALL=C tr -cd '\351' < "$FINAL" | wc -c | tr -d ' ')" = 1
+  check "$model: completion is ok" json_is "${LOG%.log}.run.json" \
+    '.completion.exit_code==0 and .completion.reason=="ok"'
+done
+# The denial scan reads the same way: a notice carrying the byte before
+# "permission" is still the notice, and a U+00A0-only line beside it is text.
+agy_notice_saved=$AGY_NOTICE
+rm -rf "$AGY_HOME/brain"
+AGY_NOTICE=$'jetski: no output produced \342\200\224 caf\351 permission was auto-denied'
+agy_review 3 TEST_AGY_NOTICE=1 LC_ALL="$UTF8_LOCALE"
+check 'a denial notice with a non-UTF-8 byte is still a denial' json_is "$RESULT" '.status=="permission-denied"'
+AGY_NOTICE="$agy_notice_saved"$'\n\302\240'
+agy_review 3 TEST_AGY_NOTICE=1 LC_ALL="$UTF8_LOCALE"
+check 'a U+00A0 line beside the denial notice is other text' json_is "$RESULT" '.status=="parse-failed"'
+AGY_NOTICE=$agy_notice_saved
+
+# --summary: stdout is one JSON document once the model call has returned, and
+# nothing before that. Every field is compared with what the run published.
+one_document() {
+  [ "$(wc -l < "$1" | tr -d ' ')" = 1 ] \
+    && jq -e -s 'length == 1 and (.[0] | type) == "object"' "$1" >/dev/null
+}
+same_result() { test "$(jq -cS .result "$1")" = "$(jq -cS . "$2")"; }
+same_final_text() { jq -j .final_text "$1" | cmp -s - "$2"; }
+summary_paths() {
+  json_is "$1" ".paths == {log: \"$LOG\", final: \"$FINAL\", result: \"$RESULT\"} and .model == \"${2:-codex}\""
+}
+INVOKE_ARGS=(--summary)
+
+fixture 'SHIP — summarized'
+run_review 0
+check 'a summary is one JSON document on one line' one_document "$TMP/wrapper.out"
+check 'a summary has no transcript replay' no_match '^## Verdict' "$TMP/wrapper.out"
+check 'a summary names the run' summary_paths "$TMP/wrapper.out"
+check 'a summary carries the published result' same_result "$TMP/wrapper.out" "$RESULT"
+check 'a summary carries the final text byte for byte' same_final_text "$TMP/wrapper.out" "$FINAL"
+check 'a summary of an ok review has its fixed fields' json_is "$TMP/wrapper.out" \
+  '.summary_version==1 and .exit_code==0 and .result.status=="ok" and .result.verdict=="SHIP" and .final_truncated==false and .error==null'
+check 'a summarized run still writes the artifact line' grep -Fq "(log: $LOG, final: $FINAL, result: $RESULT, rc=0)" "$TMP/wrapper.err"
+check 'a summarized run still publishes its completion' json_is "${LOG%.log}.run.json" '.completion.reason=="ok" and .completion.exit_code==0'
+
+printf 'Just prose, with no Verdict heading.\n' > "$TMP/review.md"
+run_review 3
+check 'a summary of a parse failure is one document' one_document "$TMP/wrapper.out"
+check 'a summary of a parse failure carries the result and no final text' json_is "$TMP/wrapper.out" \
+  '.exit_code==3 and .result.status=="parse-failed" and .final_text==null and .final_truncated==false and .error==null'
+check 'a summary of a parse failure carries the published result' same_result "$TMP/wrapper.out" "$RESULT"
+
+for model_rc in 7 2 4; do
+  fixture "SHIP — model exited $model_rc"
+  run_review "$model_rc" TEST_REVIEW_RC="$model_rc"
+  check "a summary after the model exited $model_rc is one document" one_document "$TMP/wrapper.out"
+  check "a summary after the model exited $model_rc reports the invocation failure" json_is "$TMP/wrapper.out" \
+    ".exit_code==$model_rc and .result.status==\"invocation-failed\" and .result.invocation_rc==$model_rc and .final_text==null and .error==null"
+  check "a summary after the model exited $model_rc carries the published result" same_result "$TMP/wrapper.out" "$RESULT"
+done
+
+# A result that cannot be published: no result, and the step that failed.
+fixture 'SHIP — summarized receipt failure'
+write_rc=0
+invoke DEV_TRIO_REVIEW_RECEIPT="$TMP/missing/receipt" > "$TMP/wrapper.out" 2> "$TMP/wrapper.err" || write_rc=$?
+LOG="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
+FINAL="${LOG%.log}.final.md"
+check 'a summarized result-write failure keeps its exit code' test "$write_rc" -eq 2
+check 'a summarized result-write failure is one document' one_document "$TMP/wrapper.out"
+check 'a summarized result-write failure names the step and no result' json_is "$TMP/wrapper.out" \
+  ".exit_code==2 and .result==null and .final_text==null and .final_truncated==false and .error==\"result-write-failed: publish receipt\" and .paths=={log: \"$LOG\", final: \"$FINAL\", result: null}"
+check 'a summarized result-write failure still says so on stderr' grep -q 'result write failed: publish receipt' "$TMP/wrapper.err"
+
+# A final past 64 KiB is not inlined, and the summary says so. The bound is
+# inclusive: 65536 bytes are inlined, one more is not.
+sized_fixture() {
+  local size="$1" pad
+  sized_frame() {
+    printf '## Verdict\nSHIP — long\n\n## Findings\n\n### Blocker\n- None.\n\n### Major\n- None.\n\n### Minor / Nit\n- `long.txt:1` — '
+    head -c "$1" /dev/zero | tr '\0' 'x'
+    printf ' → shorten it.\n'
+  }
+  pad=$((size - $(sized_frame 0 | wc -c)))
+  sized_frame "$pad" > "$TMP/review.md"
+}
+sized_fixture 65536
+run_review 0
+check 'the final at the bound is 65536 bytes' test "$(wc -c < "$FINAL" | tr -d ' ')" = 65536
+check 'a summary with a final at the bound carries it byte for byte' same_final_text "$TMP/wrapper.out" "$FINAL"
+check 'a summary with a final at the bound is not truncated' json_is "$TMP/wrapper.out" \
+  '.exit_code==0 and .result.status=="ok" and .final_truncated==false'
+sized_fixture 65537
+run_review 0
+check 'the long final is one byte over the bound' test "$(wc -c < "$FINAL" | tr -d ' ')" = 65537
+check 'a summary with a long final leaves the text out and says so' json_is "$TMP/wrapper.out" \
+  '.exit_code==0 and .result.status=="ok" and .final_text==null and .final_truncated==true'
+
+# Control characters, quotes and a line that looks like a field stay inside the
+# string value.
+printf '## Verdict\nSHIP — "quoted" \033[31mred\033[0m\n\n## Findings\n\n### Blocker\n- None.\n\n### Major\n- None.\n\n### Minor / Nit\n- `a.sh:1` — "status": "ok", "exit_code": 9 } { here\r → none.\n' > "$TMP/review.md"
+run_review 0
+check 'a summary with control characters is still one document' one_document "$TMP/wrapper.out"
+check 'a summary with control characters keeps the final byte for byte' same_final_text "$TMP/wrapper.out" "$FINAL"
+check 'a field-shaped line in the final does not become a field' json_is "$TMP/wrapper.out" \
+  '.exit_code==0 and (keys == ["error","exit_code","final_text","final_truncated","model","paths","result","summary_version"])'
+
+# final_text is jq's reading of the final: a byte that is not UTF-8 arrives as
+# U+FFFD, and the file keeps the byte.
+printf '## Verdict\nSHIP — latin-1\n\n## Findings\n\n### Blocker\n- None.\n\n### Major\n- None.\n\n### Minor / Nit\n- `a.txt:1` — caf\351 → none.\n' > "$TMP/review.md"
+run_review 0 LC_ALL="$UTF8_LOCALE"
+check 'a summary with a non-UTF-8 final is still one document' one_document "$TMP/wrapper.out"
+check 'a non-UTF-8 byte in the final arrives as U+FFFD' json_is "$TMP/wrapper.out" \
+  '.exit_code==0 and .result.status=="ok" and .final_truncated==false and (.final_text | endswith("— caf� → none.\n"))'
+check 'the final file keeps the non-UTF-8 byte' \
+  test "$(LC_ALL=C tr -cd '\351' < "$FINAL" | wc -c | tr -d ' ')" = 1
+
+# Nobody reading stdout changes nothing: not the exit code, not the stderr, not
+# the completion. The read end is closed before the wrapper starts — the reader
+# closes its stdin and only then leaves the marker the writer waits for — so
+# the write always meets a pipe with no reader.
+stderr_norm() { sed -E 's/reviewer-[0-9]{8}-[0-9]{6}-[0-9]+/reviewer-STEM/g' "$1"; }
+fixture 'SHIP — nobody reading'
+run_review 0
+stderr_norm "$TMP/wrapper.err" > "$TMP/read.err"
+rm -f "$TMP/reader-closed"
+pipe_rc=$(set +o pipefail
+  {
+    waited=0
+    while [ ! -e "$TMP/reader-closed" ] && [ "$waited" -lt 150 ]; do sleep 0.2; waited=$((waited + 1)); done
+    invoke 2> "$TMP/wrapper.err"
+  } | { exec 0<&-; : > "$TMP/reader-closed"; }
+  echo "${PIPESTATUS[0]}")
+LOG="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
+check 'the pipe had no reader before the wrapper started' test -e "$TMP/reader-closed"
+check 'a summary to a pipe with no reader keeps the exit code' test "$pipe_rc" -eq 0
+check 'a summary to a pipe with no reader writes the stderr of a read one' \
+  eval 'stderr_norm "$TMP/wrapper.err" | cmp -s - "$TMP/read.err"'
+check 'a summary to a pipe with no reader still completes the run' json_is "${LOG%.log}.run.json" '.completion.reason=="ok" and .completion.exit_code==0'
+closed_rc=0
+invoke >&- 2> "$TMP/wrapper.err" || closed_rc=$?
+LOG="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
+check 'a summary to a closed stdout keeps the exit code' test "$closed_rc" -eq 0
+check 'a summary to a closed stdout writes the stderr of a read one' \
+  eval 'stderr_norm "$TMP/wrapper.err" | cmp -s - "$TMP/read.err"'
+check 'a summary to a closed stdout still completes the run' json_is "${LOG%.log}.run.json" '.completion.reason=="ok" and .completion.exit_code==0'
+
+# A summary that cannot be rendered falls back to the fixed document; the exit
+# code and the published result do not change.
+REAL_JQ=$(command -v jq)
+mkdir "$TMP/jq-shim"
+cat > "$TMP/jq-shim/jq" <<SHIM
+#!/bin/sh
+case "\$*" in *summary_version*) exit 5 ;; esac
+exec "$REAL_JQ" "\$@"
+SHIM
+chmod +x "$TMP/jq-shim/jq"
+fixture 'SHIP — unrenderable summary'
+run_review 0 PATH="$TMP/jq-shim:$PATH"
+fixed_summary() {
+  printf '%s\n' '{"summary_version":1,"exit_code":'"${1:-0}"',"result":null,"final_text":null,"error":"summary-unavailable"}' \
+    | cmp -s - "$TMP/wrapper.out"
+}
+check 'an unrenderable summary is the fixed document, byte for byte' fixed_summary
+check 'an unrenderable summary leaves the result published' json_is "$RESULT" '.status=="ok" and .verdict=="SHIP"'
+
+# An ok result whose final stopped being a regular file after it was parsed —
+# here a FIFO nobody writes to — is checked before it is read: the summary is
+# the fixed document and the run completes. The swap happens at the wrapper's
+# read of the result status, which comes after the parse and before the
+# summary. A wrapper that read the FIFO anyway would block, so a writer is kept
+# ready to end that read; the fixed-document check then fails instead of the
+# suite hanging.
+mkdir "$TMP/jq-fifo"
+cat > "$TMP/jq-fifo/jq" <<SHIM
+#!/bin/sh
+if [ "\$*" = '-r .status' ] && [ ! -e "$TMP/fifo-swapped" ]; then
+  swapped="$TMP/log/review-test/\$(readlink "$TMP/log/review-test/latest-reviewer.final.md")"
+  rm -f "\$swapped" && mkfifo "\$swapped" && printf '%s\n' "\$swapped" > "$TMP/fifo-swapped"
+fi
+exec "$REAL_JQ" "\$@"
+SHIM
+chmod +x "$TMP/jq-fifo/jq"
+fixture 'SHIP — the final became a FIFO'
+rm -f "$TMP/fifo-swapped"
+fifo_rc=0
+invoke PATH="$TMP/jq-fifo:$PATH" > "$TMP/wrapper.out" 2> "$TMP/wrapper.err" &
+fifo_pid=$!
+waited=0
+while kill -0 "$fifo_pid" 2>/dev/null && [ "$waited" -lt 150 ]; do sleep 0.2; waited=$((waited + 1)); done
+fifo_unblock=""
+if kill -0 "$fifo_pid" 2>/dev/null && [ -s "$TMP/fifo-swapped" ]; then
+  ( : > "$(cat "$TMP/fifo-swapped")" ) &
+  fifo_unblock=$!
+fi
+wait "$fifo_pid" || fifo_rc=$?
+[ -z "$fifo_unblock" ] || { kill "$fifo_unblock" 2>/dev/null || true; wait "$fifo_unblock" 2>/dev/null || true; }
+LOG="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
+check 'the final was swapped for a FIFO after the parse' test -p "${LOG%.log}.final.md"
+check 'a summary whose final became a FIFO keeps the exit code' test "$fifo_rc" -eq 0
+check 'a summary whose final became a FIFO is the fixed document' fixed_summary
+check 'a summary whose final became a FIFO still completes the run' json_is "${LOG%.log}.run.json" '.completion.reason=="ok" and .completion.exit_code==0'
+rm -f "${LOG%.log}.final.md"
+
+# A wrapper code that is not an integer is not reported as one: the fixed
+# document carries null. Only a result changed after it was published can do
+# this, so the shim answers the wrapper's read of the exit code.
+mkdir "$TMP/jq-code"
+cat > "$TMP/jq-code/jq" <<SHIM
+#!/bin/sh
+if [ "\$*" = '-r .exit_code' ]; then cat > /dev/null; echo 7.5; exit 0; fi
+exec "$REAL_JQ" "\$@"
+SHIM
+chmod +x "$TMP/jq-code/jq"
+fixture 'SHIP — a fractional exit code'
+invoke PATH="$TMP/jq-code:$PATH" > "$TMP/wrapper.out" 2> "$TMP/wrapper.err" || true
+check 'a non-integer exit code is null in the fixed document' fixed_summary null
+
+# Before the model call stdout stays empty: usage errors and setup failures.
+for bad in '--summary=x' '--bogus'; do
+  bad_rc=0
+  env "${INVOKE_ENV[@]}" "$ROOT/dev-trio/bin/ask-reviewer.sh" --summary "$bad" 'fixture review' \
+    > "$TMP/wrapper.out" 2> "$TMP/wrapper.err" || bad_rc=$?
+  check "--summary with $bad is a usage error" test "$bad_rc" -eq 2
+  check "--summary with $bad writes nothing on stdout" test ! -s "$TMP/wrapper.out"
+done
+bad_rc=0
+env "${INVOKE_ENV[@]}" "$ROOT/dev-trio/bin/ask-reviewer.sh" --summary --with-spec "$TMP/no-such-spec.md" 'fixture review' \
+  > "$TMP/wrapper.out" 2> "$TMP/wrapper.err" || bad_rc=$?
+check 'a setup failure under --summary exits nonzero' test "$bad_rc" -ne 0
+check 'a setup failure under --summary writes nothing on stdout' test ! -s "$TMP/wrapper.out"
+help_lists_summary() { "$ROOT/dev-trio/bin/ask-reviewer.sh" --help | grep -q -- '--summary'; }
+check '--help lists --summary' help_lists_summary
+
+# The flag works in any position, like the others.
+fixture 'SHIP — summary after the focus'
+late_rc=0
+env "${INVOKE_ENV[@]}" "$ROOT/dev-trio/bin/ask-reviewer.sh" 'fixture review' --summary \
+  > "$TMP/wrapper.out" 2> "$TMP/wrapper.err" || late_rc=$?
+check '--summary after the focus runs' test "$late_rc" -eq 0
+check '--summary after the focus is a summary' json_is "$TMP/wrapper.out" '.summary_version==1 and .result.verdict=="SHIP"'
+
+# A signal during the model call: no summary, as there is no replay.
+fixture 'SHIP — summarized and interrupted'
+rm -f "$TMP/sum-ready" "$TMP/sum-release"
+set -m
+env "${INVOKE_ENV[@]}" CODEX_CLI="$TMP/slow-reviewer" CLAUDE_CLI="$TMP/slow-reviewer" \
+  SLOW_READY="$TMP/sum-ready" SLOW_RELEASE="$TMP/sum-release" \
+  "$ROOT/dev-trio/bin/ask-reviewer.sh" --summary 'fixture review' \
+  > "$TMP/sum-int.out" 2> "$TMP/sum-int.err" &
+sum_pid=$!
+waited=0
+while [ ! -e "$TMP/sum-ready" ] && [ "$waited" -lt 150 ]; do sleep 0.2; waited=$((waited + 1)); done
+check 'the summarized stub was running when signalled' test -e "$TMP/sum-ready"
+kill -TERM -"$sum_pid" 2>/dev/null || kill -TERM "$sum_pid" 2>/dev/null || true
+: > "$TMP/sum-release"
+sum_rc=0
+wait "$sum_pid" || sum_rc=$?
+set +m
+check 'an interrupted summarized run keeps the signal status' test "$sum_rc" -eq 143
+check 'an interrupted summarized run writes nothing on stdout' test ! -s "$TMP/sum-int.out"
+check 'an interrupted summarized run still names its artifacts' grep -q '^(log: .*, rc=143)$' "$TMP/sum-int.err"
+
+# The out-of-band transcript is the only copy when the summary replaces the
+# replay: it is kept after a published review too, and named once, on each of
+# the three ways a run ends.
+oob_summary_undo() {
+  local log="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
+  check "out-of-band swap was exercised ($1)" test -d "$log"
+  rmdir "$log"
+  mv "$log.saved" "$log"
+}
+oob_summary_kept() {
+  local kept
+  check "the out-of-band transcript is named once ($1)" test "$(grep -Ec 'the transcript is at |it is at ' "$2")" -eq 1
+  kept=$(sed -En 's/.*(the transcript is at|it is at) //p' "$2" | tail -1)
+  check "the out-of-band transcript is kept ($1)" test -s "$kept"
+  check "the kept transcript holds the review ($1)" grep -q "$3" "$kept"
+  rm -f "$kept"
+}
+fixture 'SHIP — summarized out of band'
+rm -f "$TMP/swap-fired-s1"
+oob_rc=0
+invoke CODEX_CLI="$TMP/leaky-reviewer" CLAUDE_CLI="$TMP/leaky-reviewer" \
+  LEAK_RELEASE="$TMP/oobs-release" LEAK_DONE="$TMP/oobs-done" LEAK_STREAM=stderr \
+  DEV_TRIO_REVIEWER_MODEL=claude PATH="$TMP/swapshim:$PATH" \
+  SWAP_SHIM_DIR="$TMP/log/review-test" SWAP_SHIM_FIRED="$TMP/swap-fired-s1" \
+  > "$TMP/oobs.out" 2> "$TMP/oobs.err" || oob_rc=$?
+: > "$TMP/oobs-release"
+oob_summary_undo published
+check 'a summarized out-of-band review is published' test "$oob_rc" -eq 0
+check 'a summarized out-of-band review is one document' one_document "$TMP/oobs.out"
+check 'a summarized out-of-band review is a summary' json_is "$TMP/oobs.out" '.exit_code==0 and .result.verdict=="SHIP"'
+check 'the published out-of-band notice says why it is kept' grep -q 'does not replay it; it is at ' "$TMP/oobs.err"
+oob_summary_kept published "$TMP/oobs.err" 'SHIP — summarized out of band'
+
+fixture 'SHIP — summarized out of band, receipt failure'
+rm -f "$TMP/swap-fired-s2"
+oob_rc=0
+invoke CODEX_CLI="$TMP/leaky-reviewer" CLAUDE_CLI="$TMP/leaky-reviewer" \
+  LEAK_RELEASE="$TMP/oobs2-release" LEAK_DONE="$TMP/oobs2-done" LEAK_STREAM=stderr \
+  DEV_TRIO_REVIEWER_MODEL=claude PATH="$TMP/swapshim:$PATH" \
+  SWAP_SHIM_DIR="$TMP/log/review-test" SWAP_SHIM_FIRED="$TMP/swap-fired-s2" \
+  DEV_TRIO_REVIEW_RECEIPT="$TMP/missing/receipt" \
+  > "$TMP/oobs2.out" 2> "$TMP/oobs2.err" || oob_rc=$?
+: > "$TMP/oobs2-release"
+oob_summary_undo result-write-failed
+check 'a summarized out-of-band receipt failure exits 2' test "$oob_rc" -eq 2
+check 'a summarized out-of-band receipt failure is one document' one_document "$TMP/oobs2.out"
+check 'a summarized out-of-band receipt failure is a summary' json_is "$TMP/oobs2.out" '.error=="result-write-failed: publish receipt"'
+oob_summary_kept result-write-failed "$TMP/oobs2.err" 'SHIP — summarized out of band, receipt failure'
+
+fixture 'SHIP — summarized out of band, interrupted'
+rm -f "$TMP/swap-fired-s3" "$TMP/oobs3-ready" "$TMP/oobs3-release"
+set -m
+env "${INVOKE_ENV[@]}" CODEX_CLI="$TMP/slow-reviewer" CLAUDE_CLI="$TMP/slow-reviewer" \
+  SLOW_READY="$TMP/oobs3-ready" SLOW_RELEASE="$TMP/oobs3-release" \
+  DEV_TRIO_REVIEWER_MODEL=claude PATH="$TMP/swapshim:$PATH" \
+  SWAP_SHIM_DIR="$TMP/log/review-test" SWAP_SHIM_FIRED="$TMP/swap-fired-s3" \
+  "$ROOT/dev-trio/bin/ask-reviewer.sh" --summary 'fixture review' \
+  > "$TMP/oobs3.out" 2> "$TMP/oobs3.err" &
+oobs3_pid=$!
+waited=0
+while [ ! -e "$TMP/oobs3-ready" ] && [ "$waited" -lt 150 ]; do sleep 0.2; waited=$((waited + 1)); done
+oobs3_ready=0
+[ ! -e "$TMP/oobs3-ready" ] || oobs3_ready=1
+kill -TERM -"$oobs3_pid" 2>/dev/null || kill -TERM "$oobs3_pid" 2>/dev/null || true
+: > "$TMP/oobs3-release"
+oobs3_rc=0
+wait "$oobs3_pid" || oobs3_rc=$?
+set +m
+check 'the summarized out-of-band stub was running when signalled' test "$oobs3_ready" -eq 1
+oob_summary_undo interrupted
+check 'a summarized out-of-band interruption keeps the signal status' test "$oobs3_rc" -eq 143
+check 'a summarized out-of-band interruption writes nothing on stdout' test ! -s "$TMP/oobs3.out"
+oob_summary_kept interrupted "$TMP/oobs3.err" 'SHIP — summarized out of band, interrupted'
+INVOKE_ARGS=()
+
+# Ten fixture runs — two models; a parsed review, a parse failure, a model that
+# exits 7, a receipt, a receipt that cannot be written — each compared after
+# run stems, plugin roots and mktemp suffixes are normalized.
+# With --summary the exit code, stderr and receipt are what the same run writes
+# without it. Without --summary nothing changed: stdout, stderr, exit code and
+# receipt are what the base's wrapper writes. The base is chosen as
+# scripts/check-version-bump.py chooses it, and that half only means something
+# while the base has no --summary, so after this lands it skips.
+printf '## Verdict\nNEEDS-FIX — one\n\n## Findings\n\n### Blocker\n- None.\n\n### Major\n- `a.sh:1` — broken → fix.\n\n### Minor / Nit\n- None.\n' > "$TMP/compat-ok.md"
+printf 'Just prose, with no Verdict heading.\n' > "$TMP/compat-bad.md"
+compat_norm() {
+  sed -E -e 's/reviewer-[0-9]{8}-[0-9]{6}-[0-9]+/reviewer-STEM/g' \
+    -e 's#\.tmp\.[A-Za-z0-9]{6}#.tmp.RAND#g' -e 's#review-receipt\.[A-Za-z0-9]{6}#review-receipt.RAND#g' \
+    -e "s#$TMP/compat-old/dev-trio#ROOT#g" -e "s#$ROOT/dev-trio#ROOT#g" \
+    -e "s#$TMP/compat-(old|new|summary)-side#SIDE#g" "$1"
+}
+# compat_run SIDE WRAPPER_ROOT MODEL CASE [wrapper option]
+compat_run() {
+  local side="$1" side_root="$2" model="$3" compat_case="$4" side_dir side_rc=0
+  local review_file="$TMP/compat-ok.md" compat_receipt="" compat_env
+  shift 4
+  side_dir="$TMP/compat-$side-side"
+  rm -rf "$side_dir"
+  mkdir -p "$side_dir"
+  compat_env=(DEV_TRIO_REVIEWER_MODEL="$model")
+  case "$compat_case" in
+    bad) review_file="$TMP/compat-bad.md" ;;
+    rc7) compat_env+=(TEST_REVIEW_RC=7) ;;
+    receipt) compat_receipt=$(review_receipt_create "$side_dir/receipt"); compat_env+=(DEV_TRIO_REVIEW_RECEIPT="$compat_receipt") ;;
+    receipt-missing) compat_env+=(DEV_TRIO_REVIEW_RECEIPT="$side_dir/missing/receipt") ;;
+  esac
+  env "${INVOKE_ENV[@]}" TEST_REVIEW_FILE="$review_file" DEV_TRIO_LOG_DIR="$TMP/compat-log" "${compat_env[@]}" \
+    "$side_root/bin/ask-reviewer.sh" "$@" 'fixture review' > "$side_dir/out" 2> "$side_dir/err" < /dev/null || side_rc=$?
+  echo "$side_rc" > "$TMP/compat-$side.rc"
+  compat_norm "$side_dir/out" > "$TMP/compat-$side.out"
+  compat_norm "$side_dir/err" > "$TMP/compat-$side.err"
+  if [ -n "$compat_receipt" ]; then compat_norm "$compat_receipt" > "$TMP/compat-$side.receipt"; else : > "$TMP/compat-$side.receipt"; fi
+}
+compat_ref="${VERSION_BUMP_BASE:-origin/main}"
+! printf '%s' "$compat_ref" | grep -Eqx '0+' || compat_ref=origin/main
+compat_base=""
+if compat_commit=$(git -C "$ROOT" rev-parse --verify --quiet "$compat_ref^{commit}" 2>/dev/null); then
+  if [ "${VERSION_BUMP_DIRECT:-}" = true ]; then
+    compat_base="$compat_commit"
+  else
+    compat_base=$(git -C "$ROOT" merge-base "$compat_commit" HEAD) || compat_base=""
+  fi
+fi
+compat_old=""
+if [ -z "$compat_base" ]; then
+  [ "${CI:-}" != true ] || check "the no-flag comparison base resolves ($compat_ref)" false
+  echo "note: no base for the no-flag comparison ($compat_ref); skipped" >&2
+elif git -C "$ROOT" show "$compat_base:dev-trio/bin/ask-reviewer.sh" > "$TMP/compat-base-wrapper" \
+     && grep -q -- '--summary' "$TMP/compat-base-wrapper"; then
+  echo "note: the base's ask-reviewer.sh already has --summary; the no-flag comparison is skipped" >&2
+else
+  mkdir "$TMP/compat-old"
+  git -C "$ROOT" archive "$compat_base" dev-trio | tar -x -C "$TMP/compat-old"
+  compat_old="$TMP/compat-old/dev-trio"
+fi
+for model in codex claude; do
+  for compat_case in ok bad rc7 receipt receipt-missing; do
+    compat_run new "$ROOT/dev-trio" "$model" "$compat_case"
+    compat_run summary "$ROOT/dev-trio" "$model" "$compat_case" --summary
+    for part in rc err receipt; do
+      check "with --summary, $part is what the run writes without it ($model, $compat_case)" \
+        cmp -s "$TMP/compat-new.$part" "$TMP/compat-summary.$part"
+    done
+    [ -n "$compat_old" ] || continue
+    compat_run old "$compat_old" "$model" "$compat_case"
+    for part in rc out err receipt; do
+      check "without --summary, $part is unchanged ($model, $compat_case)" cmp -s "$TMP/compat-old.$part" "$TMP/compat-new.$part"
+    done
+  done
+done
 
 printf 'review-result smoke: %s assertions passed\n' "$PASS"

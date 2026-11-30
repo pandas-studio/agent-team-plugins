@@ -12,6 +12,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from jq_shim import SHELLS, write_jq_shim
+
 PLUGIN = Path(__file__).resolve().parents[1] / "debate-conductor"
 VERDICT = "## Verdict\nSTRENGTHEN - position is sound.\n\nVerdict: STRENGTHEN\n"
 
@@ -290,6 +293,111 @@ class DebateHostTests(unittest.TestCase):
         self.assertEqual(metadata["sources"]["generator"], "current-resolution")
         self.assertEqual(metadata["sources"]["critic"], "current-resolution")
 
+    def role_logs(self, log_dir):
+        return sorted(p.name for p in Path(log_dir).glob("*.log")
+                      if p.name.startswith(("gen-", "crit-")) and not p.is_symlink())
+
+    def assert_round_pair_logged(self, log_dir, before):
+        """One new generator log and one new critic log, each behind its own link."""
+        new = sorted(set(self.role_logs(log_dir)) - set(before))
+        self.assertEqual([n.split("-")[0] for n in new], ["crit", "gen"], new)
+        self.assertEqual(os.readlink(Path(log_dir) / "latest-crit.log"), new[0])
+        self.assertEqual(os.readlink(Path(log_dir) / "latest-gen.log"), new[1])
+        return self.role_logs(log_dir)
+
+    def test_continue_keeps_role_logs_with_the_debate_whatever_team_the_caller_is_in(self):
+        log_root = self.workspace / ".debate-conductor/log"
+        # Started where no team is named: the team is "default".
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic", AGENT_TEAM="", HERDR_ENV="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_dir = (log_root / "default/latest-debate").resolve()
+        before = self.assert_round_pair_logged(log_root / "default", [])
+        for label, env in (
+            ("herdr tab", dict(AGENT_TEAM="", HERDR_ENV="1", HERDR_TAB_ID="w6:t2")),
+            ("another team", dict(AGENT_TEAM="elsewhere", HERDR_ENV="")),
+        ):
+            with self.subTest(caller=label):
+                result = self.run_cli("debate.sh", "--continue-from", str(first_dir), "-n", "2",
+                                      "fixture topic", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                before = self.assert_round_pair_logged(log_root / "default", before)
+                self.assertEqual(sorted(p.name for p in log_root.iterdir()), ["default"])
+
+    def test_fresh_debate_in_a_herdr_tab_keeps_everything_under_the_tab_team(self):
+        log_root = self.workspace / ".debate-conductor/log"
+        receipt = self.root / "herdr-receipt.json"
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic", DEBATE_RECEIPT=str(receipt),
+                              AGENT_TEAM="", HERDR_ENV="1", HERDR_TAB_ID="w6:t2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        team_dir = log_root / "herdr-w6-t2"
+        self.assertEqual(sorted(p.name for p in log_root.iterdir()), ["herdr-w6-t2"])
+        self.assert_round_pair_logged(team_dir, [])
+        debate_dir = Path(json.loads(receipt.read_text())["debate_dir"])
+        self.assertEqual(debate_dir.parent, team_dir.resolve())
+        self.assertEqual((team_dir / "latest-debate").resolve(), debate_dir)
+        self.assertIn(f"monitor: tail -F {team_dir.resolve()}/latest-gen.log\n", result.stderr)
+
+    def test_continue_does_not_need_the_earlier_role_logs(self):
+        log_root = self.workspace / ".debate-conductor/log"
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic", AGENT_TEAM="", HERDR_ENV="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_dir = (log_root / "default/latest-debate").resolve()
+        for name in self.role_logs(log_root / "default") + ["latest-gen.log", "latest-crit.log"]:
+            (log_root / "default" / name).unlink()
+        result = self.run_cli("debate.sh", "--continue-from", str(first_dir), "-n", "2", "fixture topic",
+                              AGENT_TEAM="", HERDR_ENV="1", HERDR_TAB_ID="w6:t2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_round_pair_logged(log_root / "default", [])
+        self.assertEqual(sorted(p.name for p in log_root.iterdir()), ["default"])
+
+    def test_continue_follows_the_log_root_the_debate_was_written_under(self):
+        elsewhere = self.root / "other-root"
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic", DEBATE_LOG_DIR=str(elsewhere))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_dir = (elsewhere / "host-test/latest-debate").resolve()
+        before = self.assert_round_pair_logged(elsewhere / "host-test", [])
+        result = self.run_cli("debate.sh", "--continue-from", str(first_dir), "-n", "2", "fixture topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_round_pair_logged(elsewhere / "host-test", before)
+        self.assertFalse((self.workspace / ".debate-conductor/log/host-test").exists())
+
+    def test_continue_from_a_moved_debate_logs_beside_it_and_replaces_only_links(self):
+        home = self.workspace / ".debate-conductor/log/host-test"
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_dir = self.latest_debate()
+        at_home = self.role_logs(home)
+        # Moved under a parent whose name could not be a team, next to files
+        # that are not this wrapper's links: one regular file, one directory.
+        parent = self.root / "moved dir"
+        parent.mkdir()
+        (parent / "latest-gen.log").write_text("not a link\n")
+        (parent / "latest-crit.log").mkdir()
+        moved = parent / first_dir.name
+        first_dir.rename(moved)
+        result = self.run_cli("debate.sh", "--continue-from", str(moved), "-n", "2", "fixture topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((moved / "round-4-crit.md").exists())
+        self.assertEqual([n.split("-")[0] for n in self.role_logs(parent)], ["crit", "gen"])
+        self.assertEqual(self.role_logs(home), at_home)
+        self.assertEqual((parent / "latest-gen.log").read_text(), "not a link\n")
+        self.assertEqual(list((parent / "latest-crit.log").iterdir()), [])
+        self.assertIn("latest-gen.log is not a link", result.stderr)
+        self.assertIn("latest-crit.log is not a link", result.stderr)
+        # The monitor hint names the log that was written, not the file left alone.
+        # (The wrappers print the physical path; the temp root may be a link.)
+        for name in self.role_logs(parent):
+            self.assertIn(f"monitor: tail -F {parent.resolve() / name}\n", result.stderr)
+        self.assertNotIn("monitor: tail -F " + str(parent.resolve() / "latest-"), result.stderr)
+
+    def test_role_wrapper_run_alone_uses_the_team_directory(self):
+        result = self.run_cli("ask-generator.sh", "standalone fixture")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        home = self.workspace / ".debate-conductor/log/host-test"
+        logs = self.role_logs(home)
+        self.assertEqual([n.split("-")[0] for n in logs], ["gen"])
+        self.assertEqual(os.readlink(home / "latest-gen.log"), logs[0])
+
     def test_continue_one_generator_round_skips_unscheduled_critic_preflight(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -400,6 +508,45 @@ class DebateHostTests(unittest.TestCase):
                     self.assertEqual(os.readlink(link), link_target)
                     self.assertTrue(saved.is_symlink() or saved.is_dir())
                     time.sleep(1.1)  # next fresh debate gets its own debate-<TS> dir
+
+    def test_continue_refuses_models_json_that_is_not_a_regular_file(self):
+        link = self.workspace / ".debate-conductor/log/host-test/latest-debate"
+        selection = link.parent / "latest-debate.json"
+        for kind in ("directory", "dangling-symlink", "symlink-to-file"):
+            with self.subTest(kind=kind):
+                result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                debate_dir = self.latest_debate()
+                saved = debate_dir / "models.json"
+                copy = self.root / f"saved-models-{kind}.json"
+                copy.write_bytes(saved.read_bytes())
+                saved.unlink()
+                if kind == "directory":
+                    saved.mkdir()
+                elif kind == "dangling-symlink":
+                    saved.symlink_to(debate_dir / "missing.json")
+                else:
+                    saved.symlink_to(copy)
+                # A refusal placed after stream setup would recreate this file.
+                (debate_dir / "stream-crit.log").unlink()
+                # Another debate owns the selection, so a refusal placed after
+                # publication would visibly move it back.
+                result = self.run_cli("debate.sh", "-n", "1", "other topic")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(self.latest_debate(), debate_dir)
+                link_target, selected = os.readlink(link), selection.read_bytes()
+                before, calls = self.snapshot(debate_dir), self.recorded()
+
+                result = self.run_cli("debate.sh", "--continue-from", str(debate_dir), "-n", "1",
+                                      "fixture topic")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"debate: {debate_dir}/models.json is not a regular file; "
+                              "remove it or start a fresh debate\n", result.stderr)
+                self.assertEqual(self.snapshot(debate_dir), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertEqual(os.readlink(link), link_target)
+                self.assertEqual(selection.read_bytes(), selected)
+                self.assertFalse(self.lock_of(debate_dir).is_symlink())
 
     def test_continue_without_metadata_infers_models_from_round_markers(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
@@ -1863,6 +2010,483 @@ stream_header() {
                                    STUB_RESPONSE=non_converging)
             self.assertEqual(result2.returncode, 0, result2.stderr)
             self.assertIn("Reached round cap 2", result2.stdout)
+
+    # ── A failed jq read in the resume and receipt paths (#297) ────────────
+
+    def jq_shim(self, match, n=1, mode="empty", stderr=False):
+        """Env that puts a jq failing (or counting) the n-th call carrying `match` first on PATH."""
+        jq_bin = self.root / "jq-bin"
+        jq_bin.mkdir(exist_ok=True)
+        self.jq_count = self.root / "jq-count"
+        write_jq_shim(jq_bin, self.jq_count, shutil.which("jq"), match, n, mode, stderr)
+        return {"PATH": f"{jq_bin}{os.pathsep}{self.env['PATH']}"}
+
+    def jq_hits(self):
+        return int(self.jq_count.read_text())
+
+    def completed_debate(self, *args):
+        result = self.run_cli("debate.sh", *args, "t")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return self.latest_debate()
+
+    def test_continue_refuses_when_the_ledger_read_fails(self):
+        debate = self.completed_debate("-n", "1")
+        ledger = str(debate / "index.jsonl")
+        # Overwriting the finished round is what the bug did; make it visible.
+        (debate / "round-1-gen.md").write_text("ORIGINAL FINISHED DRAFT\n")
+        for mode in ("empty", "output"):
+            with self.subTest(mode=mode):
+                before, calls = self.snapshot(debate), self.recorded()
+                env = self.jq_shim((ledger, "-rRn", ""), mode=mode, stderr=True)
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t", **env)
+                self.assertEqual(self.jq_hits(), 1)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                # The library's line, once, and none of jq's own.
+                self.assertEqual(result.stderr.count(f"debate: cannot read the attempt ledger {ledger}\n"), 1)
+                self.assertNotIn("injected", result.stderr)
+                self.assertNotIn("resuming from round 1", result.stderr)
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def test_placeholder_cleanup_reuses_the_resume_read(self):
+        result = self.run_cli("debate.sh", "-n", "4", "t", STUB_RC="9")
+        self.assertNotEqual(result.returncode, 0)
+        debate = self.latest_debate()
+        self.assertTrue((debate / "round-4-crit.md").exists())
+        env = self.jq_shim((str(debate / "index.jsonl"), "-rRn", ""), mode="count")
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # One completion query decides the resume and the cleanup; a second read could fail
+        # after this run had already written models.json and its placeholders.
+        self.assertEqual(self.jq_hits(), 1)
+        for name in ("round-2-crit.md", "round-3-gen.md", "round-4-crit.md"):
+            self.assertFalse((debate / name).exists(), name)
+
+    def test_receipt_is_not_published_when_a_ledger_read_fails(self):
+        cases = (
+            # The last round, printed and then failed: the non-empty check alone passes it.
+            ("last round", ("-rRn", ""), 1, "output"),
+            ("critic round", ("-rRn", "crit"), 1, "empty"),
+            ("critic round", ("-rRn", "crit"), 1, "output"),
+            ("critic transcript", ("-rRn", "--argjson"), 1, "output"),
+        )
+        for label, match, n, mode in cases:
+            with self.subTest(read=label, mode=mode):
+                receipt = self.receipt_path()
+                # The run picks its directory itself, so the match cannot name the ledger.
+                env = self.jq_shim(match, n=n, mode=mode)
+                result = self.run_cli("debate.sh", "-n", "2", "t", DEBATE_RECEIPT=str(receipt), **env)
+                self.assertEqual(self.jq_hits(), n)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse(receipt.exists())
+                self.assertFalse(self.lock_of(self.latest_debate()).is_symlink())
+                if label == "critic transcript":
+                    self.assertIn("debate: cannot determine the transcript of completed critic round 2\n",
+                                  result.stderr)
+                else:
+                    self.assertIn("debate: cannot read the attempt ledger ", result.stderr)
+
+    def models_json_refusal(self, debate):
+        return (f"debate: cannot read {debate}/models.json (it must hold one JSON object); "
+                "repair it or start a fresh debate\n")
+
+    def test_rotation_read_failure_refuses_before_any_round_file_exists(self):
+        result = self.run_cli("debate.sh", "--rotate", "-n", "2", "t", STUB_RC="9")
+        self.assertNotEqual(result.returncode, 0)
+        debate = self.latest_debate()
+        self.assertTrue(json.loads((debate / "models.json").read_text())["rotate"])
+        # The issue's case: models.json is the only record of --rotate.
+        for f in debate.glob("round-*.md"):
+            f.unlink()
+        for mode in ("empty", "output"):
+            with self.subTest(mode=mode):
+                before, calls = self.snapshot(debate), self.recorded()
+                env = self.jq_shim((str(debate / "models.json"), "rotate"), mode=mode)
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t", **env)
+                self.assertEqual(self.jq_hits(), 1)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(self.models_json_refusal(debate), result.stderr)
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def test_source_read_failure_refuses_continuation(self):
+        debate = self.completed_debate("--rotate", "-n", "2")
+        before, calls = self.snapshot(debate), self.recorded()
+        # Match 1 is the rotate value, match 2 its source label.
+        env = self.jq_shim((str(debate / "models.json"), "rotate"), n=2)
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t", **env)
+        self.assertEqual(self.jq_hits(), 2)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(self.models_json_refusal(debate), result.stderr)
+        self.assertEqual(self.snapshot(debate), before)
+        self.assertEqual(self.recorded(), calls)
+        self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def unknown_rotation_refusal(self, debate):
+        return (f'debate: {debate}/models.json has no "rotate": true or false, and no rotated '
+                'round file shows it was on; set "rotate" in it or start a fresh debate\n')
+
+    def test_continue_refuses_when_rotation_cannot_be_known(self):
+        def drop(metadata):
+            del metadata["rotate"]
+            return json.dumps(metadata).encode()
+
+        def invalid_utf8_key(metadata):
+            # jq replaces the byte, so the file parses and the key is not "rotate" (#311).
+            del metadata["rotate"]
+            return json.dumps(metadata)[:-1].encode() + b', "r\xffotate": true}'
+
+        damage = (
+            ("absent", drop),
+            ("string", lambda m: json.dumps(m | {"rotate": "yes"}).encode()),
+            ("null", lambda m: json.dumps(m | {"rotate": None}).encode()),
+            ("invalid UTF-8 key", invalid_utf8_key),
+        )
+        # (label, fresh-run args, extra continue args, round files kept)
+        fixtures = (
+            # The issue's case: a rotated debate whose round 1 failed, no round file left.
+            ("rotated, no round file", ("--rotate", "-n", "2"), (), False),
+            ("rotated, no round file, --rotate passed", ("--rotate", "-n", "2"), ("--rotate",), False),
+            # Unrotated round files do not show that rotation was off: refused as well.
+            ("unrotated, round files kept", ("-n", "2"), (), True),
+        )
+        link = self.workspace / ".debate-conductor/log/host-test/latest-debate"
+        selection = link.parent / "latest-debate.json"
+        for fixture, fresh, extra, keep_rounds in fixtures:
+            for label, rewrite in damage:
+                with self.subTest(fixture=fixture, rotate=label):
+                    result = self.run_cli("debate.sh", *fresh, "t", STUB_RC="9")
+                    # The failed first round, not an earlier subtest's debate, is the fixture.
+                    self.assertEqual(result.returncode, 9, result.stderr)
+                    debate = self.latest_debate()
+                    metadata = json.loads((debate / "models.json").read_text())
+                    self.assertIs(metadata["rotate"], "--rotate" in fresh)
+                    (debate / "models.json").write_bytes(rewrite(metadata))
+                    if not keep_rounds:
+                        for f in debate.glob("round-*.md"):
+                            f.unlink()
+                    else:
+                        self.assertTrue(list(debate.glob("round-*-gen.md")))
+                    # A refusal placed after stream setup would recreate this file.
+                    (debate / "stream-crit.log").unlink()
+                    # Another debate owns the selection, so a late refusal would move it back.
+                    result = self.run_cli("debate.sh", "-n", "1", "other topic")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    link_target, selected = os.readlink(link), selection.read_bytes()
+                    before, calls = self.snapshot(debate), self.recorded()
+
+                    result = self.run_cli("debate.sh", "--continue-from", str(debate), *extra,
+                                          "-n", "1", "t")
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(self.unknown_rotation_refusal(debate), result.stderr)
+                    self.assertEqual(self.snapshot(debate), before)
+                    self.assertEqual(self.recorded(), calls)
+                    self.assertEqual(os.readlink(link), link_target)
+                    self.assertEqual(selection.read_bytes(), selected)
+                    self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def test_unreadable_models_json_refuses_continuation(self):
+        debate = self.completed_debate("-n", "1")
+        for label, text in (("empty", ""), ("whitespace", " \n\t\n"), ("not JSON", '{"generator":'),
+                            ("two documents", "{} {}"), ("not an object", "[1]")):
+            with self.subTest(models=label):
+                (debate / "models.json").write_text(text)
+                before, calls = self.snapshot(debate), self.recorded()
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(self.models_json_refusal(debate), result.stderr)
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+
+    def test_wrong_typed_sources_keep_the_fallback_label(self):
+        # Compatibility: valid JSON with a wrong-typed field falls back, before and after #297.
+        debate = self.completed_debate("-n", "1")
+        metadata = json.loads((debate / "models.json").read_text())
+        metadata["sources"] = []
+        (debate / "models.json").write_text(json.dumps(metadata))
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sources = json.loads((debate / "models.json").read_text())["sources"]
+        self.assertEqual((sources["generator"], sources["critic"]), ("metadata", "metadata"))
+
+    def library(self, shell, call, **env):
+        lib = self.plugin / "lib" / "index.sh"
+        script = f"set -euo pipefail; . '{lib}'; {call}"
+        return subprocess.run([shell, "-c", script, "bash"], env=self.env | env, stdin=subprocess.DEVNULL,
+                              text=True, capture_output=True, timeout=20)
+
+    def test_ledger_readers_report_a_failed_read(self):
+        debate = self.completed_debate("-n", "2")
+        ledger = str(debate / "index.jsonl")
+        for shell in SHELLS:
+            for mode in ("empty", "output"):
+                with self.subTest(reader="last_completed_round", shell=shell, mode=mode):
+                    env = self.jq_shim(ledger, mode=mode, stderr=True)
+                    r = self.library(shell, f'rc=0; out="$(last_completed_round "{debate}")" || rc=$?; '
+                                            'printf "%s|%s" "$rc" "$out"', **env)
+                    self.assertEqual(self.jq_hits(), 1)
+                    self.assertEqual(r.stdout, "2|")
+                    self.assertEqual(r.stderr, f"debate: cannot read the attempt ledger {ledger}\n")
+                with self.subTest(reader="round_is_complete", shell=shell, mode=mode):
+                    env = self.jq_shim(ledger, mode=mode)
+                    r = self.library(shell, f'rc=0; round_is_complete "{debate}" 1 || rc=$?; printf "%s" "$rc"',
+                                     **env)
+                    self.assertEqual(self.jq_hits(), 1)
+                    self.assertEqual(r.stdout, "2")
+
+    def test_completed_rounds_lists_rounds_and_fails_closed(self):
+        debate = self.completed_debate("-n", "2")
+        ledger = str(debate / "index.jsonl")
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                r = self.library(shell, f'completed_rounds "{debate}"; completed_rounds "{debate}" crit')
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "1\n2\n2\n", ""))
+                env = self.jq_shim(ledger, mode="output")
+                r = self.library(shell, f'rc=0; out="$(completed_rounds "{debate}")" || rc=$?; '
+                                        'printf "%s|%s" "$rc" "$out"', **env)
+                self.assertEqual(r.stdout, "2|")
+
+    # ── A completed round the callers cannot read as a decimal (#313) ──────
+
+    def ledger_of(self, name, rounds):
+        """A debate dir whose ledger holds one rc=0 gen end per round, each written as raw JSON text."""
+        debate = self.root / name
+        debate.mkdir()
+        (debate / "index.jsonl").write_text("".join(
+            f'{{"v":1,"t":"end","id":"x","round":{r},"role":"gen","file":"f.md","rc":0}}\n' for r in rounds))
+        return debate
+
+    def raw_print(self, literal):
+        return subprocess.run(["jq", "-r", ".r"], input=f'{{"r":{literal}}}', text=True,
+                              capture_output=True, check=True).stdout.rstrip("\n")
+
+    def rounds_read(self, shell, debate):
+        r = self.library(shell, f'rc=0; out="$(completed_rounds "{debate}")" || rc=$?; printf "%s|%s" "$rc" "$out"; '
+                                f'rc=0; round_is_complete "{debate}" 10 || rc=$?; printf "|%s" "$rc"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout, r.stderr
+
+    def test_completed_rounds_accept_only_plain_decimal_rounds(self):
+        good = ["1", "2", "10", "1e0", "999999999999999"]
+        expected = "1\n1\n2\n10\n999999999999999"
+        refusal = ("debate: {}/index.jsonl has a completed round that is not a decimal integer "
+                   "from 1 to 999999999999999\n")
+        # Refused by every jq: not positive, not an integer, or 16 digits however it is printed.
+        portable = ["2.5", "0", "-1", "1000000000000000", "9007199254740993", "1e15"]
+        # Printed in their own spelling by jq 1.7 (refused), as a plain decimal by jq 1.6 (read).
+        spelled = ["1e1", "2.0", "1.00000000000000001"]
+        cases = [("good", good, expected), ("string round", good + ['"3"'], expected)]
+        cases += [(f"portable {v}", good + [v], None) for v in portable]
+        # Alone, so the refused round is the first line of the output, not a later one.
+        cases.append(("portable 0 alone", ["0"], None))
+        for v in spelled:
+            text = self.raw_print(v)
+            plain = text.isdigit() and not text.startswith("0") and len(text) <= 15
+            lines = sorted(expected.split("\n") + [text], key=int) if plain else None
+            cases.append((f"spelled {v} -> {text}", good + [v], "\n".join(lines) if plain else None))
+        for i, (label, rounds, want) in enumerate(cases):
+            debate = self.ledger_of(f"ledger {i}", rounds)
+            for shell in SHELLS:
+                with self.subTest(case=label, shell=shell):
+                    out, err = self.rounds_read(shell, debate)
+                    if want is None:
+                        self.assertEqual((out, err), ("2||2", refusal.format(debate) * 2))
+                    else:
+                        self.assertEqual((out, err), (f"0|{want}|0", ""))
+
+    def test_continue_refuses_a_non_integral_completed_round(self):
+        debate = self.completed_debate("-n", "2")
+        ledger = debate / "index.jsonl"
+        text = ledger.read_text()
+        self.assertIn('"round":2,', text)
+        ledger.write_text(text.replace('"round":2,', '"round":2.5,'))
+        before, calls = self.snapshot(debate), self.recorded()
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "1", "t")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count(f"debate: {ledger} has a completed round that is not a decimal "
+                                             "integer from 1 to 999999999999999\n"), 1, result.stderr)
+        self.assertEqual(self.snapshot(debate), before)
+        self.assertEqual(self.recorded(), calls)
+        self.assertFalse(self.lock_of(debate).is_symlink())
+
+    # ── Rounds from 1000000 on, which macOS seq prints as 1e+06 (#321) ─────
+
+    def debate_at_999999(self, *args):
+        """A finished 3-round debate whose round 3 (a gen round) is moved to round 999999.
+
+        Rounds 3 and 999999 are both r % 4 == 3, so a rotated debate keeps the same model."""
+        debate = self.completed_debate(*args, "-n", "3")
+        [old] = debate.glob("round-3-gen*.md")
+        new = debate / old.name.replace("round-3-", "round-999999-", 1)
+        text = old.read_text()
+        self.assertTrue(text.startswith("<!-- debate-round: 3 gen "), text[:80])
+        new.write_text(text.replace("<!-- debate-round: 3 ", "<!-- debate-round: 999999 ", 1))
+        old.unlink()
+        ledger = debate / "index.jsonl"
+        lines, moved = [], []
+        for line in ledger.read_text().splitlines():
+            record = json.loads(line)
+            if record.get("round") == 3:
+                self.assertEqual(record["file"], old.name)
+                record.update(round=999999, file=new.name)
+                moved.append((record["t"], record["role"], record.get("rc")))
+            lines.append(json.dumps(record, separators=(",", ":")) + "\n")
+        # Exactly round 3's one attempt: its start and its successful end.
+        self.assertEqual(moved, [("start", "gen", None), ("end", "gen", 0)])
+        ledger.write_text("".join(lines))
+        return debate
+
+    def ends(self, debate):
+        return [(e["round"], e["role"], e["file"]) for line in (debate / "index.jsonl").read_text().splitlines()
+                if (e := json.loads(line)).get("t") == "end" and e["rc"] == 0]
+
+    def test_continue_runs_rounds_from_1000000(self):
+        for rotate in ((), ("--rotate",)):
+            with self.subTest(rotate=rotate):
+                debate = self.debate_at_999999(*rotate)
+                [first] = debate.glob("round-1-gen*.md")
+                model = first.name[len("round-1-gen"):-len(".md")]  # "" or "-<primary gen>"
+                receipt = self.root / f"receipt{len(rotate)}.json"
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "2", *rotate, "t",
+                                      DEBATE_RECEIPT=str(receipt))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(receipt.read_text())["last_round"], 1000001)
+                crit, gen = f"round-1000000-crit{model}.md", f"round-1000001-gen{model}.md"
+                self.assertEqual(self.ends(debate)[-2:], [(1000000, "crit", crit), (1000001, "gen", gen)])
+                self.assertGreater((debate / crit).stat().st_size, 0)
+                self.assertGreater((debate / gen).stat().st_size, 0)
+                self.assertEqual([f.name for f in debate.iterdir() if "e+" in f.name], [])
+
+    def test_continue_past_1000000_checks_the_scheduled_cli_first(self):
+        debate = self.debate_at_999999()
+        missing = self.root / "no codex"
+        before, calls = self.snapshot(debate), self.recorded()
+        # Round 1000000 is the critic's (codex).
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "2", "t", CODEX_CLI=str(missing))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count(f"debate-conductor: CLI not found: {missing} (model=codex)\n"), 1,
+                         result.stderr)
+        self.assertEqual(self.snapshot(debate), before)
+        self.assertEqual(self.recorded(), calls)
+
+    def test_failed_continue_past_1000000_leaves_its_scheduled_placeholder(self):
+        debate = self.debate_at_999999()
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", "2", "t", STUB_RC="1")
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ends(debate)[-1][0], 999999)
+        # Round 1000000 was attempted and failed, so the run got past the placeholders.
+        records = [json.loads(line) for line in (debate / "index.jsonl").read_text().splitlines()]
+        self.assertEqual([(e["t"], e["round"], e["role"], e.get("rc", 0) != 0) for e in records[-2:]],
+                         [("start", 1000000, "crit", False), ("end", 1000000, "crit", True)])
+        # Round 1000001 never ran; its placeholder marks it as this run's.
+        self.assertEqual((debate / "round-1000001-gen.md").read_bytes(), b"")
+
+    def test_converged_continue_past_1000000_removes_its_placeholders(self):
+        debate = self.debate_at_999999()
+        result = self.run_cli("debate.sh", "--continue-from", str(debate), "--until-converged", "-n", "4", "t")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Converged at round 1000000", result.stdout)
+        self.assertEqual(self.ends(debate)[-1], (1000000, "crit", "round-1000000-crit.md"))
+        self.assertEqual(sorted(f.name for f in debate.glob("round-100000[0-9]-*")), ["round-1000000-crit.md"])
+
+    def test_rounds_past_the_shell_integer_range_are_refused(self):
+        raw = "ROUNDS must be at most 9223372036854775807 (got: {})\n"
+        logs = self.workspace / ".debate-conductor/log/host-test"
+        for n in ("9223372036854775808", "18446744073709551617"):
+            with self.subTest(fresh=n):
+                result = self.run_cli("debate.sh", "-n", n, "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr, raw.format(n))
+                self.assertFalse(logs.exists() and any(logs.glob("debate-*")))
+                self.assertEqual(self.recorded(), [])
+        debate = self.completed_debate("-n", "3")
+        wrap = self.unschedulable(4, 3 + 9223372036854775807 - 2 ** 64, "9223372036854775807")
+        for n, want in (("9223372036854775807", wrap), ("18446744073709551617", raw.format("18446744073709551617"))):
+            with self.subTest(continued=n):
+                before, calls = self.snapshot(debate), self.recorded()
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", n, "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr, want)
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    @staticmethod
+    def unschedulable(start, end, n):
+        return (f"debate: cannot schedule rounds {start}..{end} (-n {n} is too large: "
+                "the last round can be at most 999999999999999)\n")
+
+    def test_rounds_the_ledger_cannot_read_back_are_not_scheduled(self):
+        # The ledger reader refuses a completed round above 999999999999999, so a
+        # round past it, once written, would make the debate impossible to continue.
+        logs = self.workspace / ".debate-conductor/log/host-test"
+        result = self.run_cli("debate.sh", "-n", "1000000000000000", "t")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr, self.unschedulable(1, "1000000000000000", "1000000000000000"))
+        self.assertFalse(logs.exists() and any(logs.glob("debate-*")))
+        self.assertEqual(self.recorded(), [])
+        debate = self.debate_at_999999()
+        ledger = debate / "index.jsonl"
+        ledger.write_text(ledger.read_text().replace('"round":999999,', '"round":999999999999999,'))
+        for n in ("1", "2"):
+            with self.subTest(n=n):
+                before, calls = self.snapshot(debate), self.recorded()
+                result = self.run_cli("debate.sh", "--continue-from", str(debate), "-n", n, "t")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stderr, self.unschedulable(
+                    "1000000000000000", 999999999999999 + int(n), n))
+                self.assertEqual(self.snapshot(debate), before)
+                self.assertEqual(self.recorded(), calls)
+                self.assertFalse(self.lock_of(debate).is_symlink())
+
+    def test_the_cli_preflight_does_not_walk_the_whole_range(self):
+        # The highest -n the ledger allows: a preflight that listed every round
+        # would not finish inside run_cli's 20 s timeout.
+        missing = self.root / "no agy"
+        result = self.run_cli("debate.sh", "-n", "999999999999999", "t", AGY_CLI=str(missing))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr.count(f"debate-conductor: CLI not found: {missing} (model=agy)\n"), 1,
+                         result.stderr)
+        self.assertEqual(self.recorded(), [])
+
+    def test_the_cli_preflight_reaches_the_fourth_rotated_round(self):
+        # Rotated, the primary generator is the critic only in rounds r % 4 == 0:
+        # here claude runs as critic first in round 4, through CRITIC_CLI.
+        critic = self.root / "logged out claude"
+        critic.write_text("#!/bin/sh\necho '{\"loggedIn\":false}'\nexit 1\n")
+        critic.chmod(0o755)
+        result = self.run_cli("debate.sh", "--rotate", "--gen=claude", "--crit=codex", "-n", "4", "t",
+                              DEBATE_CONDUCTOR_PM_HOST="codex", CRITIC_CLI=str(critic))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("debate-conductor: Claude login unverified in this environment "
+                      "(auth status: loggedIn=false, rc=1", result.stderr)
+        self.assertEqual(self.recorded(), [["auth", "status", "--json"]])  # round 1's generator check only
+        self.assertFalse((self.workspace / ".debate-conductor").exists())
+
+    def test_zero_padded_rounds_on_a_fresh_debate_count_in_decimal(self):
+        debate = self.completed_debate("-n", "010")
+        self.assertEqual([(r, role) for r, role, _ in self.ends(debate)],
+                         [(r, "gen" if r % 2 else "crit") for r in range(1, 11)])
+
+    def test_doctor_smoke_fails_when_its_ledger_read_fails(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("tmux", "agy", "codex", "claude"):
+            tool = tools / name
+            tool.write_text("#!/usr/bin/env sh\nexit 0\n")
+            tool.chmod(0o755)
+        # Printed and then failed: a smoke check that ignores the status would pass.
+        env = self.jq_shim(("-rRn", ""), mode="output")
+        result = subprocess.run(
+            [str(self.plugin / "bin" / "debate-conductor-doctor.sh")],
+            cwd=self.workspace,
+            env=self.env | {"PATH": str(tools) + os.pathsep + env["PATH"]},
+            input="", text=True, capture_output=True, timeout=120)
+        self.assertGreaterEqual(self.jq_hits(), 1)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("(ledger read failed)", result.stdout)
 
 
 class PolicyTests(unittest.TestCase):

@@ -19,6 +19,14 @@ its leading controls, then extend the chosen debate by the remaining number
 incomplete first round resumes at 1 using the saved context. Verified viewers
 follow appended streams; do not assume viewers exist before preparation.
 
+## Arguments
+
+<arguments>
+$ARGUMENTS
+</arguments>
+
+Everything between the tags is the argument string the user typed. It may be empty.
+
 ## 1 · Resolve the prior debate
 
 - Prefer the last validated receipt for this ongoing workspace task. Otherwise
@@ -30,9 +38,9 @@ follow appended streams; do not assume viewers exist before preparation.
 - **No matches** → tell the user: "No prior debate found in this workspace. Run `/debate-conductor:run` first."
 
 Use the selected absolute directory. For a normal `<base>/<team>/debate-*`,
-prepare with both `--team=<team>` and `--log-base=<absolute-base>`. The runner
+prepare with both `--team='<team>'` and `--log-base='<absolute-base>'`. The runner
 resolves the selected path physically once and checks its parent against the
-prepared context. Nonstandard parents use manual `--log-dir=<absolute-parent>`
+prepared context. Nonstandard parents use manual `--log-dir='<absolute-parent>'`
 context as described in the shared contract; strict tmux refuses that case.
 
 ## 2 · Resolve the topic
@@ -42,8 +50,11 @@ context as described in the shared contract; strict tmux refuses that case.
 
 ## 3 · Resolve `extra-rounds`
 
-- `$ARGUMENTS` is a single integer (1–9) → that many more rounds.
-- `$ARGUMENTS` is empty → default `2`.
+Look at what is left of the argument string once the shared contract's leading
+controls are consumed. A `--` that ends the controls is dropped with them.
+
+- A single integer (1–9) → that many more rounds.
+- Nothing, or only whitespace → default `2`.
 - Anything else → ask for a number.
 
 ## 4 · Run the extension
@@ -60,8 +71,11 @@ this invocation passes explicit model flags/env vars. Start a fresh debate to
 change model pairs inside rotation or to change whether rotation is enabled.
 
 ```
-run-debate.sh --host=claude --context '<context_file>' --continue-from '<absolute-debate-dir>' -- -n <EXTRA> "<topic>"
+run-debate.sh --host=claude --context '<context_file>' --continue-from '<absolute-debate-dir>' -- -n '<EXTRA>' '<topic>'
 ```
+
+The topic and every other substituted value is one single-quoted word, and a
+`'` inside it is written `'\''`; never double quotes.
 
 Only say the current panes are ready for `present`; detached/manual states
 need their actual connection/tail instructions. Use a host timeout or

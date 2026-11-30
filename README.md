@@ -104,21 +104,64 @@ Config lives at `$AGENT_TEAM_MODELS_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}
 ## Team namespaces
 
 Every plugin scopes its logs and state under a **team name** so parallel tmux
-windows don't collide. It resolves as `$AGENT_TEAM` → tmux `@team-name` window
-option → tmux session name → `default`, and must match
-`[A-Za-z0-9][A-Za-z0-9._-]*` (max 48 chars) because it becomes a path component.
+windows and herdr tabs don't collide. `$AGENT_TEAM` decides when it is set.
+Otherwise, inside tmux: the `@team-name` window option → the tmux session name →
+`default`; outside tmux, in herdr: the herdr tab → `default`; anywhere else:
+`default`. The name must match `[A-Za-z0-9][A-Za-z0-9._-]*` (max 48 chars)
+because it becomes a path component.
 
-The two sources are treated differently on purpose:
+The sources are treated differently on purpose:
 
 - **`$AGENT_TEAM`** is an identifier you chose deliberately. An unusable value is
   a hard error (exit 2) rather than something silently rewritten under you.
+  The alphabet is ASCII in every locale. Under some Linux locales (GNU grep
+  with `en_US.UTF-8`) a name with a non-ASCII letter such as `é` used to pass
+  this check and is now refused; its logs and state are still on disk under
+  the old name, so pick an ASCII name and rename that directory to keep them.
 - **tmux window / session names** are *derived* — you never picked them as a path
   component, and names like `my project` or `feat/x` are ordinary. These are
   sanitized to the allowed character set with a warning on stderr.
+- **A herdr tab** (outside tmux, `HERDR_ENV=1`) is named from `HERDR_TAB_ID`,
+  which herdr sets in every pane it creates in the tab: `w6:t2` becomes the
+  team `herdr-w6-t2`. Only the environment is read, so a wrapper, the wrappers
+  it starts and a dashboard in a pane created in the same tab agree as long as
+  they share `AGENT_TEAM` and the log-root overrides, and renaming the tab
+  changes nothing. An empty `HERDR_TAB_ID` means `default`, quietly. `:` becomes
+  `-`, so an id that already holds `-` or has an empty field could share a
+  name with another tab; that id, and one whose name fails the rule above
+  (characters or the 48-character limit), is not repaired: the team is
+  `default`, with one warning on stderr. Inside tmux herdr is never consulted, even when tmux names
+  nothing. A pane keeps the id it was created with: after it is moved to
+  another tab it still writes to its first tab's team. Create a new pane in
+  the new tab, or set `AGENT_TEAM`.
+
+**Upgrading inside herdr.** These runs used to share the team `default`, so
+their logs and state now go to a new directory per tab, and nothing written
+under `default/` is moved. Restart dashboards and viewers that were started
+before the upgrade. To carry on work that was started under `default`, pin the
+old name with `AGENT_TEAM=default`:
+
+- A Ralph loop in progress keeps its iteration counter and prompt hash under
+  `state/<team>/`, and the Stop hook inherits its environment from the Claude
+  process. Export the pin in the shell first and start (or resume) Claude from
+  that shell; exporting it after Claude is running does not reach the hook,
+  which then starts from zero.
+- `ralph-meta.sh --since-latest-run` needs the pin to find a link written
+  under `default/`.
+
+`debate.sh --continue-from` needs no pin: the role logs of the new rounds and
+their `latest-gen.log` / `latest-crit.log` links go to the directory that
+holds the debate, as its `latest-debate` link always has, whatever team the
+caller is in.
+
+Tab ids belong to one herdr server, so two servers working in one checkout can
+share a name; set `AGENT_TEAM` to keep them apart.
 
 **Resolution precedence.** Which *model* runs a role: CLI flag (`--model`, `--primary-gen`/`--primary-crit`) → per-role env var → continued debate metadata where applicable → config binding → built-in default. Which *binary* runs a model: legacy per-role `*_CLI` (`RESEARCHER_CLI`, `REVIEWER_CLI`, `GENERATOR_CLI`, `CRITIC_CLI`) → the model's own env override (`AGY_CLI`, `CODEX_CLI`, `CLAUDE_CLI`, `KIMI_CLI`) → its built-in command. Existing env overrides retain this precedence. Debate wrappers for models with `final_args` must forward all arguments, including native final-capture options; see the [debate wrapper contract](debate-conductor/README.md#model-configuration).
 
 A model definition is a CLI adapter: a `command`, an optional `env_command` (env var that overrides the binary), an `args` argv template in which `{prompt}` marks the argument that carries the prompt (a stdin model leaves it out, see below; for any other model the template that runs must have it, or the CLI would run without the prompt, so the registry refuses it, rc 3. The wrappers pass a final file, so a non-empty `final_args` is the template that runs; a direct `registry_run` without a final file runs `args` and is refused there if `args` lacks `{prompt}`), and an optional `final_args` template (with `{final}`, and `{prompt}` on the same terms) for CLIs that can write their last message to a file. Models without `final_args` still produce a compatible `*.final.md` — it is synthesised from the streamed transcript.
+
+**Whose `env_command` value.** `ask-reviewer.sh` and `ask-researcher.sh` read the `env_command` variable from a copy of the environment they started with, so a variable the wrapper sets for itself (`LOG`, `PROMPT`, …) never stands in for yours (#317). That copy lives in two arrays, so `_REGISTRY_ENV_NAMES` and `_REGISTRY_ENV_VALUES` are refused as an `env_command` there (rc 3). `_`, `IFS`, `SHELLOPTS` and `BASHOPTS`, which bash keeps itself, are not copied: an `env_command` naming one reads as unset, so without a legacy `*_CLI` override the model's `command` runs. Under `bash -a` the shell's own variables (`RANDOM`, …) are in the copy too. Other callers (`agent-team-models`, the doctors, the debate, ralph and spec wrappers) still read the live variable.
 
 `args` is required; it may be `[]` for a stdin CLI that takes no arguments. Each template element reaches the CLI exactly as written, newlines included, so an element holding a NUL byte is refused; `workspace_args` and `log_args`, when present, are checked the same way. `args` may not hold `{final}`, and neither `args` nor `final_args` may hold `{cwd}` / `{cli_log}` (those belong in `workspace_args` / `log_args`), because the bash library and the Python runtime would expand them differently anywhere else; for the same reason `workspace_args` and `log_args` may hold only `{cwd}` / `{cli_log}`, not `{prompt}` or `{final}` (the runtime never applies these prefixes). `command`, when present, must be a non-empty string without control characters (a trailing newline would be stripped by the shell), and `env_command` an environment variable name (or empty). The bash library (`lib/registry.sh`) and the runtime (`registry.py`) apply one rule, and `runtime/tests/test_registry_differential.py` checks that they agree. **Upgrading:** a custom model that has no `args`, has one of those placeholders in the wrong template (including `{prompt}` or `{final}` in a prefix), or has a `command` / `env_command` of the wrong type now fails with rc 3 instead of running; `agent-team-models doctor` names it.
 
