@@ -55,13 +55,16 @@ check_paths() {
     *) echo 'dev-trio: unsupported OS for log validation' >&2; exit 2 ;;
   esac
   uid=$(id -u) || exit 2
-  caller=$(id -un) || caller=""
-  if [ -z "$caller" ]; then
-    echo 'dev-trio: cannot identify caller for log ACL validation' >&2
-    exit 2
-  fi
+  # Only the macOS ACL check needs the caller's name; a Linux process may run
+  # under a uid with no account entry (a container), and is checked by uid.
+  caller=""
   private_gid=-1
   if [ "$_DEV_TRIO_OS" = Darwin ]; then
+    caller=$(id -un) || caller=""
+    if [ -z "$caller" ]; then
+      echo 'dev-trio: cannot identify caller for log ACL validation' >&2
+      exit 2
+    fi
     private_gid=$(_dev_trio_private_group_gid) || private_gid=-1
   fi
   for path in "$@"; do

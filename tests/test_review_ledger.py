@@ -929,11 +929,11 @@ class PrivacyTests(LedgerCase):
         # A shell that dies on an expansion error exits 1 before any
         # `|| return 2` runs, so a 1 from the helper stays a refusal.
         patch = ("real = ledger.run_helper\n"
-                 "def run_helper(verb, argument=None, data=None):\n"
+                 "def run_helper(verb, *arguments, **options):\n"
                  "    if verb == 'prepare-dir':\n"
                  "        return ledger.subprocess.CompletedProcess([], int(os.environ['RC']),\n"
                  "                                                  b'', b'helper said no\\n')\n"
-                 "    return real(verb, argument, data)\n"
+                 "    return real(verb, *arguments, **options)\n"
                  "ledger.run_helper = run_helper\n")
         for rc, code, said in ((1, 2, "was refused: helper said no"),
                                (2, 2, "was refused: helper said no"),
@@ -1356,6 +1356,24 @@ class SpellingTests(LedgerCase):
                        capture_output=True)
         self.assertEqual(stat.S_IMODE(self.ledger.stat().st_mode), 0o700)
         self.assert_refused(str(self.ledger), "unsafe log ACL")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.getuid() == 0,
+                         "only root can run as a uid with no account, and Linux needs no name")
+    def test_a_read_needs_no_account_name_on_linux(self):
+        nameless = 4242
+        with self.assertRaises(KeyError):
+            import pwd
+            pwd.getpwuid(nameless)
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            for name in [dirpath] + [os.path.join(dirpath, n) for n in dirnames + filenames]:
+                os.lchown(name, nameless, -1)
+        for args in (("show",), ("recall", "--", "x")):
+            with self.subTest(command=args[0]):
+                result = subprocess.run(
+                    [str(SHIM), args[0], "--ledger-dir", str(self.ledger), *args[1:]],
+                    cwd=self.root, env=self.env, capture_output=True, text=True,
+                    timeout=60, user=nameless)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(os.getuid() == 0, "only root can give a link another owner")
     def test_a_link_someone_else_owns_is_refused_however_it_is_spelled(self):
