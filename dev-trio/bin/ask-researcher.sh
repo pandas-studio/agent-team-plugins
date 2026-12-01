@@ -56,10 +56,13 @@ set -euo pipefail
 # copy would hold bash's value and not the caller's. That list is the union
 # measured on bash 3.2.57, 4.4.23, 5.2.37 and 5.3.20, running a script as a
 # user and as root (PS4 is rewritten only for root, on 4.4 and later). It is
-# skipped on every version, also where a name happens to survive. OLDPWD,
-# PPID, BASH_VERSINFO, PS1 and PS2 never reach the copy at all.
+# skipped on every version, also where a name happens to survive.
+# BASH_VERSINFO, PS1 and PS2 never reach the copy, and OLDPWD does not on
+# bash 3.2; bash 4.4 and later keep a caller's OLDPWD that names an existing
+# directory, and then the copy holds that value.
 # Limit: under `bash -a` the shell's own variables are exported before this
-# runs, so those not listed here (HOSTTYPE, …) are copied like the caller's.
+# runs, so those not listed here (HOSTTYPE, PPID, …) are copied like the
+# caller's.
 # The same function is in every entry point that resolves a model's CLI;
 # tests/smoke-hardening/75-env-command.sh checks that the copies are identical.
 dev_trio_env_snapshot() {

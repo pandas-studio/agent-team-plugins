@@ -357,6 +357,15 @@ for name in $(jq -r '.models | keys[] | sub("^m-"; "")' "$E/startup.json"); do
   printf '%-64s %s\n' "startup name $name" "$got"
   CASES+=("startup name $name"); GOT+=("$got"); WANT+=("$want")
 done
+# An OLDPWD naming an existing directory: bash 3.2 drops it (the command runs);
+# 4.4 and later keep it, and the copy then holds the caller's value, never bash's.
+want="$E/work"
+[ "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"')" != 3 ] || want="$E/stub2"
+got=$(cd "$E/work" && env -i PATH="$PATH" HOME="$HOME" AGENT_TEAM_MODELS_CONFIG="$E/startup.json" \
+  OLDPWD="$E/work" /bin/bash "$ROOT/dev-trio/bin/agent-team-models.sh" show m-OLDPWD 2>&1 \
+  | sed -n 's/^resolved binary: //p') || :
+printf '%-64s %s\n' 'startup name OLDPWD, an existing directory' "$got"
+CASES+=('startup name OLDPWD, an existing directory'); GOT+=("$got"); WANT+=("$want")
 
 # The researcher's setup check names only the override that took effect, and
 # replaying it checks the executable the failed run ran. The stubs fail (E317_FAIL).
