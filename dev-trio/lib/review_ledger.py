@@ -600,7 +600,7 @@ def create_root(place, physical, tail, paths):
         check_paths(paths + [physical])
         # Once the checks pass nobody else can replace physical, so the
         # descriptor taken before them is the directory they checked.
-        same_directory(physical, parent, os.stat)
+        same_directory(physical, parent)
     except BaseException:
         os.close(parent)
         raise
@@ -609,7 +609,7 @@ def create_root(place, physical, tail, paths):
         # Read-only: a helper that creates could make a tail moved aside in
         # the meantime again, under the same name.
         check_paths([wanted], team=wanted)
-        found = same_directory(wanted, last, os.lstat)
+        found = same_directory(wanted, last)
     finally:
         os.close(last)
     # The stat the identity check took: a second lookup could fail in ways
@@ -669,9 +669,12 @@ def open_directory(name, dir_fd, path):
         raise lookup_error(path, exc)
 
 
-def same_directory(path, fd, look):
+def same_directory(path, fd):
+    """The stat of path, which must be the directory fd holds. lstat: path is
+    physical, and a link put there would lead somewhere the checks did not
+    walk."""
     try:
-        found = look(path)
+        found = os.lstat(path)
         held = os.fstat(fd)
     except OSError as exc:
         raise lookup_error(path, exc)

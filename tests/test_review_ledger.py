@@ -1482,14 +1482,20 @@ class TailCreationTests(LedgerCase):
             "    calls.append(1)\n"
             "    if len(calls) == int(os.environ['CALL']):\n"
             "        os.rename(os.environ['SWAP'], os.environ['SWAP'] + ' old')\n"
-            "        os.mkdir(os.environ['SWAP'], 0o700)\n"
+            "        if os.environ['WITH'] == 'link':\n"
+            "            os.symlink(os.environ['SWAP'] + ' old', os.environ['SWAP'])\n"
+            "        else:\n"
+            "            os.mkdir(os.environ['SWAP'], 0o700)\n"
             "ledger.check_paths = check_paths\n")
         base = self.root / "base"
         base.mkdir(mode=0o700)
         self.ledger = base / "new" / "ledger"
-        for call, swapped in ((1, base), (2, self.ledger)):
-            with self.subTest(call=call):
-                self.env.update(CALL=str(call), SWAP=str(swapped))
+        # A link to the moved directory leads where the descriptor is, but
+        # through a path the checks did not walk.
+        for call, swapped, with_ in ((1, base, "dir"), (1, base, "link"),
+                                     (2, self.ledger, "dir")):
+            with self.subTest(call=call, replaced_by=with_):
+                self.env.update(CALL=str(call), SWAP=str(swapped), WITH=with_)
                 result = self.child(swap, "open", "gate")
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("%s is not the directory that was checked" % swapped,
@@ -1501,7 +1507,10 @@ class TailCreationTests(LedgerCase):
                 else:
                     self.assertEqual(list(self.ledger.iterdir()), [])
                     self.assertEqual(list(old.iterdir()), [])
-                shutil.rmtree(base)
+                if base.is_symlink():
+                    base.unlink()
+                else:
+                    shutil.rmtree(base)
                 if call == 1:
                     shutil.rmtree(old)
                 base.mkdir(mode=0o700)
