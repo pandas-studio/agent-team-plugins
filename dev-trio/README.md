@@ -722,12 +722,14 @@ parent directory is not looked at. Every command, reads included, checks every l
 every directory the path goes through to reach the ledger — a directory a later `..` leaves
 and the targets of links inside links included — and each link must be yours or root's.
 `open` refuses a `..` after a part of the path that is not there yet, and a link that
-leads to nothing. A directory that fails is refused with the `chmod` to
-run; nothing is repaired for you. Under a Linux default ACL the first `open` can
-create the ledger directory group-writable and then refuse it, leaving it empty: run the
-`chmod 700` and `open` again. Files are `0600` whatever your umask. The
-`.gitignore` keeps the ledger out of `git add -A` in a repository whose own ignore file
-does not mention it; it must stay a regular file holding `*`.
+leads to nothing. The part that is not there yet is created one directory at a time: each
+is asked for as `0700`, and its owner and permission bits are checked before the next is
+made in it. A link found at a name `open` is creating is never followed. If `open` finds
+one of those names taken when it goes to create it, it stops with exit 1 and creates
+nothing in it; run it again, and the path is checked as one that is already there. A directory that
+fails is refused with the `chmod` to run; nothing is repaired for you. Files are `0600`
+whatever your umask. The `.gitignore` keeps the ledger out of `git add -A` in a repository
+whose own ignore file does not mention it; it must stay a regular file holding `*`.
 
 **Exit codes.** 0 done, a repeat that changed nothing included. 1 a file-system error: run
 the same command again. A ledger or thread directory that cannot be created is one: the
