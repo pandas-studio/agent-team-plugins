@@ -929,11 +929,11 @@ class PrivacyTests(LedgerCase):
         # A shell that dies on an expansion error exits 1 before any
         # `|| return 2` runs, so a 1 from the helper stays a refusal.
         patch = ("real = ledger.run_helper\n"
-                 "def run_helper(verb, argument=None, data=None):\n"
+                 "def run_helper(verb, *arguments, **options):\n"
                  "    if verb == 'prepare-dir':\n"
                  "        return ledger.subprocess.CompletedProcess([], int(os.environ['RC']),\n"
                  "                                                  b'', b'helper said no\\n')\n"
-                 "    return real(verb, argument, data)\n"
+                 "    return real(verb, *arguments, **options)\n"
                  "ledger.run_helper = run_helper\n")
         for rc, code, said in ((1, 2, "was refused: helper said no"),
                                (2, 2, "was refused: helper said no"),
@@ -1218,6 +1218,184 @@ class LocationTests(LedgerCase):
                 self.assertIn("Open threads: gate, other", result.stderr)
         self.assertEqual(sorted(p.name for p in self.ledger.iterdir()),
                          [".gitignore", "gate", "other"])
+
+
+class SpellingTests(LedgerCase):
+    """Every link and directory a locator resolves through gets the checks,
+    for every command (#338)."""
+
+    def setUp(self):
+        super().setUp()
+        self.open()
+        self.record_id = self.recorded()
+
+    def five(self):
+        summary = str(self.summary_file(summary_doc(stem="reviewer-s-%d" % self.counter)))
+        return (("show",), ("recall", "--", "x"),
+                ("record", "--thread", "gate", "--round", "2", "--summary", summary,
+                 "--exit-status", "0"),
+                ("void", "--thread", "gate", "--record", self.record_id, "--reason", "x"),
+                ("open", "second"))
+
+    def through(self, place, args):
+        return self.run_ledger(args[0], "--ledger-dir", place, *args[1:])
+
+    def assert_unchanged(self):
+        self.assertEqual(len(self.record_files()), 1)
+        self.assertEqual(list((self.ledger / "gate").glob("*.void.json")), [])
+        self.assertFalse((self.ledger / "second").exists())
+
+    def assert_refused(self, place, message):
+        for args in self.five():
+            with self.subTest(place=place, command=args[0]):
+                result = self.through(place, args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assert_unchanged()
+
+    def loose(self, name="loose"):
+        path = self.root / name
+        path.mkdir()
+        path.chmod(0o777)   # not sticky: refused on every host
+        self.addCleanup(path.chmod, 0o700)
+        return path
+
+    def test_a_link_in_a_loose_directory_is_refused(self):
+        loose = self.loose()
+        (loose / "x").symlink_to(self.ledger, target_is_directory=True)
+        for place in (str(loose / "x"), str(loose / "x") + "/"):
+            self.assert_refused(place, "unsafe log ancestor")
+
+    def test_a_link_that_leads_through_a_loose_directory_is_refused(self):
+        loose = self.loose()
+        mine = self.root / "mine"
+        mine.mkdir(mode=0o700)
+        (loose / "l2").symlink_to(self.ledger, target_is_directory=True)
+        (mine / "l1").symlink_to(loose / "l2", target_is_directory=True)
+        for place in (str(mine / "l1"), str(mine / "l1") + "/"):
+            self.assert_refused(place, "unsafe log ancestor")
+
+    def test_a_directory_a_later_dotdot_leaves_is_checked(self):
+        loose = self.loose()
+        self.assert_refused(str(loose / ".." / "the ledger"), "unsafe log ancestor")
+
+    def test_a_relative_link_with_a_trailing_slash_reaches_the_ledger(self):
+        links = self.root / "links"
+        links.mkdir(mode=0o700)
+        (links / "rel").symlink_to(Path("..") / "the ledger", target_is_directory=True)
+        place = str(links) + "//rel/./"
+        for args in self.five():
+            with self.subTest(command=args[0]):
+                result = self.through(place, args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.record_files()), 2)
+        self.assertEqual(len(list((self.ledger / "gate").glob("*.void.json"))), 1)
+        self.assertTrue((self.ledger / "second" / "thread.json").is_file())
+        self.recorded(self.finding_summary("a.py:1 — needle", stem="reviewer-n-1"))
+        shown = self.through(place, ("show",))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual([row[0] for row in self.rows(shown)], ["thread", "gate", "second"])
+        found = self.through(place, ("recall", "--", "needle"))
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertIn("a.py:1 — needle", found.stdout)
+
+    def test_a_spelling_the_system_cannot_resolve_is_refused(self):
+        chain = self.root / "chain"
+        chain.mkdir(mode=0o700)
+        previous = self.ledger
+        for number in range(33):
+            link = chain / ("l%d" % number)
+            link.symlink_to(previous, target_is_directory=True)
+            previous = link
+        # macOS follows at most 32 links, Linux 40.
+        thirty_three = self.through(str(previous), ("show",))
+        self.assertEqual(thirty_three.returncode, 2 if sys.platform == "darwin" else 0,
+                         thirty_three.stderr)
+        for number in range(33, 41):
+            link = chain / ("l%d" % number)
+            link.symlink_to(previous, target_is_directory=True)
+            previous = link
+        too_long = str(self.root) + "/" * 5000 + "the ledger"
+        for place in (str(previous), too_long):
+            with self.subTest(place=place[:80]):
+                result = self.through(place, ("show",))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("there is no ledger at", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        missing_leaf = str(self.root) + "/" * 5000 + "new ledger"
+        created = self.run_ledger("open", "gate", "--ledger-dir", missing_leaf)
+        self.assertEqual(created.returncode, 2, created.stderr)
+        self.assertIn("cannot use", created.stderr)
+        self.assertFalse((self.root / "new ledger").exists())
+
+    @unittest.skipIf(os.getuid() == 0, "root searches any directory")
+    def test_a_dotdot_needs_search_permission_on_the_directory_it_leaves(self):
+        locked = self.root / "locked"
+        locked.mkdir(mode=0o600)
+        self.addCleanup(locked.chmod, 0o700)
+        self.assert_refused(str(locked / ".." / "the ledger"), "")
+
+    def test_open_refuses_what_it_cannot_resolve_before_creating(self):
+        (self.root / "loop").symlink_to(self.root / "loop")
+        (self.root / "dangling").symlink_to(self.root / "nowhere")
+        for place in (str(self.root / "missing" / ".." / "new ledger"),
+                      str(self.root / "loop" / "ledger"),
+                      str(self.root / "dangling")):
+            with self.subTest(place=place):
+                result = self.run_ledger("open", "gate", "--ledger-dir", place)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        for name in ("missing", "new ledger", "nowhere"):
+            self.assertFalse((self.root / name).exists(), name)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ACL syntax")
+    def test_every_command_refuses_a_macos_acl_on_the_root(self):
+        entry = "group:everyone allow add_file,add_subdirectory,delete_child"
+        subprocess.run(["chmod", "+a", entry, str(self.ledger)], check=True,
+                       capture_output=True)
+        self.assertEqual(stat.S_IMODE(self.ledger.stat().st_mode), 0o700)
+        self.assert_refused(str(self.ledger), "unsafe log ACL")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.getuid() == 0,
+                         "only root can run as a uid with no account, and Linux needs no name")
+    def test_a_read_needs_no_account_name_on_linux(self):
+        import pwd
+        taken = {entry.pw_uid for entry in pwd.getpwall()}
+        nameless = next(uid for uid in range(4242, 65534) if uid not in taken)
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            for name in [dirpath] + [os.path.join(dirpath, n) for n in dirnames + filenames]:
+                os.lchown(name, nameless, -1)
+        for args in (("show",), ("recall", "--", "x")):
+            with self.subTest(command=args[0]):
+                result = subprocess.run(
+                    [str(SHIM), args[0], "--ledger-dir", str(self.ledger), *args[1:]],
+                    cwd=self.root, env=self.env, capture_output=True, text=True,
+                    timeout=60, user=nameless)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(os.getuid() == 0, "only root can give a link another owner")
+    def test_a_link_someone_else_owns_is_refused_however_it_is_spelled(self):
+        cases = [(hops, slash) for hops in ("direct", "two hops") for slash in ("", "/")]
+        for number, (hops, slash) in enumerate(cases):
+            with self.subTest(hops=hops, slash=slash):
+                # A ledger of its own each, so one case that is accepted
+                # cannot change what the next one finds.
+                self.ledger = self.root / ("ledger %d" % number)
+                self.open()
+                self.record_id = self.recorded()
+                mine = self.root / ("mine %d" % number)
+                mine.mkdir(mode=0o700)
+                if hops == "direct":
+                    link = mine / "link"
+                    link.symlink_to(self.ledger, target_is_directory=True)
+                    os.lchown(link, 65534, -1)
+                else:
+                    (mine / "l2").symlink_to(self.ledger, target_is_directory=True)
+                    os.lchown(mine / "l2", 65534, -1)
+                    link = mine / "l1"
+                    link.symlink_to(mine / "l2", target_is_directory=True)
+                self.assert_refused(str(link) + slash, "unsafe log symlink")
 
 
 class OutputTests(LedgerCase):
@@ -1593,6 +1771,8 @@ class RefusalTests(LedgerCase):
                 with self.subTest(through=label, command=args[0]):
                     result = self.run_ledger(args[0], "--ledger-dir", place, *args[1:])
                     self.assertEqual(result.returncode, 2, result.stderr)
+                    if args[0] != "open":
+                        self.assertIn("there is no ledger at", result.stderr)
         self.assertEqual(self.record_files(), [])
         self.assertFalse((self.ledger / "second").exists())
         self.assertFalse((self.root / "no such place").exists())

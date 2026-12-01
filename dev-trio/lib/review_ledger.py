@@ -296,10 +296,8 @@ def load_published(path, kind, thread):
 
 # -- helpers that run the wrappers' own shell functions -------------------------
 
-def run_helper(verb, argument=None, data=None):
-    command = ["bash", HELPERS, verb]
-    if argument is not None:
-        command.append(argument)
+def run_helper(verb, *arguments, data=None):
+    command = ["bash", HELPERS, verb, *arguments]
     try:
         return subprocess.run(command, input=data, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE)
@@ -319,6 +317,17 @@ def prepare_dir(path):
             raise LedgerError(EXIT_IO, "cannot create the directory %s%s" % (shown(path), detail))
         raise LedgerError(EXIT_USAGE, "the directory %s was refused%s" % (shown(path), detail))
     return os.fsdecode(proc.stdout[:-1])
+
+
+def check_paths(paths, team=None):
+    """The wrappers' checks on each path and every ancestor, creating
+    nothing; team is also checked as the directory the files go in."""
+    arguments = (["--team", team] if team is not None else []) + list(paths)
+    proc = run_helper("check-paths", *arguments)
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise LedgerError(EXIT_USAGE, "the ledger directory was refused%s"
+                          % (": " + shown(detail) if detail else ""))
 
 
 def read_result(result):
@@ -399,27 +408,155 @@ def require_private(path, what):
         raise LedgerError(EXIT_USAGE, "%s %s: %s" % (what, shown(path), problem))
 
 
-def root_for_read(args):
+class Unresolved(Exception):
+    """A locator that does not lead to a directory; the message is why."""
+
+
+MAX_LINKS = 40   # Linux's bound before ELOOP; located() also asks the kernel (macOS: 32)
+
+
+def resolve_existing(place):
+    """Follow the absolute path place one component at a time, as the kernel
+    would, over what exists; create nothing.
+
+    Returns (physical, tail, paths): the physical directory the existing part
+    leads to, the components after the first missing one, and every link and
+    directory the walk went through, for check_paths. A directory that a later
+    ".." leaves is among them: it was traversed. os.path.realpath does the
+    same walk but does not say what it followed.
+
+    A link or a directory someone else owns is refused on the lstat the walk
+    used, before the link is read or the directory entered: once each one is
+    the caller's or root's, in a directory check_paths then finds safe, nobody
+    else can replace it, so what was followed is what gets checked."""
+    uid = os.getuid()
+    end_of_link = object()   # pushed under a link's components
+    pending = [part for part in reversed(place.split("/")) if part not in ("", ".")]
+    current = "/"
+    paths = []
+    links = 0
+    open_links = 0
+    while pending:
+        part = pending.pop()
+        if part is end_of_link:
+            open_links -= 1
+            continue
+        try:
+            if part == "..":
+                # The kernel needs search permission on current to leave it.
+                os.lstat(os.path.join(current, ".."))
+                current = os.path.dirname(current)
+                continue
+            path = os.path.join(current, part)
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                if open_links:
+                    raise Unresolved("a link on the way leads to nothing at %s" % shown(path))
+                tail = [part] + [item for item in reversed(pending) if item is not end_of_link]
+                return current, tail, prune(paths)
+            if stat.S_ISLNK(info.st_mode):
+                if info.st_uid not in (0, uid):
+                    raise LedgerError(EXIT_USAGE, "the ledger directory was refused: unsafe "
+                                      "log symlink: %s (must be owned by root or the caller)"
+                                      % shown(path))
+                links += 1
+                if links > MAX_LINKS:
+                    raise Unresolved("more than %d links" % MAX_LINKS)
+                target = os.readlink(path)
+                paths.append(path)
+                pending.append(end_of_link)
+                open_links += 1
+                pending.extend(part for part in reversed(target.split("/"))
+                               if part not in ("", "."))
+                if target.startswith("/"):
+                    current = "/"
+            elif stat.S_ISDIR(info.st_mode):
+                if info.st_uid not in (0, uid):
+                    raise LedgerError(EXIT_USAGE, "the ledger directory was refused: unsafe "
+                                      "log ancestor: %s (must be owned by root or the caller)"
+                                      % shown(path))
+                current = path
+                paths.append(path)
+            else:
+                raise Unresolved("%s is not a directory" % shown(path))
+        except OSError as exc:
+            raise Unresolved("%s: %s" % (shown(exc.filename or current), exc.strerror or exc))
+    return current, [], prune(paths)
+
+
+def prune(paths):
+    """paths without those another one lies under: check_paths walks each
+    path up to / anyway."""
+    kept = []
+    for path in paths:
+        if path in kept:
+            continue
+        if any(other.startswith(path.rstrip("/") + "/") for other in paths):
+            continue
+        kept.append(path)
+    return kept
+
+
+def located(args, create):
+    """(place, physical, tail, paths) for the root, or the refusal for a
+    locator that does not lead to one."""
     place = locator(args)
-    # The spelling as given: realpath alone would drop "x/.." even where x is a
-    # file, or is not there, and reach a directory the path does not lead to.
-    if not os.path.isdir(place):
-        raise LedgerError(EXIT_USAGE, "there is no ledger at %s" % shown(place))
-    root = os.path.realpath(place)
+    hint = "" if create is None else "; `open` a thread first"
+    try:
+        physical, tail, paths = resolve_existing(place)
+        # The kernel's own lookup of the spelling must agree with the walk: it
+        # has limits the walk does not repeat (macOS stops at 32 links, and a
+        # spelling can be too long to look up). It reaches the same directory,
+        # or, where part of the path is not there yet, fails for that reason.
+        try:
+            found = os.stat(place)
+            same = os.path.samestat(found, os.stat(physical))
+        except FileNotFoundError:
+            found = same = None
+        except OSError as exc:
+            raise Unresolved(exc.strerror or str(exc))
+        if (found is None) != bool(tail) or same is False:
+            raise Unresolved("the system resolves it to another directory")
+    except Unresolved as exc:
+        if create:
+            raise LedgerError(EXIT_USAGE, "cannot use %s as a ledger: %s"
+                              % (shown(place), exc))
+        raise LedgerError(EXIT_USAGE, "there is no ledger at %s (%s)%s"
+                          % (shown(place), exc, hint))
+    if tail and not create:
+        raise LedgerError(EXIT_USAGE, "there is no ledger at %s%s" % (shown(place), hint))
+    if ".." in tail:
+        # What ".." would name depends on a directory that is not there yet.
+        raise LedgerError(EXIT_USAGE, "cannot use %s as a ledger: \"..\" follows %s, "
+                          "which is not there" % (shown(place), shown(tail[0])))
+    return place, physical, tail, paths
+
+
+def root_for_read(args):
+    _place, root, _tail, paths = located(args, create=None)
     require_private(root, "ledger directory")
+    check_paths(paths, team=root)
     return root
 
 
 def root_for_write(args, create):
     """The physical root, checked as a log directory is. Only `open` creates
     one; for the other commands a ledger that is not there is a refusal."""
-    place = locator(args)
+    place, physical, tail, paths = located(args, create)
     if not create:
-        if not os.path.isdir(place):
-            raise LedgerError(EXIT_USAGE, "there is no ledger at %s; `open` a thread first"
-                              % shown(place))
-        place = os.path.realpath(place)
-    root = prepare_dir(place)
+        require_private(physical, "ledger directory")
+        check_paths(paths, team=physical)
+        check_ignore(physical, create)
+        return physical
+    check_paths(paths, team=None if tail else physical)
+    # Its existing part is physical now, so the helper's own walk over the
+    # spelling meets no link and no "..".
+    wanted = os.path.join(physical, *tail)
+    root = prepare_dir(wanted)
+    if root != wanted:
+        raise LedgerError(EXIT_USAGE, "ledger directory %s is not the directory %s leads to"
+                          % (shown(root), shown(place)))
     require_private(root, "ledger directory")
     check_ignore(root, create)
     return root
