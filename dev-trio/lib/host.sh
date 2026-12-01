@@ -76,6 +76,23 @@ _dev_trio_dir_mode_owner() {
   fi
 }
 
+# Split _dev_trio_dir_mode_owner's output into mode (as a number), owner and
+# gid, which the caller declares local. stat prints octal digits and two
+# decimal ids, one space apart. Any other text would make $((8#...)) an
+# arithmetic error, which abandons the caller's whole command (its `||` and
+# `if` never run), or would read as a different, valid-looking record. The
+# whole string is matched, so an embedded newline is refused, and the split
+# does not depend on IFS.
+_dev_trio_read_mode_owner() {
+  local re='^([01234567]+) ([0123456789]+) ([0123456789]+)$'
+  if [[ $2 =~ $re ]]; then
+    mode=$((8#${BASH_REMATCH[1]})) owner=${BASH_REMATCH[2]} gid=${BASH_REMATCH[3]}
+    return 0
+  fi
+  printf 'dev-trio: cannot read the mode and owner of %q (stat printed %q)\n' "$1" "$2" >&2
+  return 1
+}
+
 _dev_trio_symlink_owner() {
   if [ "$_DEV_TRIO_OS" = Darwin ]; then
     /usr/bin/stat -f '%u' "$1"
@@ -159,8 +176,7 @@ _dev_trio_check_log_ancestors() {
       return 1
     fi
     details=$(_dev_trio_dir_mode_owner "$path") || return 1
-    read -r mode owner gid <<<"$details"
-    mode=$((8#$mode))
+    _dev_trio_read_mode_owner "$path" "$details" || return 1
     if [ "$path" = "$team_dir" ]; then
       if [ "$owner" != "$uid" ]; then
         echo "dev-trio: unsafe team log directory: $path (must be caller-owned)" >&2
@@ -225,8 +241,9 @@ dev_trio_check_platform() {
 # Status 3: mkdir ran and could not create the directory (a file-system
 # error, with mkdir's message on stderr). Status 2: refused, or it could not
 # be checked.
-# Not 1: bash exits 1 on an expansion error before a `|| return 2` runs, so a
-# 1 can be a failed check.
+# Not 1: an expansion error abandons the caller's command before a
+# `|| return 2` runs, and inside $(...) that ends the subshell with 1, so a 1
+# can be a failed check.
 dev_trio_prepare_log_dir() {
   local requested="$1" physical uid caller private_gid existing existing_physical team_arg mkdir_rc
   case "$requested" in /*) ;; *) requested="$PWD/$requested" ;; esac
@@ -305,9 +322,8 @@ dev_trio_new_log_fd_is_private() {
   # Darwin's /dev/fd mode describes the devfs node, not the opened file.
   # Read metadata through the path, then confirm it still names this fd.
   details=$(_dev_trio_dir_mode_owner "$path") || return 1
-  read -r mode owner gid <<<"$details"
+  _dev_trio_read_mode_owner "$path" "$details" || return 1
   size=$(dev_trio_fd_size "$fd") || return 1
-  mode=$((8#$mode))
   [ "$owner" = "$uid" ] && [ "$size" = 0 ] && (( (mode & 0077) == 0 )) \
     && dev_trio_fd_matches_path "$path" "$fd"
 }
