@@ -1,6 +1,6 @@
 {
   "name": "spec-trio",
-  "version": "0.3.19",
+  "version": "0.3.20",
   "description": "Antigravity-conducted spec-gated planner, coder, and reviewer loops with selectable models.",
   "author": {
     "name": "pandas-studio"

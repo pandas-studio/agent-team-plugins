@@ -70,11 +70,13 @@
 # Binary resolution precedence (registry_resolve_command):
 #   1. REGISTRY_CMD_OVERRIDE (legacy per-role *_CLI env, set by the caller)
 #   2. model env_command value      3. model command
-# The env_command value is the caller's: when a wrapper took an entry snapshot
-# of its environment (dev_trio_env_snapshot in dev-trio's ask-reviewer.sh and
-# ask-researcher.sh, #317), it is read from that copy, so no variable the
-# wrapper or this file assigns can stand in for it, and an env_command naming
-# the snapshot's own arrays is refused (rc 3). Without a snapshot it is the live
+# The env_command value is the caller's: every entry point that resolves a
+# model's CLI takes an entry snapshot of its environment (dev_trio_env_snapshot,
+# #317, #331), and the value is read from that copy, so no variable the script
+# or this file assigns can stand in for it, and an env_command naming the
+# snapshot's own arrays is refused (rc 3) unless REGISTRY_CMD_OVERRIDE wins
+# first. Names the snapshot skips read as
+# unset. Without a snapshot (a direct caller of this file) it is the live
 # variable, as it always was.
 #
 # Dependency: jq (1.6+). Sourced into scripts that run `set -euo pipefail`, so

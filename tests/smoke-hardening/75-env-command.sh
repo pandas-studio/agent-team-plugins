@@ -193,11 +193,25 @@ jq -n '{version:1, models:{m317:{command:"fallback-cmd", env_command:"CUSTOM_CLI
 assert_eq "$(env AGENT_TEAM_MODELS_CONFIG="$S/models.json" CUSTOM_CLI=live-cmd \
   _REGISTRY_ENV_NAMES=CUSTOM_CLI _REGISTRY_ENV_VALUES=planted-cmd \
   bash -c '. "$1/dev-trio/lib/registry.sh"; registry_resolve_command m317' _ "$ROOT")" live-cmd
-# Both wrappers hold the same snapshot function; the snapshot mode below runs it.
-e317_function() { sed -n '/^dev_trio_env_snapshot() {$/,/^}$/p' "$ROOT/dev-trio/bin/$1"; }
-SNAPSHOT_FN=$(e317_function ask-reviewer.sh)
+# Every entry point that resolves a model's CLI holds the same snapshot function,
+# called once (#331); the snapshot mode below runs it. A copy that is missing
+# compares as empty.
+E331_ENTRY_POINTS="dev-trio/bin/ask-reviewer.sh dev-trio/bin/ask-researcher.sh
+dev-trio/bin/dev-trio-doctor.sh dev-trio/bin/agent-team-models.sh
+debate-conductor/bin/agent-team-models.sh debate-conductor/bin/debate.sh
+debate-conductor/lib/ask-generator.sh debate-conductor/lib/ask-critic.sh
+ralph-trio/bin/ralph-trio.sh ralph-trio/bin/ralph-solo.sh spec-trio/bin/spec-trio.sh"
+e317_function() { sed -n '/^dev_trio_env_snapshot() {$/,/^}$/p' "$ROOT/$1"; }
+SNAPSHOT_FN=$(e317_function dev-trio/bin/ask-reviewer.sh)
 assert_ok test -n "$SNAPSHOT_FN"
-assert_eq "$(e317_function ask-researcher.sh)" "$SNAPSHOT_FN"
+for f in $E331_ENTRY_POINTS; do
+  assert_eq "$(e317_function "$f")" "$SNAPSHOT_FN"
+  assert_eq "$(grep -c '^dev_trio_env_snapshot "\$-"$' "$ROOT/$f")" 1
+done
+# And no other script defines it.
+assert_eq "$(cd "$ROOT" && grep -rl --include='*.sh' '^dev_trio_env_snapshot() {$' \
+  dev-trio debate-conductor ralph-trio spec-trio runtime | sort)" \
+  "$(printf '%s\n' $E331_ENTRY_POINTS | sort)"
 for mode in live snapshot; do
   out=$(env AGENT_TEAM_MODELS_CONFIG="$S/models.json" CUSTOM_CLI=$'\n' E317_MODE="$mode" \
     E317_FN="$SNAPSHOT_FN" bash -c '
@@ -242,5 +256,206 @@ assert_eq "$(env AGENT_TEAM_MODELS_CONFIG="$S/models-lower.json" E317_FN="$SNAPS
   dev_trio_env_snapshot "$-"
   . "$1/dev-trio/lib/registry.sh"
   printf "%s %s\n" "$(registry_env_value ifs)" "$(registry_resolve_command m317)"' _ "$ROOT")" 'lower lower-cmd'
+
+# --- #331: every entry point, not only the two wrappers ---------------------
+# m331's env_command is `id`, a local of registry_resolve_command and
+# _registry_run_as; the caller sets id to a stub. Without a snapshot each entry
+# point resolved (or ran) the model id `m331` instead. The stub records each run.
+E="$TMP/e331"
+mkdir -p "$E/work"
+for stub in stub stub2; do
+  marker=ran
+  [ "$stub" = stub ] || marker=ran2
+  cat > "$E/$stub" <<STUB
+#!/usr/bin/env bash
+cat > /dev/null
+printf '%s\n' "\$*" >> "$E/$marker"
+printf '## Verdict\nSHIP — fine\n\nVerdict: RECONSIDER\n\n## Findings\n\n### Blocker\n- None.\n'
+STUB
+  chmod +x "$E/$stub"
+done
+jq -n --arg miss "$E/missing-fallback" --arg s2 "$E/stub2" '{version:1, models:{
+    m331:{command:$miss, env_command:"id", prompt_via:"stdin", args:[]},
+    m331b:{command:$s2, prompt_via:"stdin", args:[]}},
+  roles:{"ralph-trio.worker":"m331", "ralph-trio.planner":"m331", "ralph-trio.coder":"m331",
+    "spec-trio.planner":"m331", "spec-trio.coder":"m331"}}' > "$E/models.json"
+G="$E/repo"
+git init -q "$G"
+git -C "$G" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+printf 'prompt\n' > "$G/PROMPT.md"
+printf '# spec\n' > "$G/spec.md"
+# e331_run <dir> <script> [args...]: run in a clean environment with id set;
+# prints the first recorded stub run, or `none`, then rc.
+e331_run() {
+  local dir="$1" rc=0
+  shift
+  rm -f "$E/ran" "$E/ran2"
+  printf -- '- [ ] task\n' > "$G/BACKLOG.md"
+  (cd "$dir" && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" TMUX= AGENT_TEAM=e331 \
+    AGENT_TEAM_MODELS_CONFIG="$E/models.json" DEV_TRIO_LOG_DIR="$E/log" DEBATE_LOG_DIR="$E/dlog" \
+    RALPH_TRIO_WORKSPACE="$E/rws" SPEC_TRIO_WORKSPACE="$E/sws" DEV_TRIO_AGY_HOME="$DEV_TRIO_AGY_HOME" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 DEV_TRIO_PM_HOST=codex \
+    DEBATE_CONDUCTOR_PM_HOST=codex RALPH_TRIO_PM_HOST=codex SPEC_TRIO_PM_HOST=codex \
+    DEV_TRIO_RESEARCHER_MODEL=m331 id="$E/stub" "$@" < /dev/null > "$E/out" 2>&1) || rc=$?
+  if [ -s "$E/ran" ]; then printf 'stub'; else printf 'none'; fi
+  # m331b's stub (the debate's critic) has its own marker; no case runs it.
+  [ ! -s "$E/ran2" ] || printf ' stub2'
+  printf ' rc=%s\n' "$rc"
+}
+CASES=()
+GOT=()
+WANT=()
+e331_case() { # <want> <label> <e331_run args...>
+  local want="$1" label="$2" got
+  shift 2
+  got=$(e331_run "$@")
+  printf '%-64s %s\n' "$label" "$got"
+  CASES+=("$label"); GOT+=("$got"); WANT+=("$want")
+}
+for plugin in dev-trio debate-conductor; do
+  e331_case 'none rc=0' "$plugin agent-team-models show" "$E/work" \
+    "$ROOT/$plugin/bin/agent-team-models.sh" show m331
+  GOT[${#GOT[@]}-1]="${GOT[${#GOT[@]}-1]} $(sed -n 's/^resolved binary: //p' "$E/out")"
+  WANT[${#WANT[@]}-1]="none rc=0 $E/stub"
+done
+e331_case 'none rc=0' 'dev-trio-doctor --research' "$E/work" "$ROOT/dev-trio/bin/dev-trio-doctor.sh" --research
+GOT[${#GOT[@]}-1]="${GOT[${#GOT[@]}-1]} $(sed -n 's/^\[ok\] Researcher executable: //p' "$E/out")"
+WANT[${#WANT[@]}-1]="none rc=0 $E/stub"
+e331_case 'stub rc=0' 'ask-generator' "$E/work" "$ROOT/debate-conductor/lib/ask-generator.sh" --model m331 q
+e331_case 'stub rc=0' 'ask-critic' "$E/work" "$ROOT/debate-conductor/lib/ask-critic.sh" --model m331 q
+e331_case 'stub rc=0' 'debate.sh -n 1 (preflight and generator)' "$E/work" \
+  "$ROOT/debate-conductor/bin/debate.sh" -n 1 --primary-gen=m331 --primary-crit=m331b topic
+# A real stage, not --dry-run (which resolves nothing); what happens after the
+# stub's answer is these drivers' business, so only that the stub ran is compared.
+# --autoship and --no-research: without them the drivers look for dev-trio's
+# wrappers before the first stage, which a clean runner does not have.
+e331_case 'stub rc=*' 'ralph-solo.sh, one iteration' "$G" \
+  "$ROOT/ralph-trio/bin/ralph-solo.sh" --prompt PROMPT.md --max-iter 1
+e331_case 'stub rc=*' 'ralph-trio.sh, one iteration' "$G" \
+  "$ROOT/ralph-trio/bin/ralph-trio.sh" --backlog BACKLOG.md --max-iter 1 --no-research --autoship
+e331_case 'stub rc=*' 'spec-trio.sh, one iteration' "$G" \
+  "$ROOT/spec-trio/bin/spec-trio.sh" --spec spec.md --backlog BACKLOG.md --max-iter 1 \
+  --test-cmd true --no-research --autoship
+
+# Names bash sets or rewrites at startup are not copied, so an env_command naming
+# one falls back to the model's command; so do names that never reach the copy.
+# Checked through a real entry point, run as a script (a `bash -c` string would
+# also set BASH_EXECUTION_STRING). The control name is copied.
+jq -n --arg cmd "$E/stub2" '{version:1, models:{}, roles:{}} | .models = ([
+    "IFS","PWD","SHLVL","OPTIND","OPTERR","BASH","BASH_VERSION","BASHPID","BASH_ARGV0",
+    "BASH_SUBSHELL","BASH_COMMAND","BASH_MONOSECONDS","EPOCHSECONDS","EPOCHREALTIME",
+    "SRANDOM","RANDOM","SECONDS","LINENO","HISTCMD","COMP_WORDBREAKS","PS4",
+    "OLDPWD","PPID","BASH_VERSINFO","PS1","PS2","E331_KEEP"]
+  | map({key: ("m-" + .), value: {command:$cmd, env_command:., prompt_via:"stdin", args:[]}})
+  | from_entries)' > "$E/startup.json"
+for name in $(jq -r '.models | keys[] | sub("^m-"; "")' "$E/startup.json"); do
+  want="$E/stub2"
+  [ "$name" != E331_KEEP ] || want=/caller
+  got=$(cd "$E/work" && env -i PATH="$PATH" HOME="$HOME" AGENT_TEAM_MODELS_CONFIG="$E/startup.json" \
+    "$name=/caller" /bin/bash "$ROOT/dev-trio/bin/agent-team-models.sh" show "m-$name" 2>&1 \
+    | sed -n 's/^resolved binary: //p') || :
+  printf '%-64s %s\n' "startup name $name" "$got"
+  CASES+=("startup name $name"); GOT+=("$got"); WANT+=("$want")
+done
+# An OLDPWD naming an existing directory: bash 3.2 drops it (the command runs);
+# 4.4 and later keep it, and the copy then holds the caller's value, never bash's.
+want="$E/work"
+[ "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"')" != 3 ] || want="$E/stub2"
+got=$(cd "$E/work" && env -i PATH="$PATH" HOME="$HOME" AGENT_TEAM_MODELS_CONFIG="$E/startup.json" \
+  OLDPWD="$E/work" /bin/bash "$ROOT/dev-trio/bin/agent-team-models.sh" show m-OLDPWD 2>&1 \
+  | sed -n 's/^resolved binary: //p') || :
+printf '%-64s %s\n' 'startup name OLDPWD, an existing directory' "$got"
+CASES+=('startup name OLDPWD, an existing directory'); GOT+=("$got"); WANT+=("$want")
+
+# The researcher's setup check names only the override that took effect, and
+# replaying it checks the executable the failed run ran. The stubs fail (E317_FAIL).
+# e331_hint <label> <want: override|fallback> <env_command> [VAR=value]...
+e331_hint() {
+  local label="$1" want="$2" name="$3" got cmd doctor
+  shift 3
+  got=$(e317_run researcher claude "$name" stub E317_FAIL=1 "$@")
+  cmd=$(sed -n 's/^  \(DEV_TRIO_PM_HOST=.*--research\)$/\1/p' "$S/err")
+  cp "$S/err" "$E/hint-err"
+  doctor=$(cd "$S/work" && eval "env -i PATH=\"\$PATH\" HOME=\"\$HOME\" $cmd" 2>&1 \
+    | sed -n 's/^\[ok\] Researcher executable: //p') || :
+  got="$got doctor=${doctor##*/}"
+  printf '%-64s %s\n' "hint: $label" "$got"
+  CASES+=("hint: $label"); GOT+=("$got"); WANT+=("$want rc=* doctor=$want")
+}
+e331_hint 'env_command set' override CUSTOM_CLI "CUSTOM_CLI=$S/override"
+e331_hint 'nothing set' fallback CUSTOM_CLI
+e331_hint 'RESEARCHER_CLI over a private QUERY' override QUERY \
+  "RESEARCHER_CLI=$S/override" QUERY=zz331private
+assert_ok grep -Fq " RESEARCHER_CLI=$(printf '%q' "$S/override") " "$E/hint-err"
+assert_ok absent -F zz331private "$E/hint-err"
+assert_ok absent -F ' QUERY=' "$E/hint-err"
+e331_hint 'env_command PWD, a skipped name' fallback PWD PWD=/caller
+assert_ok absent -F ' PWD=' "$E/hint-err"
+# A model the registry's rule refuses (no args) selected no executable, so no
+# override is printed, though its env_command names a variable the caller set.
+jq -n --arg cmd "$S/fallback" '{version:1, models:{m331q:{command:$cmd, env_command:"QUERY", prompt_via:"stdin"}}, roles:{}}' \
+  > "$E/refused.json"
+# The codex host refuses it in the preflight (stderr); the claude host at
+# dispatch, which writes the diagnostic to the run log.
+for host in claude codex; do
+  rm -rf "$E/refused-log"
+  rc=0
+  (cd "$S/work" && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" AGENT_TEAM=e331 TMUX= \
+    DEV_TRIO_LOG_DIR="$E/refused-log" DEV_TRIO_AGY_HOME="$DEV_TRIO_AGY_HOME" \
+    AGENT_TEAM_MODELS_CONFIG="$E/refused.json" DEV_TRIO_PM_HOST="$host" DEV_TRIO_RESEARCHER_MODEL=m331q \
+    QUERY=zz331private /bin/bash "$ROOT/dev-trio/bin/ask-researcher.sh" 'the question' \
+    < /dev/null > "$E/out" 2> "$E/refused-err") || rc=$?
+  assert_eq "$rc" 3
+  if [ "$host" = codex ]; then
+    assert_ok grep -Fq "registry: model 'm331q' has no args template" "$E/refused-err"
+  else
+    assert_ok grep -rFq "registry: model 'm331q' has no args template" "$E/refused-log"
+  fi
+  assert_ok grep -Fq 'read-only setup check' "$E/refused-err"
+  assert_ok absent -F zz331private "$E/refused-err"
+done
+
+# The doctor probes a built-in agy's version and settings only when no override
+# was given; an explicit AGY_CLI=agy is custom though it resolves to the same file.
+mkdir -p "$E/agybin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %q\necho "agy 9.9.9"\n' "$E/agy-ran" > "$E/agybin/agy"
+chmod +x "$E/agybin/agy"
+# A BASH_ENV file runs before the snapshot and may set AGY_CLI without exporting
+# it: not the caller's override, so the doctor checks the built-in as the
+# resolution does (the live read called it custom).
+printf 'AGY_CLI=agy\n' > "$E/bash-env"
+for agy_cli in unset agy bash-env; do
+  rm -f "$E/agy-ran"
+  set -- env -i PATH="$E/agybin:$PATH" HOME="$HOME" DEV_TRIO_PM_HOST=codex \
+    AGENT_TEAM_MODELS_CONFIG="$E/no-models.json" DEV_TRIO_RESEARCHER_MODEL=agy \
+    DEV_TRIO_AGY_HOME="$DEV_TRIO_AGY_HOME"
+  case $agy_cli in
+    agy) set -- "$@" AGY_CLI=agy ;;
+    bash-env) set -- "$@" BASH_ENV="$E/bash-env" ;;
+  esac
+  (cd "$E/work" && "$@" "$ROOT/dev-trio/bin/dev-trio-doctor.sh" --research > "$E/out" 2>&1) || :
+  got="exe=$(sed -n 's/^\[ok\] Researcher executable: //p' "$E/out")"
+  touch "$E/agy-ran"
+  got="$got probed=$(grep -c -- '--version' "$E/agy-ran" || :)"
+  got="$got settings=$(grep -c '^agy settings: ' "$E/out" || :)"
+  got="$got custom=$(grep -c 'Custom adapter/CLI override' "$E/out" || :)"
+  if [ "$agy_cli" = agy ]; then want="exe=$E/agybin/agy probed=0 settings=0 custom=1"
+  else want="exe=$E/agybin/agy probed=1 settings=1 custom=0"; fi
+  printf '%-64s %s\n' "doctor built-in agy, AGY_CLI $agy_cli" "$got"
+  CASES+=("doctor built-in agy, AGY_CLI $agy_cli"); GOT+=("$got"); WANT+=("$want")
+done
+
+i=0
+FAILED=0
+while [ "$i" -lt "${#CASES[@]}" ]; do
+  if e317_matches "${GOT[i]}" "${WANT[i]}"; then
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL: %s: expected %s, got %s\n' "${CASES[i]}" "${WANT[i]}" "${GOT[i]}" >&2
+    FAILED=$((FAILED + 1))
+  fi
+  i=$((i + 1))
+done
+assert_eq "$FAILED" 0
 
 smoke_done 75-env-command

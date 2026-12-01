@@ -39,10 +39,32 @@
 # is not covered — the header write above still aborts the wrapper under
 # errexit, as it did before this change.
 set -euo pipefail
-# The caller's environment as it was when this script started, for a model's
-# env_command (#317). The function and why it is shaped so are in
-# ask-reviewer.sh, which holds the same function (checked by
-# tests/smoke-hardening/75-env-command.sh).
+# The caller's environment as it was when this script started, read by
+# registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
+# by the time the CLI is resolved this script has assigned variables of its own
+# and the registry functions declare locals (`id`, `cmd`, …), so a live
+# `${!name}` would return those whenever the names coincide. Defined and run
+# here, before any assignment and before anything is loaded.
+#
+# Two indexed arrays, _REGISTRY_ENV_NAMES and _REGISTRY_ENV_VALUES: bash never
+# passes an array to a child, even under `set -a`, and never imports one, so a
+# planted scalar of either name cannot pass for a snapshot. The function names
+# no other variable: the names arrive as positional parameters, the flags last.
+# Skipped: _, IFS, SHELLOPTS and BASHOPTS, which bash keeps itself (it never
+# takes IFS from the environment, and the other two follow the flags this
+# changes); and the names whose value bash sets or rewrites at startup, so the
+# copy would hold bash's value and not the caller's. That list is the union
+# measured on bash 3.2.57, 4.4.23, 5.2.37 and 5.3.20, running a script as a
+# user and as root (PS4 is rewritten only for root, on 4.4 and later). It is
+# skipped on every version, also where a name happens to survive.
+# BASH_VERSINFO, PS1 and PS2 never reach the copy, and OLDPWD does not on
+# bash 3.2; bash 4.4 and later keep a caller's OLDPWD that names an existing
+# directory, and then the copy holds that value.
+# Limit: under `bash -a` the shell's own variables are exported before this
+# runs, so those not listed here (HOSTTYPE, PPID, …) are copied like the
+# caller's.
+# The same function is in every entry point that resolves a model's CLI;
+# tests/smoke-hardening/75-env-command.sh checks that the copies are identical.
 dev_trio_env_snapshot() {
   # Off for the copy, back on after it: a trace shows names, never values.
   case $1 in *x*) set +x ;; esac
@@ -65,7 +87,14 @@ dev_trio_env_snapshot() {
     # `_` is bash's last argument, rewritten by every command.
     if [ -n "$1" ] && [ "$1" != _ ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] \
        && [ "$1" != BASHOPTS ] && [ "$1" != _REGISTRY_ENV_NAMES ] \
-       && [ "$1" != _REGISTRY_ENV_VALUES ]; then
+       && [ "$1" != _REGISTRY_ENV_VALUES ] \
+       && [ "$1" != PWD ] && [ "$1" != SHLVL ] && [ "$1" != OPTIND ] && [ "$1" != OPTERR ] \
+       && [ "$1" != BASH ] && [ "$1" != BASH_VERSION ] && [ "$1" != BASHPID ] \
+       && [ "$1" != BASH_ARGV0 ] && [ "$1" != BASH_SUBSHELL ] && [ "$1" != BASH_COMMAND ] \
+       && [ "$1" != BASH_MONOSECONDS ] && [ "$1" != EPOCHSECONDS ] \
+       && [ "$1" != EPOCHREALTIME ] && [ "$1" != SRANDOM ] && [ "$1" != RANDOM ] \
+       && [ "$1" != SECONDS ] && [ "$1" != LINENO ] && [ "$1" != HISTCMD ] \
+       && [ "$1" != COMP_WORDBREAKS ] && [ "$1" != PS4 ]; then
       case $1 in
         [0123456789]*) ;;
         *)
@@ -243,14 +272,22 @@ research_failure_hint() {
     echo '[ask-researcher] read-only setup check (keep the same CLI overrides):' >&2
     printf '  DEV_TRIO_PM_HOST=%q DEV_TRIO_RESEARCHER_MODEL=%q AGENT_TEAM_MODELS_CONFIG=%q' \
       "$PM_HOST" "$RESEARCHER_MODEL" "$(registry_config_file)" >&2
-    # The caller's values, from the entry snapshot: this function's own local
-    # or a variable of this script must not be printed as an override (#317).
-    for env_name in RESEARCHER_CLI "$(_registry_model_def "$RESEARCHER_MODEL" | jq -r '.env_command // ""' 2>/dev/null)"; do
-      [[ "$env_name" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]] || continue
-      env_value="$(registry_env_value "$env_name"; printf x)"
-      env_value="${env_value%x}"
-      [ -z "$env_value" ] || printf ' %s=%q' "$env_name" "$env_value" >&2
-    done
+    # Only the override that chose the executable, with the caller's value from
+    # the entry snapshot: this function's own local or a variable of this script
+    # must not be printed as an override (#317), and a model's env_command that
+    # RESEARCHER_CLI outranked played no part in the run (#331). No override
+    # chose anything when the resolution itself fails (an unknown model, or one
+    # the registry's rule refuses), so then none is printed.
+    if REGISTRY_CMD_OVERRIDE="${RESEARCHER_CLI:-}" registry_resolve_command "$RESEARCHER_MODEL" >/dev/null 2>&1; then
+      for env_name in RESEARCHER_CLI "$(_registry_model_def "$RESEARCHER_MODEL" | jq -r '.env_command // ""' 2>/dev/null)"; do
+        [[ "$env_name" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]] || continue
+        env_value="$(registry_env_value "$env_name"; printf x)"
+        env_value="${env_value%x}"
+        [ -n "$env_value" ] || continue
+        printf ' %s=%q' "$env_name" "$env_value" >&2
+        break
+      done
+    fi
     printf ' %q --research\n' "$SCRIPT_DIR/dev-trio-doctor.sh" >&2
   fi
   if [ "$1" -eq 5 ] && [ -n "$AGY_DENIED" ]; then
