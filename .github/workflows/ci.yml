@@ -1,7 +1,7 @@
 name: CI
 
 # A pull request's branch runs once, as pull_request. A branch with no pull
-# request, or a tag, runs only when dispatched by hand: three macOS jobs per
+# request, or a tag, runs only when dispatched by hand: four macOS jobs per
 # run, and the account runs five at a time.
 on:
   push:
@@ -81,16 +81,18 @@ jobs:
   # `#!/usr/bin/env bash` resolve to /bin/bash.
   #
   # The whole of check.sh takes about 39 min on the hosted runner, twice the
-  # Ubuntu job, so it runs as three parts side by side (2026-11-16, one passing
+  # Ubuntu job, so it runs as parts side by side (2026-11-16, one passing
   # run: tests 17.5 min, smoke 11.7, rest 9.6; a slow run spent 20.8 min in
-  # tests). The limits cap a hung run; they are not a budget to fill.
+  # tests). By 2026-11-30 tests took 24-30 min and once hit its 30-min step
+  # limit, so its tests/test_*.py modules run as two parts, tests-dev and
+  # tests (#345). The limits cap a hung run; they are not a budget to fill.
   macos-part:
     runs-on: macos-latest
     strategy:
       # A failed part does not cancel the others, so a re-run is of that part.
       fail-fast: false
       matrix:
-        part: [tests, smoke, rest]
+        part: [tests, tests-dev, smoke, rest]
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
