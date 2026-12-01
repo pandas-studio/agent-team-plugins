@@ -760,6 +760,10 @@ another record.
 
 **Limits.**
 
+- `open` needs to read the directory above a ledger it creates where the system cannot open
+  a directory with search permission only: the macOS 26 GitHub runner refused that (macOS
+  27 and Linux allow it). There a parent with mode `0300` is refused with exit 2 and nothing
+  is created; give yourself read permission on it (`chmod u+r`) and run `open` again.
 - A summary written or edited by hand is recorded like any other, and `--exit-status` is
   your statement: the ledger cannot see the process. When a reviewer's own exit status
   equals the status the wrapper's death gives (137, 143, 130), the pair still agrees; what

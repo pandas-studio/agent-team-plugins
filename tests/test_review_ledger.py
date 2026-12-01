@@ -1531,12 +1531,28 @@ class TailCreationTests(LedgerCase):
         self.assertEqual(list(self.inserted.iterdir()), [])
 
     @unittest.skipIf(os.getuid() == 0, "root searches and lists any directory")
-    def test_a_parent_that_only_grants_search_and_write_is_enough(self):
+    def test_a_parent_without_read_permission_works_where_the_system_allows_it(self):
         parent = self.root / "search only"
         parent.mkdir(mode=0o700)
         parent.chmod(0o300)
         self.addCleanup(parent.chmod, 0o700)
         self.ledger = parent / "ledger"
+        # Whether this system opens a directory descriptor with search
+        # permission only: macOS 27 and Linux do, the macos-26 runner does not
+        # (EACCES). Where it does not, the parent is refused and nothing made.
+        # The flags are spelled here, not read from the module under test.
+        search_only = getattr(os, "O_SEARCH", 0) or getattr(os, "O_PATH", 0)
+        self.assertTrue(search_only, "no search-only open flag on this system")
+        try:
+            os.close(os.open(parent, search_only | os.O_DIRECTORY | os.O_NOFOLLOW))
+        except PermissionError:
+            result = self.cmd("open", "gate")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("the ledger directory was refused: %s: %s"
+                          % (parent, os.strerror(errno.EACCES)), result.stderr)
+            parent.chmod(0o700)
+            self.assertEqual(list(parent.iterdir()), [])
+            return
         self.open()
         self.assertEqual(stat.S_IMODE(os.lstat(self.ledger).st_mode), 0o700)
 
