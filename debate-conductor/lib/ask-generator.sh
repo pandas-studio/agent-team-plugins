@@ -13,6 +13,73 @@
 # Log location: $DEBATE_LOG_DIR (default: $PWD/.debate-conductor/log) / $TEAM /
 # unless DEBATE_ROLE_LOG_DIR names the directory, as debate.sh does for its runs.
 set -euo pipefail
+# The caller's environment as it was when this script started, read by
+# registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
+# by the time the CLI is resolved this script has assigned variables of its own
+# and the registry functions declare locals (`id`, `cmd`, …), so a live
+# `${!name}` would return those whenever the names coincide. Defined and run
+# here, before any assignment and before anything is loaded.
+#
+# Two indexed arrays, _REGISTRY_ENV_NAMES and _REGISTRY_ENV_VALUES: bash never
+# passes an array to a child, even under `set -a`, and never imports one, so a
+# planted scalar of either name cannot pass for a snapshot. The function names
+# no other variable: the names arrive as positional parameters, the flags last.
+# Skipped: _, IFS, SHELLOPTS and BASHOPTS, which bash keeps itself (it never
+# takes IFS from the environment, and the other two follow the flags this
+# changes); and the names whose value bash sets or rewrites at startup, so the
+# copy would hold bash's value and not the caller's. That list is the union
+# measured on bash 3.2.57, 4.4.23, 5.2.37 and 5.3.20, running a script as a
+# user and as root (PS4 is rewritten only for root, on 4.4 and later). It is
+# skipped on every version, also where a name happens to survive. OLDPWD,
+# PPID, BASH_VERSINFO, PS1 and PS2 never reach the copy at all.
+# Limit: under `bash -a` the shell's own variables are exported before this
+# runs, so those not listed here (HOSTTYPE, …) are copied like the caller's.
+# The same function is in every entry point that resolves a model's CLI;
+# tests/smoke-hardening/75-env-command.sh checks that the copies are identical.
+dev_trio_env_snapshot() {
+  # Off for the copy, back on after it: a trace shows names, never values.
+  case $1 in *x*) set +x ;; esac
+  case $1 in *f*) ;; *) set -f ;; esac
+  local IFS='
+'
+  # One name per line, identifiers only: bash 3.2 also lists `X-Y` (and `${!1}`
+  # on it would end the script under set -e) and a name holding a newline,
+  # which -X drops before the split could make two names of it. builtin, so an
+  # exported function of that name is not run. Characters are listed, not
+  # ranged: a range follows the locale's collation.
+  # shellcheck disable=SC2046  # split on newlines only, with globbing off
+  set -- $(builtin compgen -e \
+    -X '*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*') "$1"
+  unset -v _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES
+  _REGISTRY_ENV_NAMES=()
+  _REGISTRY_ENV_VALUES=()
+  while [ "$#" -gt 1 ]; do
+    # Exact comparisons, not case patterns: nocasematch would drop `ifs`.
+    # `_` is bash's last argument, rewritten by every command.
+    if [ -n "$1" ] && [ "$1" != _ ] && [ "$1" != IFS ] && [ "$1" != SHELLOPTS ] \
+       && [ "$1" != BASHOPTS ] && [ "$1" != _REGISTRY_ENV_NAMES ] \
+       && [ "$1" != _REGISTRY_ENV_VALUES ] \
+       && [ "$1" != PWD ] && [ "$1" != SHLVL ] && [ "$1" != OPTIND ] && [ "$1" != OPTERR ] \
+       && [ "$1" != BASH ] && [ "$1" != BASH_VERSION ] && [ "$1" != BASHPID ] \
+       && [ "$1" != BASH_ARGV0 ] && [ "$1" != BASH_SUBSHELL ] && [ "$1" != BASH_COMMAND ] \
+       && [ "$1" != BASH_MONOSECONDS ] && [ "$1" != EPOCHSECONDS ] \
+       && [ "$1" != EPOCHREALTIME ] && [ "$1" != SRANDOM ] && [ "$1" != RANDOM ] \
+       && [ "$1" != SECONDS ] && [ "$1" != LINENO ] && [ "$1" != HISTCMD ] \
+       && [ "$1" != COMP_WORDBREAKS ] && [ "$1" != PS4 ]; then
+      case $1 in
+        [0123456789]*) ;;
+        *)
+          _REGISTRY_ENV_NAMES+=("$1")
+          _REGISTRY_ENV_VALUES+=("${!1-}")
+          ;;
+      esac
+    fi
+    shift
+  done
+  case $1 in *f*) ;; *) set +f ;; esac
+  case $1 in *x*) set -x ;; esac
+}
+dev_trio_env_snapshot "$-"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROLE_FILE="$SCRIPT_DIR/roles/generator.md"
