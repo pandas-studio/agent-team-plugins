@@ -1,12 +1,13 @@
-#!/usr/bin/env python3
 """Run the tests/test_*.py modules as one of check.sh's two unittest parts.
 
-    python3 scripts/root_tests.py dev|other [TESTS_DIR]
+    PYTHONPATH=scripts python3 -m root_tests dev|other [TESTS_DIR]
 
 Each part is `python3 -m unittest discover -s TESTS_DIR -p 'test_*.py'`, run
-by unittest's own command line, with one change: the loader keeps only the
-modules of this part. `dev` keeps the top-level modules in DEV_MODULES and
-`other` every other module, so a new module joins `other` without an edit here.
+by unittest's own command line, with one change: after discovery, only the
+modules of this part are kept. `dev` keeps the top-level modules in
+DEV_MODULES and `other` every other module, so a new module joins `other`
+without an edit here. Started with -m, like unittest itself, so Python sets
+the import path by the same rules.
 
 The split exists because the whole directory ran within two minutes of the
 30-minute CI step bound on macOS (#345). Measured locally on 16cc5fa, these
@@ -15,7 +16,6 @@ modules took 51.6% of the directory's time.
 
 from __future__ import annotations
 
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -30,20 +30,18 @@ DEV_MODULES = frozenset({
     "test_agy_denial_log",
 })
 
-USAGE = "usage: scripts/root_tests.py dev|other [TESTS_DIR]"
+USAGE = "usage: PYTHONPATH=scripts python3 -m root_tests dev|other [TESTS_DIR]"
 
 
-class PartLoader(unittest.TestLoader):
-    """unittest's loader, keeping only one part's modules after discovery.
+class ModuleLoader(unittest.TestLoader):
+    """unittest's loader, remembering which module each suite came from.
 
-    discover returns one suite per module, after that module's load_tests.
     The module is told by the suite, not by a test's class: a module can
     run a TestCase class it imported from another module.
     """
 
-    def __init__(self, dev: bool):
+    def __init__(self):
         super().__init__()
-        self._dev = dev
         self._names: dict[int, str] = {}
         self._suites: list[unittest.TestSuite] = []   # keeps each id() valid
 
@@ -63,10 +61,24 @@ class PartLoader(unittest.TestLoader):
             return tests[0]._testMethodName
         return None
 
-    def discover(self, *args, **kwargs):
-        found = super().discover(*args, **kwargs)
-        return self.suiteClass(
-            module for module in found if (self.name_of(module) in DEV_MODULES) == self._dev)
+
+class PartProgram(unittest.TestProgram):
+    """unittest's command line, keeping one part of the discovered modules.
+
+    Only the outermost result is filtered: discover returns one suite per
+    module, after that module's load_tests, and whatever a load_tests added
+    stays with its module.
+    """
+
+    def __init__(self, dev: bool, **kwargs):
+        self._dev = dev
+        super().__init__(**kwargs)
+
+    def createTests(self, *args, **kwargs):
+        super().createTests(*args, **kwargs)
+        loader = self.testLoader
+        self.test = loader.suiteClass(
+            module for module in self.test if (loader.name_of(module) in DEV_MODULES) == self._dev)
 
 
 def main(argv: list[str]) -> int:
@@ -78,15 +90,12 @@ def main(argv: list[str]) -> int:
     # A renamed or deleted module would otherwise move nothing and say nothing.
     stale = sorted(DEV_MODULES - found)
     if stale:
-        print(f"root_tests.py: DEV_MODULES names modules not in {start}: {', '.join(stale)}",
+        print(f"root_tests: DEV_MODULES names modules not in {start}: {', '.join(stale)}",
               file=sys.stderr)
         return 2
-    # `python3 -m unittest` puts the working directory first on the import
-    # path; running this file put scripts/ there instead.
-    sys.path[0] = os.getcwd()
-    unittest.main(module=None, testLoader=PartLoader(argv[1] == "dev"),
-                  argv=["python3 -m unittest", "discover", "-s", str(start), "-p", "test_*.py"])
-    return 0   # unittest.main exits on its own
+    PartProgram(argv[1] == "dev", module=None, testLoader=ModuleLoader(),
+                argv=["python3 -m unittest", "discover", "-s", str(start), "-p", "test_*.py"])
+    return 0   # TestProgram exits on its own
 
 
 if __name__ == "__main__":

@@ -83,7 +83,7 @@ class CheckShTestPartsTests(unittest.TestCase):
                                             stdin=subprocess.DEVNULL, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     calls = log.read_text().splitlines()
-                    self.assertEqual(calls[1:], [f"{ROOT}/scripts/root_tests.py {half} {ROOT}/tests"])
+                    self.assertEqual(calls[1:], [f"-m root_tests {half} {ROOT}/tests"])
 
 
 ROOT_TESTS = ROOT / "scripts" / "root_tests.py"
@@ -120,10 +120,13 @@ class RootTestsPartTests(unittest.TestCase):
             "class T(unittest.TestCase):\n"
             f"    def test_ran(self): pathlib.Path({str(marker)!r}).touch()\n"))
 
-    def run_part(self, *args, cwd=None):
-        return subprocess.run([sys.executable, str(ROOT_TESTS), *args], capture_output=True,
+    def run_part(self, *args, cwd=None, env=None, pythonpath=""):
+        # As check.sh starts it: -m, with scripts/ first on PYTHONPATH.
+        paths = [str(ROOT / "scripts")] + ([pythonpath] if pythonpath else [])
+        env = os.environ | (env or {}) | {"PYTHONPATH": os.pathsep.join(paths)}
+        return subprocess.run([sys.executable, "-m", "root_tests", *args], capture_output=True,
                               text=True, timeout=60, stdin=subprocess.DEVNULL, check=False,
-                              cwd=cwd)
+                              cwd=cwd, env=env)
 
     def ran_modules(self):
         return sorted(path.name for path in self.ran.iterdir())
@@ -209,6 +212,47 @@ class RootTestsPartTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Ran 2 tests", result.stderr)
 
+    def test_what_a_load_tests_discovers_stays_with_its_module(self):
+        # Only the outermost discovery is split (#345 R3).
+        support = self.ran / "support_345"
+        (self.dir / "support_345.py").write_text(
+            "import pathlib, unittest\n"
+            "class T(unittest.TestCase):\n"
+            f"    def test_ran(self): pathlib.Path({str(support)!r}).touch()\n")
+        self.module(self.dev[0], "import os, unittest\n"
+                                 "def load_tests(loader, tests, pattern):\n"
+                                 "    tests.addTests(loader.discover(os.path.dirname(__file__),\n"
+                                 "                                   pattern='support_345.py'))\n"
+                                 "    return tests\n")
+        result = self.run_part("dev", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("support_345", self.ran_modules())
+        for path in self.ran.iterdir():
+            path.unlink()
+        result = self.run_part("other", str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran_modules(), ["test_other_a", "test_other_b"])
+
+    def test_safe_path_mode_keeps_pythonpath_and_leaves_out_the_working_directory(self):
+        # PYTHONSAFEPATH: as under `python3 -m unittest`, the working directory
+        # is not importable and every PYTHONPATH entry stays (#345 R3).
+        top = self.dir.parent
+        extra = top / "extra"
+        (extra / "extra_pkg_345").mkdir(parents=True)
+        (extra / "extra_pkg_345" / "__init__.py").write_text("")
+        (top / "cwd_pkg_345").mkdir()
+        (top / "cwd_pkg_345" / "__init__.py").write_text("")
+        self.module("test_other_b", "import unittest\n"
+                                    "import extra_pkg_345\n"
+                                    "class T(unittest.TestCase):\n"
+                                    "    def test_cwd(self):\n"
+                                    "        with self.assertRaises(ImportError):\n"
+                                    "            import cwd_pkg_345\n")
+        result = self.run_part("other", str(self.dir), cwd=top, pythonpath=str(extra),
+                               env={"PYTHONSAFEPATH": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ran 2 tests", result.stderr)
+
     def test_no_test_in_the_part_exits_5_like_unittest(self):
         for name in ("test_other_a", "test_other_b"):
             (self.dir / f"{name}.py").unlink()
@@ -220,7 +264,7 @@ class RootTestsPartTests(unittest.TestCase):
             with self.subTest(args=args):
                 result = self.run_part(*args)
                 self.assertEqual(result.returncode, 2)
-                self.assertEqual(result.stderr, "usage: scripts/root_tests.py dev|other [TESTS_DIR]\n")
+                self.assertEqual(result.stderr, "usage: PYTHONPATH=scripts python3 -m root_tests dev|other [TESTS_DIR]\n")
                 self.assertEqual(self.ran_modules(), [])
 
 

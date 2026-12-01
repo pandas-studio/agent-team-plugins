@@ -70,17 +70,20 @@ static_checks() {
 # On CI, tests/test_*.py run as two parts, `tests-dev` and `tests`: as one,
 # they ran within two minutes of that same bound (#345). scripts/root_tests.py
 # holds the list of `tests-dev` modules; every other module runs in `tests`.
+# It runs with -m, as unittest does, so Python sets the import path the same way.
 # `all` keeps one discovery, so one run reports every failure in the directory.
 root_tests() {
   if [ "$PART" = all ]; then
     CHECK_SH_LEDGER_TESTS=elsewhere python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py'
   else
-    CHECK_SH_LEDGER_TESTS=elsewhere python3 "$ROOT/scripts/root_tests.py" other "$ROOT/tests"
+    CHECK_SH_LEDGER_TESTS=elsewhere PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}" \
+      python3 -m root_tests other "$ROOT/tests"
   fi
 }
 
 root_dev_tests() {
-  CHECK_SH_LEDGER_TESTS=elsewhere python3 "$ROOT/scripts/root_tests.py" dev "$ROOT/tests"
+  CHECK_SH_LEDGER_TESTS=elsewhere PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}" \
+    python3 -m root_tests dev "$ROOT/tests"
 }
 
 ledger_tests() {
