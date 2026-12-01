@@ -208,7 +208,8 @@ class RootTestsPartTests(unittest.TestCase):
                                     "import cwd_pkg_345\n"
                                     "class T(unittest.TestCase):\n"
                                     "    def test_x(self): pass\n")
-        result = self.run_part("other", str(self.dir), cwd=top)
+        # An empty PYTHONSAFEPATH turns safe-path mode off, whatever the caller set.
+        result = self.run_part("other", str(self.dir), cwd=top, env={"PYTHONSAFEPATH": ""})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Ran 2 tests", result.stderr)
 
