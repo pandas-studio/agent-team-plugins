@@ -615,12 +615,12 @@ config is edited while it runs. `ask-researcher.sh` reads it itself, before its
 log exists, and passes it both to its run metadata and to `registry_run_answer`
 as a fourth argument (`native` or `stdout`), so the two cannot disagree; a
 caller that passes no mode gets the function's own read. The exit codes: **3**
-when the model was not started because its capture mode or definition cannot be
-read, or a native model's final_args has no `{final}` (in its definition, or
-after a config edit). The wrapper's own read fails before the log exists and
-leaves no log or metadata; a check at the launch comes after the log and (best
-effort) the metadata were written. Then
-the model's own, which
+when the model was not started because its capture mode cannot be read, its
+definition breaks the definition rule (a non-empty final_args without `{final}`
+among them, #330), or a config edit since that read left a native model with no
+final_args. The wrapper's own read fails before the log exists and leaves no log
+or metadata; a check at the launch comes after the log and (best effort) the
+metadata were written. Then the model's own, which
 an artifact on disk never promotes; **5** when it exits 0 leaving no answer;
 **6** when the answer could not be captured or inspected. Passing no
 answer path keeps the previous stdout-only behaviour, which is what

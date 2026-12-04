@@ -25,6 +25,9 @@ OLD = "old answer from an earlier run\n"
 GUARD = ("registry: model 'm' has no final_args template with {final}, so it cannot capture its final "
          "natively (its definition has none, or the models config changed after this run chose native "
          "capture); nothing was started\n")
+# The definition rule's reason for a non-empty final_args without {final} (#330).
+NO_FINAL = ("registry: model 'm' has a final_args template with no {final}, so the CLI is never told "
+            "where to write its final answer; add {final} where that path belongs, or remove final_args\n")
 
 
 def model(stub, native=True, final_args=None):
@@ -120,10 +123,14 @@ class LibraryCases(LibraryFixture):
         # given as an assignment on the call, it is in the function's temporary
         # environment, whose value bash 3.2 hands to a `local a` declared
         # without one.
-        cases = (("final_args removed", model(self.stub, native=False), ""),
-                 ("final_args removed, a={final} on the call", model(self.stub, native=False), "a='{final}' "),
-                 ("{final} removed", model(self.stub, final_args=["exec", "-"]), ""))
-        for label, then, prefix in cases:
+        # A non-empty final_args without {final} breaks the definition rule
+        # (#330), so registry_resolve_command refuses it, with the rule's
+        # reason, before the guard is reached.
+        cases = (("final_args removed", model(self.stub, native=False), "", GUARD),
+                 ("final_args removed, a={final} on the call", model(self.stub, native=False), "a='{final}' ",
+                  GUARD),
+                 ("{final} removed", model(self.stub, final_args=["exec", "-"]), "", NO_FINAL))
+        for label, then, prefix, diagnostic in cases:
             for shell in SHELLS:
                 for plugin in REGISTRY_COPIES:
                     with self.subTest(case=label, shell=shell, plugin=plugin):
@@ -136,12 +143,14 @@ class LibraryCases(LibraryFixture):
                         self.assertTrue(flag.exists(), "the config was not rewritten")
                         self.assertEqual(self.config.read_text(), self.new.read_text())
                         self.assertFalse(self.marker.exists(), "the CLI was started")
-                        self.assertEqual((r.stdout, r.stderr), ("rc=3\n", GUARD))
+                        self.assertEqual((r.stdout, r.stderr), ("rc=3\n", diagnostic))
                         self.assertEqual(self.answer.read_text(), OLD)
 
     def test_a_stable_final_args_without_final_is_refused_with_its_reason(self):
-        # No config edit: the definition rule accepts a final_args with no
-        # {final}, and a native run of it would leave no answer (PR #329 review).
+        # No config edit: a native run of a final_args with no {final} would
+        # leave no answer, so the definition rule refuses it (#330), here in
+        # registry_run_answer's registry_check_model, before the capture mode
+        # is chosen.
         for shell in SHELLS:
             for plugin in REGISTRY_COPIES:
                 with self.subTest(shell=shell, plugin=plugin):
@@ -150,7 +159,7 @@ class LibraryCases(LibraryFixture):
                     self.answer.write_text(OLD)
                     r = self.lib(shell, plugin, f'registry_run_answer m P {shlex.quote(str(self.answer))}; echo "rc=$?"')
                     self.assertFalse(self.marker.exists(), "the CLI was started")
-                    self.assertEqual((r.stdout, r.stderr), ("rc=3\n", GUARD))
+                    self.assertEqual((r.stdout, r.stderr), ("rc=3\n", NO_FINAL))
                     self.assertEqual(self.answer.read_text(), OLD)
 
     def test_a_native_run_leaves_a_callers_exported_variables_alone(self):

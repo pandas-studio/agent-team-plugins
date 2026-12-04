@@ -25,12 +25,12 @@
 # lib/runstate.sh).
 # Override log root via DEV_TRIO_LOG_DIR=/abs/path.
 #
-# Exit: 3 when the model's capture mode could not be read, or a native model's
-# final_args has no {final}, before the model was started (#299). The capture
-# mode is read before the log exists, so that failure leaves no log or run
-# metadata (#334); a check at the launch, such as a missing {final} or a
-# definition edited since, comes after the log and (best effort) the run
-# metadata were written. Otherwise the model's own code, which an
+# Exit: 3 when the model's capture mode could not be read, or its definition
+# breaks the definition rule (a final_args without {final} among them, #330),
+# before the model was started (#299). Both are checked before the log exists,
+# so that failure leaves no log or run metadata (#334); a check at the launch,
+# which a definition edited since then can fail, comes after the log and (best
+# effort) the run metadata were written. Otherwise the model's own code, which an
 # artifact never promotes; 5 when it exits 0 leaving no answer; 6 when the
 # answer could not be captured or inspected —
 # and, narrowly, when the transcript opened and then failed to be written, e.g.
