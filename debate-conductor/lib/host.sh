@@ -81,10 +81,12 @@ debate_conductor_resolve_role() {
 
 # Check availability and, for Claude under a non-Claude PM, login. Authentication and
 # billing stay under Claude Code's own configuration.
+# A second argument is a command value already resolved, checked as given:
+# debate.sh's preflight keeps the value it checked and hands it to the role (#353).
 debate_conductor_check_cli() {
   local model="$1" bin host out rc=0 seen
   host="$(debate_conductor_host)" || return $?
-  bin="$(registry_resolve_command "$model")" || return $?
+  if [ "$#" -ge 2 ]; then bin="$2"; else bin="$(registry_resolve_command "$model")" || return $?; fi
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "debate-conductor: CLI not found: $bin (model=$model)" >&2
     return 2
@@ -115,6 +117,24 @@ debate_conductor_check_cli() {
   fi
   return 2
 }
+
+# debate_conductor_with_cli BIN COMMAND [ARGS...] — run COMMAND with the
+# registry's REGISTRY_CMD_OVERRIDE set to BIN, without exporting it: the role's
+# CLI must not inherit it, or a registry user that CLI starts (the runtime, a
+# wrapper that does not set it) would run BIN for its own roles. A subshell, so
+# nothing outlives the call; unset first, because a caller's exported variable
+# keeps its export attribute through an assignment; allexport off for the
+# assignment, which would export it again. No other variable is named here, as
+# under allexport that one would reach the CLI instead.
+debate_conductor_with_cli() (
+  unset -v REGISTRY_CMD_OVERRIDE
+  case $- in
+    *a*) set +a; REGISTRY_CMD_OVERRIDE=$1; set -a ;;
+    *) REGISTRY_CMD_OVERRIDE=$1 ;;
+  esac
+  shift
+  "$@"
+)
 
 # Prompt note for workspace-aware models (agy) explaining headless execution
 # constraints so the model does not trigger an auto-denied shell command (#213).

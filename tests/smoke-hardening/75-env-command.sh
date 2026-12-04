@@ -444,6 +444,188 @@ for agy_cli in unset agy bash-env; do
   CASES+=("doctor built-in agy, AGY_CLI $agy_cli"); GOT+=("$got"); WANT+=("$want")
 done
 
+# --- #353: a debate role runs the command value debate.sh's preflight checked --
+# Each stub is a Claude-shaped executable (named `claude`) in its own directory;
+# under a codex PM every one is login-probed, by the preflight and again by the
+# role child. All stubs append to one log, in order: `<stub> probe`, or
+# `<stub> run` with what the CLI's environment holds for REGISTRY_CMD_OVERRIDE,
+# GENERATOR_CLI and CRITIC_CLI. Each value a case expects is reachable only
+# through a name debate.sh assigns or exports itself (CONVERGED, TOPIC,
+# DEBATE_ROLE_LOG_DIR), so a role child that looked the command up again would
+# land on another stub or on nothing.
+H="$TMP/h353"
+mkdir -p "$H/work"
+for stub in a b c d e f g h; do
+  dir="$H/$stub"
+  [ "$stub" != a ] || dir="$H/a dir"
+  mkdir -p "$dir"
+  cat > "$dir/claude" <<STUB
+#!/usr/bin/env bash
+if [ "\${1-}" = auth ]; then
+  printf '%s probe\n' $stub >> "$H/calls"
+  # B2: the first probe of stub a points the model at stub b, template unchanged.
+  if [ -n "\${H353_REWRITE-}" ]; then
+    jq --arg b "$H/b/claude" '.models.m353m.command = \$b' "\$AGENT_TEAM_MODELS_CONFIG" > "$H/rewrite.tmp"
+    mv "$H/rewrite.tmp" "\$AGENT_TEAM_MODELS_CONFIG"
+  fi
+  printf '{"loggedIn":true}\n'
+  exit 0
+fi
+cat > /dev/null
+printf '%s run R=%s G=%s C=%s%s\n' $stub "\${REGISTRY_CMD_OVERRIDE-unset}" \
+  "\${GENERATOR_CLI-unset}" "\${CRITIC_CLI-unset}" "\${*:+ args=\$*}" >> "$H/calls"
+printf '## Verdict\nVerdict: RECONSIDER\n'
+STUB
+  chmod +x "$dir/claude"
+done
+A="$H/a dir/claude"
+jq -n --arg b "$H/b/claude" --arg c "$H/c/claude" --arg d "$H/d/claude" --arg a "$A" '{version:1, models:{
+    m353:{command:$b, env_command:"CONVERGED", prompt_via:"stdin", args:[]},
+    m353c:{command:$c, prompt_via:"stdin", args:[]},
+    m353k:{command:$c, env_command:"TOPIC", prompt_via:"stdin", args:[]},
+    m353r:{command:$b, env_command:"DEBATE_ROLE_LOG_DIR", prompt_via:"stdin", args:[]},
+    m353m:{command:$a, prompt_via:"stdin", args:[]},
+    "m353 sp":{command:$a, prompt_via:"stdin", args:["--m353-sp"]},
+    m353n:{command:$a, prompt_via:"stdin", args:[]},
+    M353N:{command:$d, prompt_via:"stdin", args:[]}},
+  roles:{}}' > "$H/models.json"
+printf 'round-one context\n' > "$H/context.md"
+# h353_run [VAR=value]... -- <command> [args...]: run in a clean environment with
+# a fresh copy of the config (B2 rewrites it); prints rc.
+h353_run() {
+  local vars=() rc=0
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done
+  shift
+  cp "$H/models.json" "$H/run-models.json"
+  (cd "$H/work" && env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" TMUX= AGENT_TEAM=h353 \
+    AGENT_TEAM_MODELS_CONFIG="$H/run-models.json" DEBATE_LOG_DIR="$H/dlog" \
+    DEBATE_CONDUCTOR_PM_HOST=codex ${vars[@]+"${vars[@]}"} "$@" < /dev/null > "$H/out" 2>&1) || rc=$?
+  printf '%s\n' "$rc"
+}
+h353_case() { # <label> <want calls> [h353_run args...]: exit 0 and exactly these calls
+  local label="$1" want="$2" rc
+  shift 2
+  : > "$H/calls"
+  rc=$(h353_run "$@")
+  [ "$rc" = 0 ] || { printf '%s: rc=%s\n' "$label" "$rc" >&2; sed 's/^/  /' "$H/out" >&2; }
+  assert_eq "$rc" 0
+  assert_eq "$(cat "$H/calls")" "$want"
+}
+DEBATE="$ROOT/debate-conductor/bin/debate.sh"
+R0='R=unset G=unset C=unset'
+# A: a caller's CONVERGED, which debate.sh empties at startup (generator, no context).
+h353_case 'A: CONVERGED' "a probe
+c probe
+a probe
+a run $R0
+c probe
+c run $R0" CONVERGED="$A" -- "$DEBATE" -n 2 --primary-gen=m353 --primary-crit=m353c topic
+# B: DEBATE_ROLE_LOG_DIR, which debate.sh exports itself (generator with context).
+h353_case 'B: DEBATE_ROLE_LOG_DIR, with context' "a probe
+a probe
+a run $R0" DEBATE_ROLE_LOG_DIR="$A" -- \
+  "$DEBATE" -n 1 --context="$H/context.md" --primary-gen=m353r --primary-crit=m353c topic
+# B2: the config changes after the preflight's probe; the role keeps what was checked.
+h353_case 'B2: config changed after the preflight' "a probe
+a probe
+a run $R0" H353_REWRITE=1 -- "$DEBATE" -n 1 --primary-gen=m353m --primary-crit=m353c topic
+assert_eq "$(jq -r '.models.m353m.command' "$H/run-models.json")" "$H/b/claude"
+# H: a model id with a space reaches the role as one argument; split, the role
+# would take model `m353` (stub b, and no arguments) instead. The argument shows
+# the template is the full id's even if the checked command were passed.
+h353_case 'H: model id with a space' "a probe
+a probe
+a run $R0 args=--m353-sp" -- "$DEBATE" -n 1 "--primary-gen=m353 sp" --primary-crit=m353c topic
+# I: ids that differ only in case stay two models under nocasematch, which a
+# caller's exported BASHOPTS turns on in bash 4.1 and later (3.2 has no BASHOPTS).
+h353_case 'I: case-only pair, nocasematch' "a probe
+d probe
+d probe
+a probe
+a probe
+a run $R0
+d probe
+d run $R0
+d probe
+d run $R0
+a probe
+a run $R0" BASHOPTS=nocasematch -- \
+  "$DEBATE" -n 4 --rotate --primary-gen=m353n --primary-crit=M353N topic
+# C: rotation, gen m353 (CONVERGED) and crit m353k (TOPIC, which debate.sh sets
+# to the topic). Preflight order: gen×gen, crit×crit, gen×crit, crit×gen.
+h353_case 'C: rotation' "a probe
+f probe
+f probe
+a probe
+a probe
+a run $R0
+f probe
+f run $R0
+f probe
+f run $R0
+a probe
+a run $R0" CONVERGED="$A" TOPIC="$H/f/claude" -- \
+  "$DEBATE" -n 4 --rotate --primary-gen=m353 --primary-crit=m353k topic
+# C2: CRITIC_CLI wins for both models in the critic role only.
+D="$H/d/claude"
+R1="R=unset G=unset C=$D"
+h353_case 'C2: rotation, CRITIC_CLI' "a probe
+d probe
+f probe
+d probe
+a probe
+a run $R1
+d probe
+d run $R1
+f probe
+f run $R1
+d probe
+d run $R1" CONVERGED="$A" TOPIC="$H/f/claude" CRITIC_CLI="$D" -- \
+  "$DEBATE" -n 4 --rotate --primary-gen=m353 --primary-crit=m353k topic
+# D: a rotated debate continued with other values: rounds 3 and 4 run what the
+# continuation's own preflight checked.
+h353_case 'D: rotation, first two rounds' "a probe
+f probe
+a probe
+a run $R0
+f probe
+f run $R0" CONVERGED="$A" TOPIC="$H/f/claude" -- \
+  "$DEBATE" -n 2 --rotate --primary-gen=m353 --primary-crit=m353k topic
+DDIR=$(cd "$H/dlog/h353/latest-debate" && pwd -P)
+h353_case 'D: continued' "h probe
+g probe
+h probe
+h run $R0
+g probe
+g run $R0" CONVERGED="$H/g/claude" TOPIC="$H/h/claude" -- "$DEBATE" -n 2 --continue-from="$DDIR" topic
+# G: the role wrappers themselves. The checked value wins over the model's
+# command, and the CLI does not inherit REGISTRY_CMD_OVERRIDE, whether the caller
+# exported one or the wrapper runs with allexport.
+for wrapper in ask-generator ask-critic; do
+  for flags in '' -a; do
+    h353_case "G: $wrapper ${flags:-plain}" "a probe
+a run $R0" REGISTRY_CMD_OVERRIDE="$H/e/claude" -- \
+      /bin/bash $flags "$ROOT/debate-conductor/lib/$wrapper.sh" --checked-cli "$A" --model m353c q
+  done
+  # F: the option needs a non-empty value, once; nothing is started otherwise.
+  for form in omitted empty twice; do
+    : > "$H/calls"
+    case $form in
+      omitted) rc=$(h353_run -- "$ROOT/debate-conductor/lib/$wrapper.sh" --model m353c --checked-cli) ;;
+      empty) rc=$(h353_run -- "$ROOT/debate-conductor/lib/$wrapper.sh" --model m353c --checked-cli '' q) ;;
+      twice) rc=$(h353_run -- "$ROOT/debate-conductor/lib/$wrapper.sh" --model m353c \
+               --checked-cli "$A" --checked-cli "$A" q) ;;
+    esac
+    assert_eq "$rc" 2
+    if [ "$form" = twice ]; then
+      assert_eq "$(cat "$H/out")" "$wrapper: --checked-cli given twice"
+    else
+      assert_eq "$(cat "$H/out")" "$wrapper: --checked-cli requires a command"
+    fi
+    assert_eq "$(cat "$H/calls")" ''
+  done
+done
+
 i=0
 FAILED=0
 while [ "$i" -lt "${#CASES[@]}" ]; do
