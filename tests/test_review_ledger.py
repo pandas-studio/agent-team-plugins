@@ -1537,15 +1537,23 @@ class TailCreationTests(LedgerCase):
         parent.chmod(0o300)
         self.addCleanup(parent.chmod, 0o700)
         self.ledger = parent / "ledger"
-        # Whether this system opens a directory descriptor with search
-        # permission only: macOS 27 and Linux do, the macos-26 runner does not
-        # (EACCES). Where it does not, the parent is refused and nothing made.
+        # Whether the python3 that runs the ledger can open a directory with
+        # search permission only. A build without os.O_SEARCH (python.org's
+        # macOS 3.12.10, as on the GitHub runner) cannot, and the ledger falls
+        # back to O_RDONLY: there the parent is refused and nothing is made.
         # The flags are spelled here, not read from the module under test.
-        search_only = getattr(os, "O_SEARCH", 0) or getattr(os, "O_PATH", 0)
-        self.assertTrue(search_only, "no search-only open flag on this system")
-        try:
-            os.close(os.open(parent, search_only | os.O_DIRECTORY | os.O_NOFOLLOW))
-        except PermissionError:
+        probe = ("import os, sys\n"
+                 "flag = getattr(os, 'O_SEARCH', 0) or getattr(os, 'O_PATH', 0)\n"
+                 "try:\n"
+                 "    os.close(os.open(sys.argv[1], flag | os.O_DIRECTORY | os.O_NOFOLLOW))\n"
+                 "except PermissionError:\n"
+                 "    flag = 0\n"
+                 "print('yes' if flag else 'no')\n")
+        python3 = shutil.which("python3", path=self.env["PATH"])
+        answer = subprocess.run([python3, "-I", "-c", probe, str(parent)], env=self.env,
+                                capture_output=True, text=True, timeout=60, check=True)
+        if answer.stdout != "yes\n":
+            self.assertEqual(answer.stdout, "no\n", answer.stderr)
             result = self.cmd("open", "gate")
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("the ledger directory was refused: %s: %s"
