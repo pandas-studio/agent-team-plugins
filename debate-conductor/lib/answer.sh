@@ -99,7 +99,9 @@ debate_run_answer() (
 # at PATH — a file, a directory, a FIFO, a link, dangling or not — is refused
 # and left as it is. The caller writes through fd 8 from then on and never
 # reopens PATH by name, so PATH being moved or replaced later changes nothing.
-# Known limit: the directory is not checked. Bash's noclobber stats PATH,
+# Known limits: only the mode bits are checked, not ACLs, so an ACL the
+# directory passes on to new files can still grant another user access to a
+# mode-600 log. And the directory is not checked. Bash's noclobber stats PATH,
 # refuses a regular file (or a link to one), and opens with O_EXCL when
 # nothing is there; it opens any other existing entry without O_EXCL. So an
 # entry another writer puts at PATH between the check below and that stat is
