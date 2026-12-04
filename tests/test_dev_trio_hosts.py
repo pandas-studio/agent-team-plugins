@@ -274,7 +274,7 @@ echo "rc=$rc"
         script = r'''
 set -euo pipefail
 . "$1"
-_dev_trio_dir_mode_owner() { printf "$STAT_RECORD\n" "$(id -u)"; }
+_dev_trio_dir_mode_owner() { printf '%s\n' "$STAT_RECORD"; }
 open_log() {
   (umask 077; : > "$2")
   exec 8>"$2"
@@ -293,7 +293,8 @@ open_log "$@"
 echo "header written"
 '''
         expected = {"direct": (0, "rc=1\n"), "if": (2, "refused\n")}
-        for index, record in enumerate(("8 %s 0", " %s 0", "600 %s 0\n8 %s 0")):
+        uid = os.getuid()
+        for index, record in enumerate((f"8 {uid} 0", f" {uid} 0", f"600 {uid} 0\n8 {uid} 0")):
             for shape, outcome in expected.items():
                 with self.subTest(record=record, shape=shape):
                     result = subprocess.run(
