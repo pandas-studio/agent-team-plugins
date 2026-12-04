@@ -745,6 +745,7 @@ REVIEW_PUBLISHED=0
 # Setting them cannot hide a caller's value from a model's env_command, which
 # reads the entry snapshot (#317). LATEST_TMP is the library's name.
 OWN_RESULT_TMP=""
+OWN_DENIED_TMP=""
 OWN_TRANSCRIPT_TMP=""
 OWN_FROZEN_TRANSCRIPT=""
 OWN_TRANSCRIPT_SNAP=""
@@ -769,8 +770,9 @@ run_cleanup_files() {
       OWN_TRANSCRIPT_TMP=""
     fi
   fi
-  [ -z "${OWN_RESULT_TMP:-}" ] || rm -f "$OWN_RESULT_TMP" "$OWN_RESULT_TMP.denied" || true
-  [ -z "${LATEST_TMP:-}" ] || rm -f "$LATEST_TMP" || true
+  [ -z "${OWN_RESULT_TMP:-}" ] || rm -f "$OWN_RESULT_TMP" || true
+  [ -z "${OWN_DENIED_TMP:-}" ] || rm -f "$OWN_DENIED_TMP" || true
+  run_remove_latest_tmp
   [ -z "${OWN_TRANSCRIPT_TMP:-}" ] || rm -f "$OWN_TRANSCRIPT_TMP" || true
   [ -z "${OWN_FROZEN_TRANSCRIPT:-}" ] || rm -f "$OWN_FROZEN_TRANSCRIPT" || true
   [ -z "${OWN_TRANSCRIPT_SNAP:-}" ] || rm -f "$OWN_TRANSCRIPT_SNAP" || true
@@ -1148,8 +1150,13 @@ review_result_parse "$FINAL" "$RC" "$REVIEW_PROFILE" > "$OWN_RESULT_TMP" || resu
 if [ -n "$AGY_WORKSPACE" ] && AGY_DENIAL_JSON="$(agy_denial_result 2>/dev/null)" \
    && [ -n "$AGY_DENIAL_JSON" ]; then
   # Best-effort: if the replacement cannot be written, the parse result stands.
-  printf '%s\n' "$AGY_DENIAL_JSON" > "$OWN_RESULT_TMP.denied" 2>/dev/null \
-    && mv -f "$OWN_RESULT_TMP.denied" "$OWN_RESULT_TMP" 2>/dev/null || rm -f "$OWN_RESULT_TMP.denied" 2>/dev/null || true
+  # It is written under a name mktemp creates for this run, never through an
+  # entry that happens to sit at a fixed name beside the result (#352).
+  if OWN_DENIED_TMP=$(mktemp "$OWN_RESULT_TMP.denied.XXXXXX" 2>/dev/null); then
+    printf '%s\n' "$AGY_DENIAL_JSON" > "$OWN_DENIED_TMP" 2>/dev/null \
+      && mv -f "$OWN_DENIED_TMP" "$OWN_RESULT_TMP" 2>/dev/null || rm -f "$OWN_DENIED_TMP" 2>/dev/null || true
+  fi
+  OWN_DENIED_TMP=""
 fi
 mv "$OWN_RESULT_TMP" "$RESULT" || result_output_failed 'publish result'
 OWN_RESULT_TMP=""

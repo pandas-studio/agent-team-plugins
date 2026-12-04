@@ -372,7 +372,7 @@ run_paths researcher research "$AGY_WORKSPACE"
 LATEST_TMP=""
 RUNSTATE_LOG=""
 run_cleanup_files() {
-  [ -z "$LATEST_TMP" ] || rm -f "$LATEST_TMP" || true
+  run_remove_latest_tmp
 }
 run_install_traps
 run_agy_log_fallback

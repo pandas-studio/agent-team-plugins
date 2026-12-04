@@ -169,7 +169,7 @@ _run_add_timing() { RUN_TIMING=(${RUN_TIMING[@]+"${RUN_TIMING[@]}"} "$1"); }
 # trap runs as little as it can, because a signal that lands during a command
 # here can still change the status the caller sees.
 # The caller defines run_cleanup_files, which removes its temporaries in its
-# own order (LATEST_TMP included) and returns 0.
+# own order (run_remove_latest_tmp included) and returns 0.
 run_cleanup() {
   _cleanup_rc=$?
   if [ -n "$RUNSTATE_LOG" ] && ! runstate_published "$RUNSTATE_LOG" 2>/dev/null; then
@@ -271,16 +271,30 @@ run_begin_metadata() {
 # over each latest-* link instead; readers see either complete target. Only the
 # role's own links are published: latest-codex.* / latest-agy.* left by a
 # wrapper from before the role names are not touched and keep naming the last
-# run published then. LATEST_TMP names the one temporary link that exists, so
-# the EXIT trap removes it.
+# run published then. Each link is staged as "link" inside a directory mktemp
+# creates for this run, never at a fixed name beside the links (#352): ln -s
+# onto a name that is already a directory, or a link to one, succeeds by
+# creating the link inside it, so a fixed name could never tell this run's
+# staging link from an entry it did not create. LATEST_TMP names that
+# directory while it exists, for run_remove_latest_tmp; a failed rmdir leaves
+# it to the EXIT trap rather than ending a run whose links are published.
 run_publish_latest() {
-  LATEST_TMP="$LOG_DIR/.latest-$1-$TS"
-  ln -s "$1-$TS.log" "$LATEST_TMP"
-  mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.log"
-  ln -s "$1-$TS.final.md" "$LATEST_TMP"
-  mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.final.md"
-  LATEST_TMP=""
+  LATEST_TMP=$(mktemp -d "$LOG_DIR/.latest-$1-$TS.XXXXXX")
+  ln -s "$1-$TS.log" "$LATEST_TMP/link"
+  mv -f "$LATEST_TMP/link" "$LOG_DIR/latest-$1.log"
+  ln -s "$1-$TS.final.md" "$LATEST_TMP/link"
+  mv -f "$LATEST_TMP/link" "$LOG_DIR/latest-$1.final.md"
+  rmdir "$LATEST_TMP" 2>/dev/null && LATEST_TMP=""
   echo "[$RUN_TAG] running ($2) — monitor: dashboard.sh $1  (raw: tail -F $LOG_DIR/latest-$1.log)" >&2
+}
+
+# run_remove_latest_tmp — best-effort; for the caller's run_cleanup_files.
+# Removes the staging directory run_publish_latest left, and only what it
+# stages there.
+run_remove_latest_tmp() {
+  [ -n "${LATEST_TMP:-}" ] || return 0
+  rm -f "$LATEST_TMP/link" 2>/dev/null || true
+  rmdir "$LATEST_TMP" 2>/dev/null || true
 }
 
 # run_attach_reader — predicate. Opens LOG for reading on fd 7 and confirms
