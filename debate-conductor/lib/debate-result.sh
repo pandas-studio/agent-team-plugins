@@ -22,6 +22,10 @@
 #   critic_file   that round's transcript, basename only, or null. Paired with
 #                 critic_round: both null, or neither.
 #
+# Another writer may spell a round as any JSON number the reader's jq integer
+# check accepts (2.0, 1e1). The reader returns plain digits, and refuses a round
+# that does not come out as 1 to 999999999999999.
+#
 # The fields describe the **whole debate**, not one dispatch: a
 # `--continue-from … -n 1` that runs a generator round still reports the critic
 # round an earlier dispatch completed.
@@ -64,7 +68,8 @@ debate_receipt_write() {
   mv -f "$tmp" "$receipt" || { rm -f "$tmp"; return 1; }
 }
 
-# debate_receipt_read RECEIPT: echo the validated object, or fail.
+# debate_receipt_read RECEIPT: echo the validated object, rounds in plain
+# digits, or fail.
 #
 # Strict, because this is the consumer's authoritative input. `has()` rather
 # than ordinary field access: `.critic_round` cannot tell a missing key from an
@@ -105,14 +110,27 @@ debate_receipt_read() {
     select((.critic_round == null and .critic_file == null)
            or ((.critic_round | type == "number" and . > 0 and . == floor
                 and . % 2 == 0)
-               and (.critic_file | type == "string" and (explode | map(select(. < 32 or . == 127 or . == 65533)) | length == 0))))
+               and (.critic_file | type == "string" and (explode | map(select(. < 32 or . == 127 or . == 65533)) | length == 0)))) |
+    # jq 1.7 can keep the decimal or exponent notation of a literal (2.0, 1E+1);
+    # arithmetic drops it.
+    .last_round += 0 |
+    if .critic_round == null then . else .critic_round += 0 end
   ' "$receipt" 2>/dev/null)" || return 1
   [ -n "$data" ] || return 1
 
   dir="$(printf '%s\n' "$data" | jq -r '.debate_dir')" || return 1
   [ -d "$dir" ] || return 1
 
+  # Captured first: a read that prints a value and then fails must not pass.
+  last="$(printf '%s\n' "$data" | jq -r '.last_round' 2>/dev/null)" || return 1
   round="$(printf '%s\n' "$data" | jq -r '.critic_round // ""')" || return 1
+  # The shell uses this text, so the text is what gets checked (as in index.sh):
+  # 1 to 15 digits, no leading 0. With jq 1.7 a literal such as 1e-1000 can pass
+  # the integer check above and come out as 0; a huge one comes out in exponent
+  # form.
+  case "$last" in ''|0*|*[!0-9]*|????????????????*) return 1 ;; esac
+  # Empty is the null critic round.
+  case "$round" in 0*|*[!0-9]*|????????????????*) return 1 ;; esac
   if [ -n "$round" ]; then
     file="$(printf '%s\n' "$data" | jq -r '.critic_file')" || return 1
     # A basename, and only that: no directory part, and not a directory entry
@@ -133,8 +151,6 @@ debate_receipt_read() {
     [ -L "$dir/$file" ] && return 1
     [ -f "$dir/$file" ] || return 1
     [ -r "$dir/$file" ] || return 1
-    # Captured first: a read that prints a value and then fails must not pass.
-    last="$(printf '%s\n' "$data" | jq -r '.last_round' 2>/dev/null)" || return 1
     [ "$round" -le "$last" ] || return 1
   fi
   printf '%s\n' "$data"
