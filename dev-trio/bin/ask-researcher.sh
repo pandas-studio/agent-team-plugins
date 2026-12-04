@@ -26,7 +26,7 @@
 # Override log root via DEV_TRIO_LOG_DIR=/abs/path.
 #
 # Exit: 3 when the model's capture mode could not be read, or its definition
-# breaks the definition rule (a final_args without {final} among them, #330),
+# breaks the definition rule (a non-empty final_args without {final} among them, #330),
 # before the model was started (#299). Both are checked before the log exists,
 # so that failure leaves no log or run metadata (#334); a check at the launch,
 # which a definition edited since then can fail, comes after the log and (best
