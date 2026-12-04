@@ -395,8 +395,9 @@ assert_ok absent -F ' PWD=' "$E/hint-err"
 # override is printed, though its env_command names a variable the caller set.
 jq -n --arg cmd "$S/fallback" '{version:1, models:{m331q:{command:$cmd, env_command:"QUERY", prompt_via:"stdin"}}, roles:{}}' \
   > "$E/refused.json"
-# The codex host refuses it in the preflight (stderr); the claude host at
-# dispatch, which writes the diagnostic to the run log.
+# Both hosts refuse it before the run log exists, so the diagnostic is on
+# stderr: the codex host in its CLI preflight, the claude host when the wrapper
+# decides the capture mode (#334).
 for host in claude codex; do
   rm -rf "$E/refused-log"
   rc=0
@@ -406,11 +407,9 @@ for host in claude codex; do
     QUERY=zz331private /bin/bash "$ROOT/dev-trio/bin/ask-researcher.sh" 'the question' \
     < /dev/null > "$E/out" 2> "$E/refused-err") || rc=$?
   assert_eq "$rc" 3
-  if [ "$host" = codex ]; then
-    assert_ok grep -Fq "registry: model 'm331q' has no args template" "$E/refused-err"
-  else
-    assert_ok grep -rFq "registry: model 'm331q' has no args template" "$E/refused-log"
-  fi
+  assert_eq "$(grep -cF "registry: model 'm331q' has no args template" "$E/refused-err")" 1
+  assert_ok grep -Fq 'no run log created' "$E/refused-err"
+  assert_eq "$(ls -A "$E/refused-log" 2>/dev/null | wc -l | tr -d ' ')" 0
   assert_ok grep -Fq 'read-only setup check' "$E/refused-err"
   assert_ok absent -F zz331private "$E/refused-err"
 done

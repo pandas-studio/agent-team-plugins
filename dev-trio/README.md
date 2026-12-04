@@ -470,11 +470,18 @@ ralph-trio, and spec-trio, are created with mode `0600`. Existing artifacts are
 not changed. Manifest updates use private temporary files in the same directory
 and are published only after the complete JSON has been written.
 
-**Run metadata.** Every invocation publishes `<stem>.run.json` (`lib/runstate.sh`)
-atomically beside its log: `channel` (`researcher`/`reviewer` — the log stream,
+**Run metadata.** Every invocation that gets as far as its log publishes
+`<stem>.run.json` (`lib/runstate.sh`) atomically beside it, best effort: one
+that cannot be written is reported on stderr (`run metadata unavailable`) and
+the run goes on without it. A setup failure before the log (an unknown model, a
+CLI that fails its check, a capture mode that cannot be read) leaves neither.
+It records `channel` (`researcher`/`reviewer` — the log stream,
 never a model; metadata written before the role names says `agy`/`codex` and the
 dashboard reports it as unreadable), `role`, the resolved `model`, `team`, `started_at`, `pid`, `pm_host`,
-`nested`, the absolute artifact paths, and the `inputs` the wrapper was given.
+`nested`, the absolute artifact paths, `final_source` (`native` or `stdout`:
+the capture mode the run decided before it started, the same decision it then
+launches with, never a separate read of the models config), and the `inputs`
+the wrapper was given.
 A research stdin context is recorded there only as its `bytes` and `sha256`,
 so a large context cannot push the file past the dashboard's size bound; the
 manifest keeps its full text.
@@ -604,11 +611,16 @@ Capture lives in the library because only there is the CLI's own exit status
 still in hand. A caller sees one number and cannot tell a CLI that chose to
 exit 5 from the library judging stdout empty. Which of the two captures applies
 is read once, before the model starts, and holds for the run even if the models
-config is edited while it runs. The exit codes: **3** when that cannot be read,
-when the model's definition breaks the definition rule (a non-empty final_args
-without `{final}` among them, #330), or when a config edit since that read left
-a native model with no final_args, and the model was not
-started (the run's log and metadata may already exist); the model's own, which
+config is edited while it runs. `ask-researcher.sh` reads it itself, before its
+log exists, and passes it both to its run metadata and to `registry_run_answer`
+as a fourth argument (`native` or `stdout`), so the two cannot disagree; a
+caller that passes no mode gets the function's own read. The exit codes: **3**
+when the model was not started because its capture mode cannot be read, its
+definition breaks the definition rule (a non-empty final_args without `{final}`
+among them, #330), or a config edit since that read left a native model with no
+final_args. The wrapper's own read fails before the log exists and leaves no log
+or metadata; a check at the launch comes after the log and (best effort) the
+metadata were written. Then the model's own, which
 an artifact on disk never promotes; **5** when it exits 0 leaving no answer;
 **6** when the answer could not be captured or inspected. Passing no
 answer path keeps the previous stdout-only behaviour, which is what
