@@ -68,7 +68,7 @@ e317_case() { # <want> <label> <e317_run args...>
 # The fallback does not exist, so a preflight (codex host) that resolved the
 # fallback exits 2 before dispatch, and a dispatch that ran it runs nothing.
 for host in claude codex; do
-  for name in LOG RESULT LATEST_TMP OWN_RESULT_TMP OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT \
+  for name in LOG RESULT LATEST_TMP OWN_RESULT_TMP OWN_DENIED_TMP OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT \
               OWN_TRANSCRIPT_SNAP RESULT_TMP TRANSCRIPT_TMP PROMPT FOCUS ROLE \
               id def envvar val cmd prompt bin _REGISTRY_ENV_X; do
     e317_case 'override rc=0' "reviewer $host: $name set" reviewer "$host" "$name" missing "$name=$S/override"
