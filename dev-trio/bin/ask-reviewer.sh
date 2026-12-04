@@ -1152,11 +1152,18 @@ if [ -n "$AGY_WORKSPACE" ] && AGY_DENIAL_JSON="$(agy_denial_result 2>/dev/null)"
   # Best-effort: if the replacement cannot be written, the parse result stands.
   # It is written under a name mktemp creates for this run, never through an
   # entry that happens to sit at a fixed name beside the result (#352).
+  # OWN_DENIED_TMP is cleared only once the file is gone, so a removal that
+  # fails here is retried by the EXIT trap.
   if OWN_DENIED_TMP=$(mktemp "$OWN_RESULT_TMP.denied.XXXXXX" 2>/dev/null); then
-    printf '%s\n' "$AGY_DENIAL_JSON" > "$OWN_DENIED_TMP" 2>/dev/null \
-      && mv -f "$OWN_DENIED_TMP" "$OWN_RESULT_TMP" 2>/dev/null || rm -f "$OWN_DENIED_TMP" 2>/dev/null || true
+    if printf '%s\n' "$AGY_DENIAL_JSON" > "$OWN_DENIED_TMP" 2>/dev/null \
+       && mv -f "$OWN_DENIED_TMP" "$OWN_RESULT_TMP" 2>/dev/null; then
+      OWN_DENIED_TMP=""
+    elif rm -f "$OWN_DENIED_TMP" 2>/dev/null; then
+      OWN_DENIED_TMP=""
+    fi
+  else
+    OWN_DENIED_TMP=""
   fi
-  OWN_DENIED_TMP=""
 fi
 mv "$OWN_RESULT_TMP" "$RESULT" || result_output_failed 'publish result'
 OWN_RESULT_TMP=""
