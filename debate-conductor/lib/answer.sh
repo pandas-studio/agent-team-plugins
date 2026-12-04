@@ -94,14 +94,17 @@ debate_run_answer() (
   exit "$rc"
 )
 
-# debate_open_role_log PATH — open PATH on fd 8 as a new private regular file
-# and return 0, or say why not on stderr and return 2 (#271). Anything already
+# debate_open_role_log PATH — open PATH on fd 8 as a new regular file, created
+# under umask 077, and return 0, or say why not on stderr and return 2 (#271). Anything already
 # at PATH — a file, a directory, a FIFO, a link, dangling or not — is refused
 # and left as it is. The caller writes through fd 8 from then on and never
 # reopens PATH by name, so PATH being moved or replaced later changes nothing.
-# Known limits: only the mode bits are checked, not ACLs, so an ACL the
-# directory passes on to new files can still grant another user access to a
-# mode-600 log. And the directory is not checked. Bash's noclobber stats PATH,
+# Who may read the log is not checked: umask 077 makes it mode 600 in a
+# directory without ACLs, and an ACL the directory passes on to new files (a
+# Linux default ACL, a macOS file_inherit entry) decides it otherwise. A check
+# of the mode refused every log in a directory with a default ACL granting
+# group read, where the wrappers had always run.
+# Known limit: the directory is not checked. Bash's noclobber stats PATH,
 # refuses a regular file (or a link to one), and opens with O_EXCL when
 # nothing is there; it opens any other existing entry without O_EXCL. So an
 # entry another writer puts at PATH between the check below and that stat is
@@ -116,7 +119,7 @@ debate_open_role_log() {
   _debate_create_role_log "$1" || return 2
   if ! _debate_role_log_fd_is_new "$1"; then
     exec 8>&-
-    echo "debate: role log is not a new private regular file: $1" >&2
+    echo "debate: role log is not a new regular file: $1" >&2
     return 2
   fi
 }
@@ -137,10 +140,10 @@ _debate_create_role_log() {
 }
 
 # _debate_role_log_fd_is_new PATH — 0 when fd 8 is the regular file at PATH,
-# owned by the caller, empty, mode 600 and with one link. Darwin's /dev/fd
-# reports the devfs node's own mode and device, so there the descriptor gives
-# inode, owner and size, and the mode and link count are read from PATH once
-# the inodes match; elsewhere the device is part of the identity. Each stat
+# owned by the caller, empty and with one link. Darwin's /dev/fd reports the
+# devfs node's own mode and device, so there the descriptor gives only inode,
+# owner and size, and the link count is read from PATH once the inodes match;
+# elsewhere the device is part of the identity. Each stat
 # record is matched whole against the one value it may have, so a record of
 # any other shape (a field missing, more than one line) is a refusal.
 _debate_role_log_fd_is_new() {
@@ -150,14 +153,14 @@ _debate_role_log_fd_is_new() {
   case $uid in '' | *[!0-9]*) return 1 ;; esac
   if [ "$(uname -s)" = Darwin ]; then
     id_re='[0-9]+'
-    path_record=$(/usr/bin/stat -f '%i %u %Lp %l' -- "$1") || return 1
+    path_record=$(/usr/bin/stat -f '%i %u %l' -- "$1") || return 1
     fd_record=$(/usr/bin/stat -L -f '%i %u %z' /dev/fd/8) || return 1
   else
     id_re='[0-9]+:[0-9]+'
-    path_record=$(stat -c '%d:%i %u %a %h' -- "$1") || return 1
+    path_record=$(stat -c '%d:%i %u %h' -- "$1") || return 1
     fd_record=$(stat -L -c '%d:%i %u %s' /dev/fd/8) || return 1
   fi
   fd_re="^($id_re) $uid 0\$"
   [[ $fd_record =~ $fd_re ]] || return 1
-  [ "$path_record" = "${BASH_REMATCH[1]} $uid 600 1" ]
+  [ "$path_record" = "${BASH_REMATCH[1]} $uid 1" ]
 }

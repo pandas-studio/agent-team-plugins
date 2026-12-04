@@ -185,7 +185,7 @@ mkdir -p "$LOG_DIR"
 # same second (BSD `date` has no sub-second precision).
 TS="$(date +%Y%m%d-%H%M%S)-$$"
 LOG="$LOG_DIR/crit-$TS.log"
-# The role log is a new private file, created before the link below names it
+# The role log is a new file (umask 077), created before the link below names it
 # and written through fd 8 from then on, never reopened by name (#271).
 debate_open_role_log "$LOG" || exit 2
 # Only a link is replaced: anything else at this name is somebody's file, and
