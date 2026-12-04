@@ -159,65 +159,158 @@ _dev_trio_private_group_gid() {
 }
 
 _dev_trio_check_log_ancestors() {
-  local path="$1" team_dir="$2" uid="$3" private_gid="$4" caller="${5:-}" mode owner gid details link_owner repair
+  local path="$1" team_dir="$2" uid="$3" private_gid="$4" caller="${5:-}"
   if [ "$_DEV_TRIO_OS" = Darwin ] && [ -z "$caller" ]; then
     caller=$(id -un) || return 1
   fi
   while :; do
-    if [ -L "$path" ]; then
-      link_owner=$(_dev_trio_symlink_owner "$path") || return 1
-      if [ "$link_owner" != 0 ] && [ "$link_owner" != "$uid" ]; then
-        echo "dev-trio: unsafe log symlink: $path (must be owned by root or the caller)" >&2
-        return 1
-      fi
-    fi
-    if [ "$_DEV_TRIO_OS" = Darwin ] && ! _dev_trio_darwin_acl_safe "$path" "$caller"; then
-      echo "dev-trio: unsafe log ACL: $path (allow entry for another principal or ACL unreadable)" >&2
-      return 1
-    fi
-    details=$(_dev_trio_dir_mode_owner "$path") || return 1
-    _dev_trio_read_mode_owner "$path" "$details" || return 1
-    if [ "$path" = "$team_dir" ]; then
-      if [ "$owner" != "$uid" ]; then
-        echo "dev-trio: unsafe team log directory: $path (must be caller-owned)" >&2
-        return 1
-      elif (( (mode & 0022) != 0 )); then
-        printf 'dev-trio: unsafe team log directory: %s (remove group/other write: chmod go-w %q)\n' "$path" "$path" >&2
-        return 1
-      fi
-    elif [ "$owner" != 0 ] && [ "$owner" != "$uid" ]; then
-      echo "dev-trio: unsafe log ancestor: $path (must be owned by root or the caller)" >&2
-      return 1
-    elif (( (mode & 0022) != 0 )); then
-      if (( (mode & 01000) != 0 )); then
-        : # Trusted sticky directory such as /tmp.
-      elif [ "$_DEV_TRIO_OS" = Darwin ] && (( (mode & 0002) == 0 )) && [ "$owner" = "$uid" ] \
-           && [ "$gid" = "$private_gid" ]; then
-        : # Caller-owned ancestor in the caller's user-private group.
-      else
-        if (( (mode & 0022) == 0022 )); then
-          repair='chmod go-w'
-        elif (( (mode & 0020) != 0 )); then
-          repair='chmod g-w'
-        else
-          repair='chmod o-w'
-        fi
-        if [ "$owner" = 0 ]; then
-          printf 'dev-trio: unsafe log ancestor: %s (owned by root; choose a private log root or ask an administrator to run %s %q)\n' \
-            "$path" "$repair" "$path" >&2
-        else
-          printf 'dev-trio: unsafe log ancestor: %s (remove group/other write: %s %q)\n' \
-            "$path" "$repair" "$path" >&2
-        fi
-        return 1
-      fi
-    fi
+    _dev_trio_check_log_entry "$path" "$team_dir" "$uid" "$private_gid" "$caller" || return 1
     [ "$path" != / ] || break
     # A command substitution drops trailing newlines, which would move the
     # check from "logs<LF>" to "logs". dirname and pwd -P print exactly one
     # newline: the sentinel keeps the name, and ${var%??} removes "<LF>x".
     path=$(dirname "$path" && printf x) || return 1
     path=${path%??}
+  done
+}
+
+# One link or directory of a log path: the link's own owner, then (through
+# the link) the directory's ACL, owner and mode; the team rule when path is
+# team_dir. caller is the account name the macOS ACL check compares with.
+_dev_trio_check_log_entry() {
+  local path="$1" team_dir="$2" uid="$3" private_gid="$4" caller="$5" mode owner gid details link_owner repair
+  if [ -L "$path" ]; then
+    link_owner=$(_dev_trio_symlink_owner "$path") || return 1
+    if [ "$link_owner" != 0 ] && [ "$link_owner" != "$uid" ]; then
+      echo "dev-trio: unsafe log symlink: $path (must be owned by root or the caller)" >&2
+      return 1
+    fi
+  fi
+  if [ "$_DEV_TRIO_OS" = Darwin ] && ! _dev_trio_darwin_acl_safe "$path" "$caller"; then
+    echo "dev-trio: unsafe log ACL: $path (allow entry for another principal or ACL unreadable)" >&2
+    return 1
+  fi
+  details=$(_dev_trio_dir_mode_owner "$path") || return 1
+  _dev_trio_read_mode_owner "$path" "$details" || return 1
+  if [ "$path" = "$team_dir" ]; then
+    if [ "$owner" != "$uid" ]; then
+      echo "dev-trio: unsafe team log directory: $path (must be caller-owned)" >&2
+      return 1
+    elif (( (mode & 0022) != 0 )); then
+      printf 'dev-trio: unsafe team log directory: %s (remove group/other write: chmod go-w %q)\n' "$path" "$path" >&2
+      return 1
+    fi
+  elif [ "$owner" != 0 ] && [ "$owner" != "$uid" ]; then
+    echo "dev-trio: unsafe log ancestor: $path (must be owned by root or the caller)" >&2
+    return 1
+  elif (( (mode & 0022) != 0 )); then
+    if (( (mode & 01000) != 0 )); then
+      : # Trusted sticky directory such as /tmp.
+    elif [ "$_DEV_TRIO_OS" = Darwin ] && (( (mode & 0002) == 0 )) && [ "$owner" = "$uid" ] \
+         && [ "$gid" = "$private_gid" ]; then
+      : # Caller-owned ancestor in the caller's user-private group.
+    else
+      if (( (mode & 0022) == 0022 )); then
+        repair='chmod go-w'
+      elif (( (mode & 0020) != 0 )); then
+        repair='chmod g-w'
+      else
+        repair='chmod o-w'
+      fi
+      if [ "$owner" = 0 ]; then
+        printf 'dev-trio: unsafe log ancestor: %s (owned by root; choose a private log root or ask an administrator to run %s %q)\n' \
+          "$path" "$repair" "$path" >&2
+      else
+        printf 'dev-trio: unsafe log ancestor: %s (remove group/other write: %s %q)\n' \
+          "$path" "$repair" "$path" >&2
+      fi
+      return 1
+    fi
+  fi
+}
+
+# Follow the absolute path $1 one component at a time, as the kernel does,
+# over what exists, and check each link and directory before it is read or
+# entered (#347). The spelling's ancestors and the physical path's miss a link
+# spelled "link/" and anything a link's target goes through. Sets walk_dir,
+# the physical directory the existing part leads to, and walk_rest, the
+# components of $1 from the first missing one ("" when all of it exists;
+# without "" or "." components), which the caller declares local.
+# Status 1: refused.
+_dev_trio_walk_log_path() {
+  # linked holds what links expanded to and is taken first; rest is what is
+  # left of $1 itself.
+  local rest="$1" uid="$2" private_gid="$3" caller="$4" linked="" from_link part path target links=0
+  walk_dir=/ walk_rest=""
+  _dev_trio_check_log_entry / "" "$uid" "$private_gid" "$caller" || return 1
+  while [ -n "$linked" ] || [ -n "$rest" ]; do
+    if [ -n "$linked" ]; then
+      from_link=1
+      case "$linked" in
+        */*) part=${linked%%/*} linked=${linked#*/} ;;
+        *) part=$linked linked="" ;;
+      esac
+    else
+      from_link=0
+      case "$rest" in
+        */*) part=${rest%%/*} rest=${rest#*/} ;;
+        *) part=$rest rest="" ;;
+      esac
+    fi
+    case "$part" in
+      ''|.) continue ;;
+      ..)
+        walk_dir=$(dirname "$walk_dir" && printf x) || return 1
+        walk_dir=${walk_dir%??}
+        continue ;;
+    esac
+    path="${walk_dir%/}/$part"
+    if [ -L "$path" ]; then
+      _dev_trio_check_log_entry "$path" "" "$uid" "$private_gid" "$caller" || return 1
+      links=$((links + 1))
+      if [ "$links" -gt 40 ]; then
+        printf 'dev-trio: more than 40 links in the log path at %q\n' "$path" >&2
+        return 1
+      fi
+      # -n: macOS readlink adds no newline to a target that ends in one, so
+      # the sentinel would take the target's own.
+      target=$(readlink -n "$path" && printf x) || return 1
+      target=${target%?}
+      if [ -z "$target" ]; then
+        printf 'dev-trio: cannot read the log path link %q\n' "$path" >&2
+        return 1
+      fi
+      case "$target" in /*) walk_dir=/ ;; esac
+      linked="$target/$linked"
+    elif [ -d "$path" ]; then
+      _dev_trio_check_log_entry "$path" "" "$uid" "$private_gid" "$caller" || return 1
+      walk_dir=$path
+    elif [ -e "$path" ]; then
+      printf 'dev-trio: log path component is not a directory: %q\n' "$path" >&2
+      return 1
+    elif [ "$from_link" = 1 ]; then
+      # mkdir -p would create what a link points at, wherever that is.
+      printf 'dev-trio: a link in the log path leads to nothing at %q\n' "$path" >&2
+      return 1
+    else
+      # The rest is created by mkdir -p, which would resolve a ".." against
+      # directories no check has seen.
+      rest="$part/$rest"
+      while [ -n "$rest" ]; do
+        case "$rest" in
+          */*) part=${rest%%/*} rest=${rest#*/} ;;
+          *) part=$rest rest="" ;;
+        esac
+        case "$part" in
+          ''|.) ;;
+          ..)
+            printf 'dev-trio: ".." follows %q, which is not there\n' "${walk_dir%/}/${walk_rest%%/*}" >&2
+            return 1 ;;
+          *) walk_rest="${walk_rest:+$walk_rest/}$part" ;;
+        esac
+      done
+      return 0
+    fi
   done
 }
 
@@ -240,23 +333,29 @@ dev_trio_check_platform() {
 # team directory so artifact paths cannot re-traverse a validated symlink.
 # Status 3: mkdir ran and could not create the directory (a file-system
 # error, with mkdir's message on stderr). Status 2: refused, or it could not
-# be checked.
+# be checked. A refusal comes before mkdir runs, so a path that is refused is
+# 2 even where mkdir would also have failed (a ".." or a newline in the new
+# part, a link to nothing, a component that is not a directory).
 # Not 1: an expansion error abandons the caller's command before a
 # `|| return 2` runs, and inside $(...) that ends the subshell with 1, so a 1
 # can be a failed check.
 dev_trio_prepare_log_dir() {
   local requested="$1" physical uid caller private_gid existing existing_physical team_arg mkdir_rc
+  local walk_dir walk_rest
   case "$requested" in /*) ;; *) requested="$PWD/$requested" ;; esac
   dev_trio_check_platform || return 2
   case "$_DEV_TRIO_OS" in Darwin|Linux) ;; *) echo 'dev-trio: unsupported OS for log validation' >&2; return 2 ;; esac
   uid=$(id -u) || return 2
-  caller=$(id -un) || caller=""
-  if [ -z "$caller" ]; then
-    echo 'dev-trio: cannot identify caller for log ACL validation' >&2
-    return 2
-  fi
+  # Only the macOS ACL check needs the caller's name; a Linux process may run
+  # under a uid with no account entry (a container), and is checked by uid.
+  caller=""
   private_gid=-1
   if [ "$_DEV_TRIO_OS" = Darwin ]; then
+    caller=$(id -un) || caller=""
+    if [ -z "$caller" ]; then
+      echo 'dev-trio: cannot identify caller for log ACL validation' >&2
+      return 2
+    fi
     private_gid=$(_dev_trio_private_group_gid) || private_gid=-1
   fi
   existing="$requested"
@@ -272,6 +371,14 @@ dev_trio_prepare_log_dir() {
   team_arg=""
   [ "$existing" != "$requested" ] || team_arg="$existing_physical"
   _dev_trio_check_log_ancestors "$existing_physical" "$team_arg" "$uid" "$private_gid" "$caller" || return 2
+  _dev_trio_walk_log_path "$requested" "$uid" "$private_gid" "$caller" || return 2
+  # The check after mkdir would come too late for a new name: it is refused
+  # here, before anything is made.
+  case "$walk_rest" in
+    *$'\n')
+      printf 'dev-trio: log directory name ends in a newline: %q\n' "${walk_dir%/}/$walk_rest" >&2
+      return 2 ;;
+  esac
   # mkdir reports its failure as 1 (BSD, GNU and uutils alike). Any other
   # status is a mkdir that never ran (126, 127) or died of a signal: 2.
   mkdir_rc=0
@@ -287,6 +394,11 @@ dev_trio_prepare_log_dir() {
   esac
   _dev_trio_check_log_ancestors "$physical" "$physical" "$uid" "$private_gid" "$caller" || return 2
   _dev_trio_check_log_ancestors "$requested" "$requested" "$uid" "$private_gid" "$caller" || return 2
+  _dev_trio_walk_log_path "$requested" "$uid" "$private_gid" "$caller" || return 2
+  if [ -n "$walk_rest" ]; then
+    printf 'dev-trio: log directory %q is not there after mkdir\n' "$requested" >&2
+    return 2
+  fi
   printf '%s\n' "$physical"
 }
 

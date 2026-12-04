@@ -628,8 +628,14 @@ see [Team namespaces](../README.md#team-namespaces) for what moves on upgrade.
 Override the log root with `DEV_TRIO_LOG_DIR=/path/to/logs`. The wrappers create
 missing log directories with private permissions. An existing team log directory
 must be owned by the caller and must not be writable by group or others. Every
-ancestor, including a symlink target, must be owned by root or the caller. A
-writable ancestor is accepted when it is sticky (as with `/tmp`). On macOS, a
+link and directory the path goes through, however it is spelled (`link/`
+included) and wherever a link's target leads, must be owned by root or the
+caller. A link that leads to nothing, a component that is not a directory and a
+`..` after a component that does not exist yet are refused before anything is
+created. The checks follow a link by the text `readlink` prints: a Linux
+`/proc/<pid>/fd/<n>` link can lead into another mount namespace, where that text
+names something else, and a path through one is not checked as what it leads
+to. A writable ancestor is accepted when it is sticky (as with `/tmp`). On macOS, a
 caller-owned ancestor can also use a verified user-private primary group: the
 group name must match the username, and account enumeration must find no other
 supplementary or primary members. That membership check is a snapshot. On Linux,
@@ -638,6 +644,9 @@ caller; account enumeration cannot establish exclusive access across all local
 sources. On macOS, every path component is checked for ACLs: deny entries and
 caller-only allow entries (including inherited entries) are accepted, while an
 allow entry for anyone else is rejected even when mode bits appear safe.
+Only that ACL check needs the caller's account name: on Linux the caller is
+identified by uid alone, so a uid with no account entry (a container) can use a
+private log directory.
 The wrappers reject unsafe paths before invoking a model and never change
 permissions on an existing directory. Choose a private log root or run the
 repair command printed for each named ancestor. For a root-owned ancestor,
