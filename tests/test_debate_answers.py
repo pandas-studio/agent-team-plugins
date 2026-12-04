@@ -10,6 +10,9 @@ import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from jq_shim import SHELLS
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "debate-conductor"
 ANSWER = "A substantive answer.\nVerdict: RECONSIDER\n"
@@ -464,6 +467,79 @@ class CriticVerdictTests(unittest.TestCase):
                                  "test", str(self.LIB), "/nonexistent/round-2-crit.md"],
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.stdout, "rc=0\n")
+
+
+class ReceiptRoundSpellingTests(unittest.TestCase):
+    """debate_receipt_read: another writer may spell a round as 2.0 or 1e1 (#322)."""
+
+    LIB = ROOT / "debate-conductor/lib/debate-result.sh"
+
+    def run_reader(self, shell, last, critic=None, transcript=None, call='debate_receipt_read "$2"'):
+        """Read a receipt whose round fields are written as the given JSON text."""
+        with tempfile.TemporaryDirectory(prefix="receipt-rounds-") as tmp:
+            debate = Path(tmp).resolve() / "debate"
+            debate.mkdir()
+            if transcript:
+                (debate / transcript).write_text("Verdict: STRENGTHEN\n")
+            receipt = Path(tmp) / "receipt.json"
+            receipt.write_text(
+                f'{{"schema_version":1,"debate_dir":{json.dumps(str(debate))},"last_round":{last},'
+                f'"critic_round":{critic or "null"},"critic_file":{json.dumps(transcript)}}}\n')
+            return subprocess.run([shell, "-c", f'set -euo pipefail; . "$1"; {call}',
+                                   "test", str(self.LIB), str(receipt)],
+                                  capture_output=True, text=True, timeout=30)
+
+    def test_any_integer_spelling_is_read_as_plain_digits(self):
+        cases = [
+            # last, critic, transcript, expected last, expected critic
+            ("4E0", "2.0", "round-2-crit.md", "4", "2"),
+            ("1e1", "1E1", "round-10-crit.md", "10", "10"),
+            ("2", "20e-1", "round-2-crit-codex.md", "2", "2"),
+            ("2.00", None, None, "2", None),
+            ("999999999999999", None, None, "999999999999999", None),
+            # jq's integer check accepts this one; it reads as the double it is checked as.
+            ("2", "2.00000000000000001", "round-2-crit.md", "2", "2"),
+        ]
+        for shell in SHELLS:
+            for last, critic, transcript, want_last, want_critic in cases:
+                with self.subTest(shell=shell, last=last, critic=critic):
+                    r = self.run_reader(shell, last, critic, transcript)
+                    self.assertEqual((r.returncode, r.stderr), (0, ""))
+                    # Tagged tokens: 2, 2.0 and "2" must all differ.
+                    data = json.loads(r.stdout, parse_int=lambda t: ("int", t),
+                                      parse_float=lambda t: ("float", t))
+                    self.assertEqual(data["last_round"], ("int", want_last))
+                    self.assertEqual(data["critic_round"], want_critic and ("int", want_critic))
+
+    def test_field_reader_prints_plain_digits(self):
+        for shell in SHELLS:
+            for field, want in (("critic_round", "2\n"), ("last_round", "4\n")):
+                with self.subTest(shell=shell, field=field):
+                    r = self.run_reader(shell, "4.0", "2.0", "round-2-crit.md",
+                                        call=f'debate_receipt_field "$2" {field}')
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, want, ""))
+
+    def test_a_round_that_is_not_plain_digits_of_1_to_15_is_refused(self):
+        cases = [
+            # last, critic, transcript
+            ("1000000000000000", None, None),
+            ("1e16", None, None),
+            ("1e1000", None, None),
+            ("1000000000000000", "2", "round-2-crit.md"),
+            # With jq 1.7 this can pass `. > 0 and . == floor`; it is 0 as a double.
+            ("1e-1000", None, None),
+            ("2", "1e-1000", "round-0-crit.md"),
+            ("2.5", None, None),
+            # last_round is valid, so these reach the critic round's check. The
+            # transcript is named as the round prints: jq 1.7, then jq 1.6.
+            ("2", "1e16", "round-1E+16-crit.md"),
+            ("2", "1e16", "round-1e+16-crit.md"),
+        ]
+        for shell in SHELLS:
+            for last, critic, transcript in cases:
+                with self.subTest(shell=shell, last=last, critic=critic):
+                    r = self.run_reader(shell, last, critic, transcript)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", ""))
 
 
 if __name__ == "__main__":
