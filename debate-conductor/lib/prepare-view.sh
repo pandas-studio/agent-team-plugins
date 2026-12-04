@@ -245,6 +245,9 @@ if prepare_view 2>"$ERROR_FILE"; then :; else
   REASON=$(cat "$ERROR_FILE")
   REASON_CODE=setup-failed
   case "$REASON" in *'Operation not permitted'*|*'Permission denied'*) REASON_CODE=sandbox-denied ;; esac
+  # A step can fail without writing to stderr; the manual-request default below
+  # is not the reason for a failed setup.
+  [ -n "$REASON" ] || REASON='view setup failed without an error message'
   view_error "$REASON"
 fi
 rm -f "$ERROR_FILE"
