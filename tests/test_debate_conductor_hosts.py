@@ -45,6 +45,14 @@ class DebateHostTests(unittest.TestCase):
             "    args = args + ['<stdin>', data]\n"
             "with open(os.environ['STUB_CALLS'], 'a') as f:\n"
             "    f.write(json.dumps(args)+'\\n')\n"
+            # Whether this process holds fd 8 (a role wrapper's log), when asked.
+            "if os.environ.get('STUB_FD8'):\n"
+            "    try:\n"
+            "        os.fstat(8); held = 'open'\n"
+            "    except OSError:\n"
+            "        held = 'closed'\n"
+            "    with open(os.environ['STUB_FD8'], 'a') as f:\n"
+            "        f.write(held + '\\n')\n"
             "if args == ['auth','status','--json']:\n"
             "    print(os.environ['STUB_AUTH'])\n"
             "    sys.exit(int(os.environ.get('STUB_AUTH_RC','0')))\n"
@@ -404,7 +412,7 @@ class DebateHostTests(unittest.TestCase):
     ROLE_WRAPPERS = (("gen", "ask-generator.sh"), ("crit", "ask-critic.sh"))
     ROLE_STAMP = "20261204-120000"
 
-    def run_role_wrapper(self, script, plant=None, path=None, timeout=20):
+    def run_role_wrapper(self, script, plant=None, path=None, timeout=20, **extra_env):
         """Run a role wrapper alone, with the role log's name known in advance.
 
         The date shim freezes the stamp; the child learns its own pid before
@@ -415,18 +423,16 @@ class DebateHostTests(unittest.TestCase):
         home = self.workspace / ".debate-conductor/log/host-test"
         home.mkdir(parents=True, exist_ok=True)
         role = "gen" if script == "ask-generator.sh" else "crit"
-        seen = {}
 
         def before_exec():
-            seen["name"] = home / f"{role}-{self.ROLE_STAMP}-{os.getpid()}.log"
             if plant is not None:
-                plant(seen["name"])
+                plant(home / f"{role}-{self.ROLE_STAMP}-{os.getpid()}.log")
 
         if path is None:
             if not hasattr(self, "_role_path"):
                 self._role_path = self.date_shim(self.ROLE_STAMP)
             path = self._role_path
-        env = self.env | {"PATH": path}
+        env = self.env | {"PATH": path} | extra_env
         proc = subprocess.Popen(
             [str(self.plugin / "lib" / script), "fixture"], cwd=self.workspace, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -548,6 +554,18 @@ class DebateHostTests(unittest.TestCase):
             env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
         self.assertEqual((result.returncode, result.stdout), (0, "created\n"), result.stderr)
         self.assertEqual(os.lstat(fresh).st_mode & 0o777, 0o600)
+
+    def test_model_gets_no_descriptor_on_the_role_log(self):
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                held = self.root / f"fd8 {role}"
+                name, result = self.run_role_wrapper(script, STUB_FD8=str(held))
+                self.assertIsNotNone(result)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(name.is_file(), name)
+                # One line per stub call: the answer call, and an auth probe if any.
+                self.assertIn("closed", held.read_text().splitlines())
+                self.assertNotIn("open", held.read_text().splitlines())
 
     def test_role_log_open_restores_the_callers_umask_and_noclobber(self):
         # After a creation and after a refusal alike, the caller's shell keeps

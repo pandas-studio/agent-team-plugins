@@ -148,7 +148,7 @@ _debate_role_log_fd_is_new() {
   case $uid in '' | *[!0-9]*) return 1 ;; esac
   if [ "$(uname -s)" = Darwin ]; then
     id_re='[0-9]+'
-    path_record=$(/usr/bin/stat -f '%i %u %Lp %l' "$1") || return 1
+    path_record=$(/usr/bin/stat -f '%i %u %Lp %l' -- "$1") || return 1
     fd_record=$(/usr/bin/stat -L -f '%i %u %z' /dev/fd/8) || return 1
   else
     id_re='[0-9]+:[0-9]+'
