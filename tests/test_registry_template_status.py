@@ -30,13 +30,16 @@ INJECTED = "jq: error: injected\n"
 
 
 def write_jq_shim(bin_dir, counter, field, n=1, mode="empty", noisy=False, after=None, started=None):
-    """Fail the n-th predicate read of `field`. With `after`, a read is failed
+    """Fail the n-th predicate read of `field` (n=0 only counts them). With `after`, a read is failed
     (and counted) only once that file holds a line naming "exec": the decision is
     taken when jq runs, so a hit proves the read came after the model started.
     `started` does the same for a marker file the model creates on entry."""
     counter.write_text("0")
     real, c = shlex.quote(REAL_JQ), shlex.quote(str(counter))
-    fail = {"empty": "exit 1", "output": f'{real} "$@"; exit 1'}[mode]
+    # "false" answers the predicate as if the template had just been removed:
+    # a models config edited between two reads of the same run.
+    fail = {"empty": "exit 1", "output": f'{real} "$@"; exit 1',
+            "false": "cat >/dev/null; echo false; exit 0"}[mode]
     if noisy:
         fail = f"printf %s {shlex.quote(INJECTED)} >&2; " + fail
     gate = f'[ -n "$q" ] && [ -n "$f" ]'
@@ -179,6 +182,67 @@ class RegistryRunTests(LibraryFixture):
                     self.assertEqual(answer.read_text(), "final-bytes")
 
 
+class AnswerModeTests(LibraryFixture):
+    """registry_run_answer's MODE: a caller that has decided the capture mode
+    passes it, and the function reads none of its own (#334)."""
+
+    # Under set -u, as bash 3.2 callers run it: a read of an absent $4 is an error.
+    def call(self, shell, plugin, args):
+        return self.lib(shell, plugin, f'set -u; registry_run_answer {args}; echo "rc=$?"')
+
+    def test_a_given_mode_is_the_one_that_runs_and_no_capture_mode_is_read(self):
+        for shell in SHELLS:
+            for plugin in REGISTRY_COPIES:
+                for mode, answer_bytes in (("native", "final-bytes"), ("stdout", "streamed-answer\n")):
+                    with self.subTest(shell=shell, plugin=plugin, mode=mode):
+                        self.marker.unlink(missing_ok=True)
+                        answer = self.root / "answer"
+                        answer.unlink(missing_ok=True)
+                        self.inject("final_args", n=0)
+                        r = self.call(shell, plugin, f"codex P {shlex.quote(str(answer))} {mode}")
+                        self.assertEqual(self.hits(), 0)
+                        self.assertEqual((r.stdout, r.stderr), ("streamed-answer\nrc=0\n", ""))
+                        self.assertTrue(self.marker.exists(), "the CLI was not started")
+                        self.assertEqual(answer.read_text(), answer_bytes)
+
+    def test_a_bad_mode_call_is_a_usage_error_that_starts_nothing(self):
+        usage = "registry_run_answer: usage: registry_run_answer ID PROMPT [ANSWER_PATH [native|stdout]]\n"
+        for shell in SHELLS:
+            for plugin in REGISTRY_COPIES:
+                answer = shlex.quote(str(self.root / "answer"))
+                for label, args in (("unknown mode", f"codex P {answer} auto"),
+                                    ("empty mode", f"codex P {answer} ''"),
+                                    ("mode without an answer path", "codex P '' native"),
+                                    ("five arguments", f"codex P {answer} native extra")):
+                    with self.subTest(shell=shell, plugin=plugin, case=label):
+                        self.marker.unlink(missing_ok=True)
+                        r = self.call(shell, plugin, args)
+                        self.assertEqual((r.stdout, r.stderr), ("rc=2\n", usage))
+                        self.assertFalse(self.marker.exists(), "the CLI was started")
+                        self.assertFalse((self.root / "answer").exists())
+
+    def test_three_argument_calls_keep_their_meaning(self):
+        # A third argument is always the answer path, even one named "native";
+        # an empty one is no answer path (stdout only, nothing captured).
+        for shell in SHELLS:
+            for plugin in REGISTRY_COPIES:
+                with self.subTest(shell=shell, plugin=plugin, case="path named native"):
+                    named = self.root / "native"
+                    named.unlink(missing_ok=True)
+                    r = self.lib(shell, plugin,
+                                 f'set -u; cd {shlex.quote(str(self.root))} && registry_run_answer codex P native; '
+                                 'echo "rc=$?"')
+                    self.assertEqual((r.stdout, r.stderr), ("streamed-answer\nrc=0\n", ""))
+                    self.assertEqual(named.read_text(), "final-bytes")
+                with self.subTest(shell=shell, plugin=plugin, case="empty answer path"):
+                    self.marker.unlink(missing_ok=True)
+                    self.inject("final_args", n=0)
+                    r = self.call(shell, plugin, "codex P ''")
+                    self.assertEqual((r.stdout, r.stderr), ("streamed-answer\nrc=0\n", ""))
+                    self.assertEqual(self.hits(), 0)
+                    self.assertTrue(self.marker.exists(), "the CLI was not started")
+
+
 class StageTests(LibraryFixture):
     def test_trio_stage_starts_nothing(self):
         for shell in SHELLS:
@@ -306,16 +370,51 @@ class ReviewerWrapperTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["result"]["status"], "ok")
 
-    def test_run_metadata_records_an_unknown_final_source(self):
-        # The second final_args read is run_begin_metadata's; the first is the
-        # one the run decides by, so the review still runs natively.
-        self.shim("final_args", n=2)
-        r = self.run_cli("ask-reviewer.sh", "--summary", "q")
-        self.assertEqual(self.hits(), 2)
-        self.assertEqual(json.loads(r.stdout)["result"]["status"], "ok", r.stderr)
-        self.assertIn("--output-last-message", self.recorded()[-1])
-        run = json.loads(next(self.logdir().glob("reviewer-*.run.json")).read_text())
-        self.assertEqual(run["final_source"], "none")
+    def researcher_run(self):
+        runs = list(self.logdir().glob("researcher-*.run.json"))
+        finals = list(self.logdir().glob("researcher-*.final.md"))
+        self.assertEqual((len(runs), len(finals)), (1, 1))
+        return json.loads(runs[0].read_text()), finals[0].read_bytes()
+
+    def test_run_metadata_records_the_capture_mode_the_run_used(self):
+        # The n-th capture-mode read answers "no final_args", as a models config
+        # edited after the earlier reads would. run.json must name the mode the
+        # model ran with, which only the run's own decision knows (#334).
+        native, stdout = dev_hosts.REVIEW.encode(), (dev_hosts.REVIEW + "\n").encode()
+        cases = (("reviewer", 2, "native"), ("researcher", 2, "native"), ("researcher", 1, "stdout"))
+        for role, n, mode in cases:
+            with self.subTest(role=role, flipped_read=n):
+                self.calls.unlink(missing_ok=True)
+                shutil.rmtree(self.logdir(), ignore_errors=True)
+                self.shim("final_args", n=n, mode="false")
+                if role == "reviewer":
+                    r = self.run_cli("ask-reviewer.sh", "--summary", "q")
+                    self.assertEqual(json.loads(r.stdout)["result"]["status"], "ok", r.stderr)
+                    run = json.loads(next(self.logdir().glob("reviewer-*.run.json")).read_text())
+                else:
+                    r = self.run_cli("ask-researcher.sh", "q", DEV_TRIO_RESEARCHER_MODEL="codex")
+                    run, final = self.researcher_run()
+                    self.assertEqual(final, native if mode == "native" else stdout)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.hits(), 1)
+                self.assertEqual(("--output-last-message" in self.recorded()[-1]), mode == "native")
+                self.assertEqual(run["final_source"], mode)
+
+    def test_researcher_unreadable_capture_mode_starts_nothing(self):
+        # The researcher decides its capture mode before its log is created, as
+        # the reviewer does; the exit code stays 3 (#299, #334).
+        self.shim("final_args", n=1, noisy=True)
+        r = self.run_cli("ask-researcher.sh", "q", DEV_TRIO_RESEARCHER_MODEL="codex")
+        self.assertEqual(self.hits(), 1)
+        self.assertEqual((r.returncode, r.stdout), (3, ""), r.stderr)
+        self.assertEqual(self.recorded(), [])
+        self.assertFalse(self.logdir().exists())
+        self.assertEqual(r.stderr.count("registry: cannot read the final_args of model 'codex'\n"), 1)
+        self.assertEqual(r.stderr.count("[ask-researcher] cannot tell where model 'codex' would leave its answer; "
+                                        "nothing was started\n"), 1)
+        self.assertIn("[ask-researcher] no run log created", r.stderr)
+        self.assertNotIn("inspect this invocation:", r.stderr)
+        self.assertNotIn(INJECTED, r.stderr)
 
 
 class DebateWrapperTests(unittest.TestCase):

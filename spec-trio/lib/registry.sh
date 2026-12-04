@@ -809,7 +809,7 @@ _registry_run_as() {
   fi
 }
 
-# registry_run_answer ID PROMPT [ANSWER_PATH] — registry_run for a role whose
+# registry_run_answer ID PROMPT [ANSWER_PATH [MODE]] — registry_run for a role whose
 # output is an answer, streamed unchanged as it arrives (stderr stays on stderr).
 #
 # With ANSWER_PATH, this function also *captures* the answer there, and judges
@@ -830,9 +830,18 @@ _registry_run_as() {
 # as a failed run and drop its answer.
 #
 # With ANSWER_PATH, which of the two applies is read once, before the model is
-# started, and that decision holds for the whole call (#299).
+# started, and that decision holds for the whole call (#299). A caller that has
+# already decided it, and records that decision elsewhere (ask-researcher.sh's
+# run metadata), passes it as MODE, `native` or `stdout`, and then this function
+# reads no capture mode of its own (#334): a second read could disagree with the
+# one the caller recorded. registry_run_native still refuses a template that is
+# no longer a native one, and both runs still check the model's definition. MODE
+# is only ever the fourth argument: a third is always the answer path.
 #
 # Returns, in priority order:
+#   2 for a usage error — fewer than two or more than four arguments, or a MODE
+#     that is not `native` or `stdout` or comes without an ANSWER_PATH — and
+#     the model was not started;
 #   3 when, with ANSWER_PATH, the model's definition or its capture mode cannot
 #     be read, or a native run's final_args has no {final} (registry_run_native)
 #     — the model was not started;
@@ -857,8 +866,9 @@ _registry_run_as() {
 # those traps only once the pipeline ends, so prompt cancellation is up to
 # whoever signals the process group. SIGKILL can leave the file behind.
 registry_run_answer() {
-  if [ "$#" -lt 2 ]; then
-    echo "registry_run_answer: usage: registry_run_answer ID PROMPT [ANSWER_PATH]" >&2
+  if [ "$#" -lt 2 ] || [ "$#" -gt 4 ] ||
+     { [ "$#" -eq 4 ] && { [ -z "$3" ] || { [ "$4" != native ] && [ "$4" != stdout ]; }; }; }; then
+    echo "registry_run_answer: usage: registry_run_answer ID PROMPT [ANSWER_PATH [native|stdout]]" >&2
     return 2
   fi
   (
@@ -877,8 +887,11 @@ registry_run_answer() {
     # again (#299): the models config may change while the CLI runs. The
     # decision is kept in the positional parameters, not a variable that a
     # model's env_command could resolve to. A native run that can no longer be
-    # one starts nothing (registry_run_native, rc 3).
-    if [ -n "$answer_path" ]; then
+    # one starts nothing (registry_run_native, rc 3). A MODE the caller passed
+    # is that decision, already taken.
+    if [ "$#" -eq 4 ]; then
+      :
+    elif [ -n "$answer_path" ]; then
       registry_check_model "$1" || exit 3
       if registry_has_final "$1"; then
         set -- "$1" "$2" "$answer_path" native
