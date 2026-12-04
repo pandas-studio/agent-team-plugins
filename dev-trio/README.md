@@ -762,11 +762,14 @@ another record.
 **Limits.**
 
 - When `open` creates a ledger, it opens the nearest directory on the path that already
-  exists with search permission only (`O_SEARCH` on macOS, `O_PATH` on Linux). A `python3`
-  that has neither `os.O_SEARCH` nor `os.O_PATH` (python.org's macOS 3.12.10, as on the
-  GitHub runner, has neither) cannot, and `open` then needs read permission there as well:
-  a directory with mode `0300` is refused with exit 2 and nothing is created. Give
-  yourself read permission on it (`chmod u+r`) and run `open` again.
+  exists with search permission only: `os.O_SEARCH`, else `os.O_PATH`, else on macOS the
+  kernel's own `O_SEARCH` value (python.org's macOS 3.12.10, as on the GitHub runner, has
+  neither constant). It opens with `O_RDONLY`, which needs read permission there as well,
+  when a `python3` with neither constant runs on a system that is not macOS, and once more
+  when a macOS kernel answers the value `open` supplied itself (the `python3` had neither
+  constant) with `EINVAL`. There a directory you may search but not read (mode `0300`)
+  is refused with exit 2 and nothing is created. Give yourself read permission on it
+  (`chmod u+r`) and run `open` again.
 - A summary written or edited by hand is recorded like any other, and `--exit-status` is
   your statement: the ledger cannot see the process. When a reviewer's own exit status
   equals the status the wrapper's death gives (137, 143, 130), the pair still agrees; what
