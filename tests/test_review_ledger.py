@@ -899,8 +899,16 @@ class PrivacyTests(LedgerCase):
 
     def test_a_directory_that_cannot_be_created_is_a_file_system_error(self):
         # #326: exit 1, as a failed write is, not the exit 2 of a refusal.
-        env, marker = self.mkdir_failing_for(self.ledger)
-        self.assert_cannot_create(self.cmd("open", "gate", env=env), self.ledger, marker)
+        # A new ledger is made by the ledger itself (#346), one directory at a
+        # time; its mkdir is the one that fails here.
+        fails = ("real_mkdir = os.mkdir\n"
+                 "def mkdir(path, *a, dir_fd=None, **k):\n"
+                 "    if dir_fd is not None and path == 'the ledger':\n"
+                 "        raise OSError(errno.EROFS, 'mkdir patch: read-only')\n"
+                 "    return real_mkdir(path, *a, dir_fd=dir_fd, **k)\n"
+                 "os.mkdir = mkdir\n")
+        self.assert_cannot_create(self.child(fails, "open", "gate"), self.ledger,
+                                  "mkdir patch: read-only")
         self.assertFalse(self.ledger.exists())
         if os.geteuid() != 0:
             sealed = self.root / "sealed"
@@ -930,7 +938,7 @@ class PrivacyTests(LedgerCase):
         # `|| return 2` runs, so a 1 from the helper stays a refusal.
         patch = ("real = ledger.run_helper\n"
                  "def run_helper(verb, *arguments, **options):\n"
-                 "    if verb == 'prepare-dir':\n"
+                 "    if verb == 'prepare-dir' and arguments[0].endswith('/gate'):\n"
                  "        return ledger.subprocess.CompletedProcess([], int(os.environ['RC']),\n"
                  "                                                  b'', b'helper said no\\n')\n"
                  "    return real(verb, *arguments, **options)\n"
@@ -938,13 +946,13 @@ class PrivacyTests(LedgerCase):
         for rc, code, said in ((1, 2, "was refused: helper said no"),
                                (2, 2, "was refused: helper said no"),
                                (4, 1, "cannot create the directory %s: helper said no"
-                                % self.ledger)):
+                                % (self.ledger / "gate"))):
             with self.subTest(helper_rc=rc):
                 self.env["RC"] = str(rc)
                 result = self.child(patch, "open", "gate")
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertIn(said, result.stderr)
-                self.assertFalse(self.ledger.exists())
+                self.assertFalse((self.ledger / "gate" / "thread.json").exists())
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
                          "needs Linux and setfacl")
@@ -986,16 +994,13 @@ class PrivacyTests(LedgerCase):
                                capture_output=True, text=True)
         if grant.returncode != 0:
             self.skipTest("this file system refuses a default ACL: " + grant.stderr.strip())
-        made_by_helper = parent / "helper made"
-        result = self.run_ledger("open", "gate", "--ledger-dir", str(made_by_helper))
-        if stat.S_IMODE(made_by_helper.stat().st_mode) & 0o077:
-            # The helper's own mkdir came out loose under the default ACL, and
-            # the helper refuses what it made: nothing is put in it.
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn("chmod", result.stderr)
-            self.assertEqual(list(made_by_helper.iterdir()), [])
-        else:
-            self.assertEqual(result.returncode, 0, result.stderr)
+        # A new ledger is made with mode 700, which sets the ACL mask to
+        # nothing (#346; the helper's `mkdir -p` made it 770 and refused it).
+        made_by_open = parent / "made by open" / "ledger"
+        result = self.run_ledger("open", "gate", "--ledger-dir", str(made_by_open))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (made_by_open.parent, made_by_open):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
         self.ledger = parent / "ledger"
         os.mkdir(self.ledger, 0o700)
         thread = self.open()
@@ -1396,6 +1401,222 @@ class SpellingTests(LedgerCase):
                     link = mine / "l1"
                     link.symlink_to(mine / "l2", target_is_directory=True)
                 self.assert_refused(str(link) + slash, "unsafe log symlink")
+
+
+class TailCreationTests(LedgerCase):
+    """`open` creates the missing part of a ledger path one directory at a
+    time and never descends into a name that appeared after its checks (#346)."""
+
+    # Puts something at $INSERT right after the first check_paths call, which
+    # is `open`'s last look before it creates anything.
+    INSERT = (
+        "real_check_paths = ledger.check_paths\n"
+        "inserted = []\n"
+        "def check_paths(*arguments, **options):\n"
+        "    real_check_paths(*arguments, **options)\n"
+        "    if inserted:\n"
+        "        return\n"
+        "    inserted.append(1)\n"
+        "    path, kind = os.environ['INSERT'], os.environ['KIND']\n"
+        "    if kind == 'link':\n"
+        "        os.symlink(os.environ['TARGET'], path)\n"
+        "    elif kind == 'loose':\n"
+        "        os.mkdir(path)\n"
+        "        os.chmod(path, 0o755)\n"
+        "        assert stat_mode(path) == 0o755\n"
+        "    elif kind == 'mine':\n"
+        "        os.mkdir(path, 0o700)\n"
+        "    else:\n"
+        "        open(path, 'w').close()\n"
+        "def stat_mode(path):\n"
+        "    return os.stat(path).st_mode & 0o7777\n"
+        "ledger.check_paths = check_paths\n")
+
+    def setUp(self):
+        super().setUp()
+        self.inserted = self.root / "new"
+        self.ledger = self.inserted / "ledger"   # two missing components
+        self.target = self.root / "target"
+        self.target.mkdir(mode=0o700)
+
+    def assert_collision(self, result):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("appeared while open was creating it", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_name_that_appears_after_the_checks_is_never_entered(self):
+        for kind in ("link", "loose", "file"):
+            with self.subTest(kind=kind):
+                inserted = self.root / ("new " + kind)
+                target = self.root / ("target " + kind)
+                target.mkdir(mode=0o700)
+                self.ledger = inserted / "ledger"
+                self.env.update(INSERT=str(inserted), KIND=kind, TARGET=str(target))
+                result = self.child(self.INSERT, "open", "gate")
+                # What was created comes first: on the code before #346 a loose
+                # directory with more components after it is an acceptable
+                # ancestor, so the command itself can succeed.
+                self.assertEqual(list(target.iterdir()), [])
+                if kind == "loose":
+                    self.assertEqual(list(inserted.iterdir()), [])
+                if kind == "file":
+                    self.assertEqual(inserted.read_bytes(), b"")
+                self.assert_collision(result)
+
+    def test_a_concurrent_own_directory_is_used_on_the_rerun(self):
+        self.env.update(INSERT=str(self.inserted), KIND="mine", TARGET=str(self.target))
+        self.assert_collision(self.child(self.INSERT, "open", "gate"))
+        self.assertEqual(list(self.inserted.iterdir()), [])
+        self.open()
+        self.assertTrue((self.ledger / "gate" / "thread.json").is_file())
+
+    def test_a_directory_replaced_around_a_check_is_refused(self):
+        # $SWAP is renamed away and made again right after check_paths call
+        # number $CALL: 1 checks the existing parent before anything is made,
+        # 2 checks the new ledger directory once it is made.
+        swap = (
+            "real_check_paths = ledger.check_paths\n"
+            "calls = []\n"
+            "def check_paths(*arguments, **options):\n"
+            "    real_check_paths(*arguments, **options)\n"
+            "    calls.append(1)\n"
+            "    if len(calls) == int(os.environ['CALL']):\n"
+            "        os.rename(os.environ['SWAP'], os.environ['SWAP'] + ' old')\n"
+            "        if os.environ['WITH'] == 'link':\n"
+            "            os.symlink(os.environ['SWAP'] + ' old', os.environ['SWAP'])\n"
+            "        else:\n"
+            "            os.mkdir(os.environ['SWAP'], 0o700)\n"
+            "ledger.check_paths = check_paths\n")
+        base = self.root / "base"
+        base.mkdir(mode=0o700)
+        self.ledger = base / "new" / "ledger"
+        # A link to the moved directory leads where the descriptor is, but
+        # through a path the checks did not walk.
+        for call, swapped, with_ in ((1, base, "dir"), (1, base, "link"),
+                                     (2, self.ledger, "dir")):
+            with self.subTest(call=call, replaced_by=with_):
+                self.env.update(CALL=str(call), SWAP=str(swapped), WITH=with_)
+                result = self.child(swap, "open", "gate")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("%s is not the directory that was checked" % swapped,
+                              result.stderr)
+                old = Path(str(swapped) + " old")
+                if call == 1:
+                    self.assertEqual(list(base.iterdir()), [])
+                    self.assertEqual(list(old.iterdir()), [])
+                else:
+                    self.assertEqual(list(self.ledger.iterdir()), [])
+                    self.assertEqual(list(old.iterdir()), [])
+                if base.is_symlink():
+                    base.unlink()
+                else:
+                    shutil.rmtree(base)
+                if call == 1:
+                    shutil.rmtree(old)
+                base.mkdir(mode=0o700)
+
+    def test_a_made_directory_that_comes_out_loose_gets_nothing_in_it(self):
+        # As a default ACL or another creation attribute could leave it.
+        loose = (
+            "real_mkdir = os.mkdir\n"
+            "def mkdir(path, mode=0o777, *, dir_fd=None):\n"
+            "    real_mkdir(path, mode, dir_fd=dir_fd)\n"
+            "    if dir_fd is not None and path == 'new':\n"
+            "        os.chmod(path, 0o755, dir_fd=dir_fd)\n"
+            "os.mkdir = mkdir\n")
+        result = self.child(loose, "open", "gate")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("ledger directory %s: it is not a directory of yours" % self.inserted,
+                      result.stderr)
+        self.assertEqual(list(self.inserted.iterdir()), [])
+
+    @unittest.skipIf(os.getuid() == 0, "root searches and lists any directory")
+    def test_a_parent_without_read_permission_works_where_the_system_allows_it(self):
+        parent = self.root / "search only"
+        parent.mkdir(mode=0o700)
+        parent.chmod(0o300)
+        self.addCleanup(parent.chmod, 0o700)
+        self.ledger = parent / "ledger"
+        # Whether the python3 that runs the ledger can open a directory with
+        # search permission only. A build without os.O_SEARCH (python.org's
+        # macOS 3.12.10, as on the GitHub runner) cannot, and the ledger falls
+        # back to O_RDONLY: there the parent is refused and nothing is made.
+        # The flags are spelled here, not read from the module under test.
+        probe = ("import os, sys\n"
+                 "flag = getattr(os, 'O_SEARCH', 0) or getattr(os, 'O_PATH', 0)\n"
+                 "try:\n"
+                 "    os.close(os.open(sys.argv[1], flag | os.O_DIRECTORY | os.O_NOFOLLOW))\n"
+                 "except PermissionError:\n"
+                 "    flag = 0\n"
+                 "print('yes' if flag else 'no')\n")
+        python3 = shutil.which("python3", path=self.env["PATH"])
+        answer = subprocess.run([python3, "-I", "-c", probe, str(parent)], env=self.env,
+                                capture_output=True, text=True, timeout=60, check=True)
+        if answer.stdout != "yes\n":
+            self.assertEqual(answer.stdout, "no\n", answer.stderr)
+            result = self.cmd("open", "gate")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("the ledger directory was refused: %s: %s"
+                          % (parent, os.strerror(errno.EACCES)), result.stderr)
+            parent.chmod(0o700)
+            self.assertEqual(list(parent.iterdir()), [])
+            return
+        self.open()
+        self.assertEqual(stat.S_IMODE(os.lstat(self.ledger).st_mode), 0o700)
+
+    def test_a_name_ending_in_a_newline_is_refused_before_anything_is_made(self):
+        self.ledger = self.root / "new" / "ledger\n"
+        result = self.cmd("open", "gate")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("newline", result.stderr)
+        self.assertFalse((self.root / "new").exists())
+
+    def test_creation_errors_are_exit_1_and_lookup_refusals_exit_2(self):
+        self.ledger = self.root / "tail-x"
+        mkdir_fails = (
+            "real_mkdir = os.mkdir\n"
+            "def mkdir(path, *a, dir_fd=None, **k):\n"
+            "    if dir_fd is not None and path == 'tail-x':\n"
+            "        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))\n"
+            "    return real_mkdir(path, *a, dir_fd=dir_fd, **k)\n"
+            "os.mkdir = mkdir\n")
+        result = self.child(mkdir_fails, "open", "gate")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("cannot create the directory %s" % self.ledger, result.stderr)
+        self.assertFalse(self.ledger.exists())
+        for code, rc, said in ((errno.EMFILE, 1, "cannot open the directory"),
+                               (errno.ELOOP, 2, "the ledger directory was refused:")):
+            with self.subTest(errno=errno.errorcode[code]):
+                open_fails = (
+                    "real_open = os.open\n"
+                    "def os_open(path, *a, dir_fd=None, **k):\n"
+                    "    if dir_fd is not None and path == 'tail-x':\n"
+                    "        raise OSError(%d, os.strerror(%d))\n"
+                    "    return real_open(path, *a, dir_fd=dir_fd, **k)\n"
+                    "os.open = os_open\n" % (code, code))
+                result = self.child(open_fails, "open", "gate")
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertIn("%s %s: %s" % (said, self.ledger, os.strerror(code)),
+                              result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(list(self.ledger.iterdir()), [])
+                self.ledger.rmdir()
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.getuid() == 0,
+                         "only root can run as a uid with no account")
+    def test_a_caller_with_no_account_name_creates_nothing(self):
+        import pwd
+        taken = {entry.pw_uid for entry in pwd.getpwall()}
+        nameless = next(uid for uid in range(4242, 65534) if uid not in taken)
+        for path in (self.root, self.target):
+            os.lchown(path, nameless, -1)
+        result = subprocess.run(
+            [str(SHIM), "open", "gate", "--ledger-dir", str(self.ledger)],
+            cwd=self.root, env=self.env, capture_output=True, text=True,
+            timeout=60, user=nameless)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("cannot identify caller", result.stderr)
+        self.assertFalse(self.inserted.exists())
 
 
 class OutputTests(LedgerCase):

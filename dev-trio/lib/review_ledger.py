@@ -28,6 +28,7 @@ import errno
 import hashlib
 import json
 import os
+import pwd
 import re
 import secrets
 import shlex
@@ -67,6 +68,14 @@ HELPERS = os.path.join(PLUGIN_ROOT, "lib", "ledger-helpers.sh")
 HELPER_CANNOT_CREATE = 4   # ledger-helpers.sh prepare-dir: mkdir failed
 
 REPAIR = "move it out of the ledger by hand and run the command again"
+
+# A directory descriptor that needs search permission only, as `mkdir -p`
+# does: O_SEARCH on macOS, O_PATH on Linux. Neither follows a link.
+DIR_FLAGS = ((getattr(os, "O_SEARCH", 0) or getattr(os, "O_PATH", 0) or os.O_RDONLY)
+             | os.O_DIRECTORY | os.O_NOFOLLOW)
+# What a lookup of a name can fail with when the name is not a usable
+# directory: a refusal. Any other error is the file system's (exit 1).
+REFUSED_LOOKUP = (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EACCES, errno.EPERM)
 
 
 class LedgerError(Exception):
@@ -384,6 +393,11 @@ def private_problem(path):
         info = os.lstat(path)
     except FileNotFoundError:
         return "it is not there"
+    return stat_problem(info, path)
+
+
+def stat_problem(info, path):
+    """private_problem for a stat result already taken."""
     if stat.S_ISLNK(info.st_mode):
         return "it is a symbolic link"
     if not stat.S_ISDIR(info.st_mode):
@@ -549,10 +563,12 @@ def root_for_write(args, create):
         check_paths(paths, team=physical)
         check_ignore(physical, create)
         return physical
-    check_paths(paths, team=None if tail else physical)
+    if tail:
+        return create_root(place, physical, tail, paths)
+    check_paths(paths, team=physical)
     # Its existing part is physical now, so the helper's own walk over the
     # spelling meets no link and no "..".
-    wanted = os.path.join(physical, *tail)
+    wanted = physical
     root = prepare_dir(wanted)
     if root != wanted:
         raise LedgerError(EXIT_USAGE, "ledger directory %s is not the directory %s leads to"
@@ -560,6 +576,112 @@ def root_for_write(args, create):
     require_private(root, "ledger directory")
     check_ignore(root, create)
     return root
+
+
+def create_root(place, physical, tail, paths):
+    """`open` of a ledger whose last part, tail, is not there: each missing
+    directory is created and opened relative to the descriptor of the one
+    before it, so a name someone else puts there after the checks is never
+    followed or entered."""
+    wanted = os.path.join(physical, *tail)
+    # Both are refused before anything is made: the wrappers' helper refuses
+    # them too, the newline only after its `mkdir -p`.
+    if tail[-1].endswith("\n"):
+        raise LedgerError(EXIT_USAGE, "cannot use %s as a ledger: its name ends in a newline"
+                          % shown(place))
+    try:
+        pwd.getpwuid(os.getuid())
+    except KeyError:
+        raise LedgerError(EXIT_USAGE, "the ledger directory was refused: "
+                          "dev-trio: cannot identify caller for log ACL validation")
+    parent = open_directory(physical, None, physical)
+    try:
+        # physical by name as well: under "/" the walk lists no directory.
+        check_paths(paths + [physical])
+        # Once the checks pass nobody else can replace physical, so the
+        # descriptor taken before them is the directory they checked.
+        same_directory(physical, parent)
+    except BaseException:
+        os.close(parent)
+        raise
+    last = create_tail(parent, physical, tail, wanted)
+    try:
+        # Read-only: a helper that creates could make a tail moved aside in
+        # the meantime again, under the same name.
+        check_paths([wanted], team=wanted)
+        found = same_directory(wanted, last)
+    finally:
+        os.close(last)
+    # The stat the identity check took: a second lookup could fail in ways
+    # that check maps and this would not.
+    problem = stat_problem(found, wanted)
+    if problem:
+        raise LedgerError(EXIT_USAGE, "ledger directory %s: %s" % (shown(wanted), problem))
+    check_ignore(wanted, True)
+    return wanted
+
+
+def create_tail(parent, physical, tail, wanted):
+    """Create each name of tail under the descriptor parent, which this call
+    closes; return a descriptor of the last one."""
+    path = physical
+    try:
+        for name in tail:
+            path = os.path.join(path, name)
+            try:
+                os.mkdir(name, 0o700, dir_fd=parent)
+            except FileExistsError:
+                # Not entered, whatever it is: a rerun walks it and checks it
+                # as it checks any directory that is already there.
+                raise LedgerError(EXIT_IO, "%s appeared while open was creating it; "
+                                  "run the command again" % shown(path))
+            except OSError as exc:
+                raise LedgerError(EXIT_IO, "cannot create the directory %s: %s: %s"
+                                  % (shown(wanted), shown(path), exc.strerror))
+            child = open_directory(name, parent, path)
+            # The child is the one to close from here on, even if this fails.
+            parent, previous = child, parent
+            os.close(previous)
+            try:
+                info = os.fstat(parent)
+            except OSError as exc:
+                raise lookup_error(path, exc)
+            problem = stat_problem(info, path)
+            if problem:
+                raise LedgerError(EXIT_USAGE, "ledger directory %s: %s" % (shown(path), problem))
+        return parent
+    except BaseException:
+        os.close(parent)
+        raise
+
+
+def lookup_error(path, exc):
+    if exc.errno in REFUSED_LOOKUP:
+        return LedgerError(EXIT_USAGE, "the ledger directory was refused: %s: %s"
+                           % (shown(path), exc.strerror))
+    return LedgerError(EXIT_IO, "cannot open the directory %s: %s" % (shown(path), exc.strerror))
+
+
+def open_directory(name, dir_fd, path):
+    try:
+        return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+    except OSError as exc:
+        raise lookup_error(path, exc)
+
+
+def same_directory(path, fd):
+    """The stat of path, which must be the directory fd holds. lstat: path is
+    physical, and a link put there would lead somewhere the checks did not
+    walk."""
+    try:
+        found = os.lstat(path)
+        held = os.fstat(fd)
+    except OSError as exc:
+        raise lookup_error(path, exc)
+    if not os.path.samestat(found, held):
+        raise LedgerError(EXIT_USAGE, "the ledger directory was refused: %s is not the "
+                          "directory that was checked" % shown(path))
+    return found
 
 
 def check_ignore(root, create):
