@@ -99,5 +99,13 @@
   {"name": "trailing newline in command", "issue": "#133 item 1",
    "definition": {"command": "x\n", "args": ["{prompt}"]}, "expect": "command"},
   {"name": "tab inside command", "issue": "#133 item 1",
-   "definition": {"command": "a\tb", "args": ["{prompt}"]}, "expect": "command"}
+   "definition": {"command": "a\tb", "args": ["{prompt}"]}, "expect": "command"},
+  {"name": "stdin model whose final_args has no {final}", "issue": "#330",
+   "definition": {"prompt_via": "stdin", "args": ["exec", "-"], "final_args": ["exec", "-"]}, "expect": "final_args"},
+  {"name": "argv model whose final_args has {prompt} but no {final}", "issue": "#330",
+   "definition": {"args": ["{prompt}"], "final_args": ["{prompt}"]}, "expect": "final_args"},
+  {"name": "{final} inside a longer final_args element is not the placeholder", "issue": "#330",
+   "definition": {"args": ["{prompt}"], "final_args": ["--out={final}", "{prompt}"]}, "expect": "final_args"},
+  {"name": "empty final_args needs no {final}", "issue": "#330",
+   "definition": {"prompt_via": "stdin", "args": ["exec", "-"], "final_args": []}, "expect": null}
 ]

@@ -102,6 +102,8 @@ _REFUSED_PLACEHOLDERS = {
     "log_args": ("{prompt}", "{final}"),
 }
 _PREFIXES = ("workspace_args", "log_args")
+_NO_FINAL = ("has a final_args template with no {final}, so the CLI is never told where to write its "
+             "final answer; add {final} where that path belongs, or remove final_args")
 # An environment variable name registry.sh can expand with ${!name}.
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -118,6 +120,10 @@ def _template_problem(definition: dict[str, Any], field: str) -> str | None:
                 return f"has {item} in its {field} template; a prefix takes only {{cwd}} and {{cli_log}}"
             return (f"has {item} in its {field} template; {{final}} belongs in final_args, "
                     "{cwd} and {cli_log} in workspace_args and log_args")
+    # A non-empty final_args is what a native capture runs: without {final} the
+    # CLI is never told where to write its answer (#330).
+    if field == "final_args" and template and "{final}" not in template:
+        return _NO_FINAL
     return None
 
 
