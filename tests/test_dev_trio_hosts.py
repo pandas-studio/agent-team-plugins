@@ -222,6 +222,92 @@ printf x >&8
              str(target)], text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    # A record stat would never print. A non-octal mode used to reach
+    # $((8#...)), an arithmetic error that abandons the caller's whole command,
+    # so its `||` and `if` never ran; others read as a different record.
+    MALFORMED_STAT_RECORDS = ("8 0 0", "x7 0 0", "07a5 0 0", " 0 0", "", "755 0",
+                              "755 0 0 9", "755 x 0", "755 0 0\n8 0 0")
+
+    def test_malformed_stat_record_is_refused_with_status_2(self):
+        script = r'''
+set -euo pipefail
+. "$1"
+_dev_trio_dir_mode_owner() { printf '%s\n' "$STAT_RECORD"; }
+_dev_trio_darwin_acl_safe() { return 0; }
+rc=0
+dev_trio_prepare_log_dir "$2" || rc=$?
+echo "rc=$rc"
+'''
+        for index, record in enumerate(self.MALFORMED_STAT_RECORDS):
+            with self.subTest(record=record):
+                team = self.root / f"team-{index}"
+                result = subprocess.run(
+                    ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh"), str(team)],
+                    env=self.env | dict(STAT_RECORD=record), stdin=subprocess.DEVNULL,
+                    text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.stdout, "rc=2\n", result.stderr)
+                self.assertIn("dev-trio: cannot read the mode and owner of ", result.stderr)
+                self.assertFalse(team.exists())
+
+    def test_wellformed_stat_record_is_read_whatever_ifs_is(self):
+        script = r'''
+set -euo pipefail
+. "$1"
+_dev_trio_dir_mode_owner() { printf '755 %s 0\n' "$(id -u)"; }
+_dev_trio_darwin_acl_safe() { return 0; }
+IFS=:
+rc=0
+dev_trio_prepare_log_dir "$2" || rc=$?
+echo "rc=$rc"
+'''
+        team = self.root / "team"
+        result = subprocess.run(
+            ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh"), str(team)],
+            env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True,
+            timeout=10)
+        self.assertEqual(result.stdout, f"{team.resolve()}\nrc=0\n", result.stderr)
+
+    def test_malformed_stat_record_refuses_raw_log_fd(self):
+        # Each call shape in its own shell: on the unchanged code an abandoned
+        # command in the first would hide the second. The `if !` shape is
+        # run_open_log's: refuse and exit 2 before any header is written.
+        script = r'''
+set -euo pipefail
+. "$1"
+_dev_trio_dir_mode_owner() { printf '%s\n' "$STAT_RECORD"; }
+open_log() {
+  (umask 077; : > "$2")
+  exec 8>"$2"
+  if [ "$SHAPE" = direct ]; then
+    rc=0
+    dev_trio_new_log_fd_is_private "$2" 8 "$(id -u)" || rc=$?
+    echo "rc=$rc"
+    exit 0
+  fi
+  if ! dev_trio_new_log_fd_is_private "$2" 8 "$(id -u)"; then
+    echo refused
+    exit 2
+  fi
+}
+open_log "$@"
+echo "header written"
+'''
+        expected = {"direct": (0, "rc=1\n"), "if": (2, "refused\n")}
+        uid = os.getuid()
+        for index, record in enumerate((f"8 {uid} 0", f" {uid} 0", f"600 {uid} 0\n8 {uid} 0")):
+            for shape, outcome in expected.items():
+                with self.subTest(record=record, shape=shape):
+                    result = subprocess.run(
+                        ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh"),
+                         str(self.root / f"raw-{index}-{shape}.log")],
+                        env=self.env | dict(STAT_RECORD=record, SHAPE=shape),
+                        stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                        timeout=10)
+                    self.assertEqual((result.returncode, result.stdout), outcome,
+                                     result.stderr)
+                    self.assertIn("dev-trio: cannot read the mode and owner of ",
+                                  result.stderr)
+
     def test_unsafe_existing_team_directory_is_rejected_before_model(self):
         root = self.root / "custom logs"
         team = root / "host-test"
