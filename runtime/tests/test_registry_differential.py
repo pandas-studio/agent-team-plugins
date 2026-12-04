@@ -112,7 +112,8 @@ PROMPT_VIA = [ABSENT, "argv", "stdin", None, False, "file", "x\ny", "a\u0000"]
 ARGS = [ABSENT, None, "x", [], [1], ["{prompt}"], ["-p"], ["-p", "{prompt}"], ["{final}", "{prompt}"],
         ["{cwd}", "{prompt}"], ["{cli_log}"], ["a\nb", "{prompt}"], ["a\u0000b", "{prompt}"], ["", "{prompt}"]]
 FINAL_ARGS = [ABSENT, None, "x", [], [2], ["{final}"], ["{final}", "{prompt}"], ["{final}", "-"],
-              ["{cwd}", "{final}", "{prompt}"], ["a\u0000", "{prompt}"], ["x\n", "{final}", "{prompt}"]]
+              ["{cwd}", "{final}", "{prompt}"], ["a\u0000", "{prompt}"], ["x\n", "{final}", "{prompt}"],
+              ["{prompt}"], ["exec", "-"]]
 
 
 PREFIXES = [None, "x", [], [3], ["--add-dir", "{cwd}"], ["a\nb"], ["--safe\u0000--danger"],

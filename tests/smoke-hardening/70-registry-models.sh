@@ -191,9 +191,14 @@ done
 for def in '{"prompt_via":null,"args":["{prompt}"]}' '{"prompt_via":false,"args":["{prompt}"]}' \
            '{"args":["{prompt}"],"final_args":"x"}' '{"args":["{prompt}"],"final_args":null}' \
            '{"args":"-p {prompt}"}' '{"args":[1,"{prompt}"]}' '"invalid"' 'not json' \
-           '{"args":["-p"],"final_args":[]}' '{"args":["{prompt}"],"final_args":["{final}"]}'; do
+           '{"args":["-p"],"final_args":[]}' '{"args":["{prompt}"],"final_args":["{final}"]}' \
+           '{"prompt_via":"stdin","args":["exec","-"],"final_args":["exec","-"]}'; do
   assert_eq "$(check_def_rc "$def")" 3
 done
+# #330: a non-empty final_args must hold {final}, or no native capture can say
+# where the answer goes. The stdin model keeps the {prompt} rule out of it.
+NO_FINAL=' has a final_args template with no {final}, so the CLI is never told where to write its final answer'
+NOFINAL_DEF='{"command":"x","prompt_via":"stdin","args":["exec","-"],"final_args":["exec","-"]}'
 # agent-team-models applies the same rule: add/edit refuse to save such a model,
 # preset add checks what it saves, and doctor fails one written by hand.
 for plugin in dev-trio debate-conductor; do
@@ -220,6 +225,31 @@ for plugin in dev-trio debate-conductor; do
   assert_eq "$rc" 1
   assert_eq "$(grep -c "^  \[FAIL\] bare: model 'bare'$NO_PROMPT;" "$REG_TMP/doctor.out")" 1
   assert_eq "$(grep -c '^  \[FAIL\] finalonly' "$REG_TMP/doctor.out")" 0
+  # #330: add refuses a final_args without {final}; a stored one written before
+  # the rule blocks an args-only edit (edit checks the merged definition), and a
+  # whole corrected --final-arg sequence repairs it.
+  printf '{"version":1,"models":{"old":%s}}\n' "$NOFINAL_DEF" > "$REG_TMP/atm.json"
+  cp "$REG_TMP/atm.json" "$REG_TMP/atm.before"
+  for case in "z|add z --command z --stdin --arg exec --arg - --final-arg exec --final-arg -" \
+              "old|edit old --arg exec --arg -"; do
+    rc=0
+    # shellcheck disable=SC2086  # the command is a word list on purpose
+    AGENT_TEAM_MODELS_CONFIG="$REG_TMP/atm.json" "$ROOT/$plugin/bin/agent-team-models.sh" ${case#*|} \
+      >/dev/null 2>"$REG_TMP/atm.err" || rc=$?
+    assert_eq "$rc" 2
+    assert_eq "$(grep -c "model '${case%%|*}'$NO_FINAL" "$REG_TMP/atm.err")" 1
+    assert_ok cmp -s "$REG_TMP/atm.before" "$REG_TMP/atm.json"
+  done
+  rc=0
+  AGENT_TEAM_MODELS_CONFIG="$REG_TMP/atm.json" "$ROOT/$plugin/bin/agent-team-models.sh" doctor \
+    >"$REG_TMP/doctor.out" 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(grep -c "^  \[FAIL\] old: model 'old'$NO_FINAL;" "$REG_TMP/doctor.out")" 1
+  rc=0
+  AGENT_TEAM_MODELS_CONFIG="$REG_TMP/atm.json" "$ROOT/$plugin/bin/agent-team-models.sh" \
+    edit old --final-arg exec --final-arg -o --final-arg {final} --final-arg - >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 0
+  assert_eq "$(jq -c .models.old.final_args "$REG_TMP/atm.json")" '["exec","-o","{final}","-"]'
 done
 REG_CALL='registry_run argmodel "한글ab"; echo "rc=$?"'
 assert_eq "$(count_argv AGENT_TEAM_MODELS_CONFIG="$REG_TMP/argv.json" REGISTRY_ARGV_MAX_BYTES=8 2>/dev/null)" 'rc=3'
