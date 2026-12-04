@@ -1837,10 +1837,14 @@ class SearchFlagTests(LedgerCase):
                 self.assertEqual(list(self.base.iterdir()), [])
 
     def test_the_flag_is_guessed_only_on_darwin_with_no_flag_of_its_own(self):
+        tail = os.O_DIRECTORY | os.O_NOFOLLOW
         cases = (({"O_SEARCH": DARWIN_O_SEARCH}, "darwin", DARWIN_O_SEARCH, False),
                  ({"O_PATH": 0x200000}, "linux", 0x200000, False),
                  ({}, "darwin", 0, True),
+                 # No flag and not macOS: read permission, as before #356.
                  ({}, "linux", 0, False),
+                 # Both: O_SEARCH first.
+                 ({"O_SEARCH": 0x1000, "O_PATH": 0x200000}, "freebsd", 0x1000, False),
                  # Equal to Darwin's value, but os's own: never retried.
                  ({"O_PATH": DARWIN_O_SEARCH}, "freebsd", DARWIN_O_SEARCH, False))
         for names, platform, native, guessed in cases:
@@ -1848,6 +1852,11 @@ class SearchFlagTests(LedgerCase):
                 module = types.SimpleNamespace(**names)
                 self.assertEqual(LEDGER.native_search_flag(module), native)
                 self.assertIs(LEDGER.search_flag_guessed(module, platform), guessed)
+                first = DARWIN_O_SEARCH if guessed else native or os.O_RDONLY
+                self.assertEqual(LEDGER.directory_flags(module, platform), first | tail)
+        # What open_directory uses is this rule applied to the running Python.
+        self.assertEqual(LEDGER.DIR_FLAGS, LEDGER.directory_flags())
+        self.assertIs(LEDGER.DIR_FLAGS_GUESSED, LEDGER.search_flag_guessed())
 
     @unittest.skipUnless(getattr(os, "O_SEARCH", 0) or getattr(os, "O_PATH", 0),
                          "this Python has no search-only flag of its own")

@@ -86,10 +86,18 @@ def search_flag_guessed(module=os, platform=sys.platform):
     return platform == "darwin" and not native_search_flag(module)
 
 
+def directory_flags(module=os, platform=sys.platform):
+    """The flags open_directory tries first."""
+    if search_flag_guessed(module, platform):
+        flag = DARWIN_O_SEARCH
+    else:
+        flag = native_search_flag(module) or os.O_RDONLY
+    return flag | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
 DIR_FLAGS_GUESSED = search_flag_guessed()
 READ_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-DIR_FLAGS = ((DARWIN_O_SEARCH if DIR_FLAGS_GUESSED else native_search_flag() or os.O_RDONLY)
-             | os.O_DIRECTORY | os.O_NOFOLLOW)
+DIR_FLAGS = directory_flags()
 # What a lookup of a name can fail with when the name is not a usable
 # directory: a refusal. Any other error is the file system's (exit 1).
 REFUSED_LOOKUP = (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EACCES, errno.EPERM)
