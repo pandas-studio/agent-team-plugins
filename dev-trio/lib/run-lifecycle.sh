@@ -280,12 +280,24 @@ run_begin_metadata() {
 # it to the EXIT trap rather than ending a run whose links are published.
 run_publish_latest() {
   LATEST_TMP=$(mktemp -d "$LOG_DIR/.latest-$1-$TS.XXXXXX")
-  ln -s "$1-$TS.log" "$LATEST_TMP/link"
-  mv -f "$LATEST_TMP/link" "$LOG_DIR/latest-$1.log"
-  ln -s "$1-$TS.final.md" "$LATEST_TMP/link"
-  mv -f "$LATEST_TMP/link" "$LOG_DIR/latest-$1.final.md"
+  _run_publish_link "$1-$TS.log" "$LOG_DIR/latest-$1.log"
+  _run_publish_link "$1-$TS.final.md" "$LOG_DIR/latest-$1.final.md"
   rmdir "$LATEST_TMP" 2>/dev/null && LATEST_TMP=""
   echo "[$RUN_TAG] running ($2) — monitor: dashboard.sh $1  (raw: tail -F $LOG_DIR/latest-$1.log)" >&2
+}
+
+# _run_publish_link TARGET DEST — aborting. Renames a link to TARGET over DEST.
+# mv into a directory (or a link to one) would move the link inside it, over
+# an entry named "link" there, so a directory at DEST is refused and ends the
+# run; macOS mv has no no-target-directory option, so a directory that appears
+# between this check and mv remains possible (as in manifest.sh).
+_run_publish_link() {
+  if [ -d "$2" ]; then
+    echo "[$RUN_TAG] $2 is a directory; the latest link is not published into it" >&2
+    return 1
+  fi
+  ln -s "$1" "$LATEST_TMP/link"
+  mv -f "$LATEST_TMP/link" "$2"
 }
 
 # run_remove_latest_tmp — best-effort; for the caller's run_cleanup_files.

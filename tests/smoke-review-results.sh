@@ -1525,6 +1525,22 @@ for stage352_wrapper in reviewer researcher; do
     test "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.log")" = "${stage352_log##*/}"
   check "#352 no staging entry is left after a failed $stage352_wrapper link" \
     test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
+
+  # A directory at the published name: mv would move the staged link into it,
+  # over an entry of the same name. The run refuses instead and names it.
+  mkdir -p "$TMP/stage352/$stage352_wrapper-destdir/log/review-test/latest-$stage352_wrapper.log"
+  printf 'sentinel\n' > "$TMP/stage352/$stage352_wrapper-destdir/log/review-test/latest-$stage352_wrapper.log/link"
+  stage352_run "$stage352_wrapper" destdir
+  check "#352 a $stage352_wrapper run refuses a directory at latest-$stage352_wrapper.log" \
+    test "$STAGE352_RC" -ne 0
+  check "#352 the entry inside that directory is left as it was ($stage352_wrapper)" \
+    eval '[ ! -L "$STAGE352_DIR/latest-$stage352_wrapper.log/link" ] && grep -qx sentinel "$STAGE352_DIR/latest-$stage352_wrapper.log/link"'
+  check "#352 nothing else is written into that directory ($stage352_wrapper)" \
+    test "$(ls -A "$STAGE352_DIR/latest-$stage352_wrapper.log")" = link
+  check "#352 the refusal names the directory ($stage352_wrapper)" \
+    grep -Fq "$STAGE352_DIR/latest-$stage352_wrapper.log is a directory" "$TMP/wrapper.err"
+  check "#352 no staging entry is left after the refusal ($stage352_wrapper)" \
+    test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
 done
 
 # #352: the result temporary's denial companion is the run's own. A name
