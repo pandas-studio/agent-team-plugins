@@ -383,7 +383,9 @@ registry_prompt_via() {
 #                   or is {final} (args runs exactly when nothing captures a
 #                   final answer), {cwd} or {cli_log} (prefix placeholders).
 #   4. final_args   present, and not an array of strings; an element holds NUL,
-#                   or is {cwd} or {cli_log}.
+#                   or is {cwd} or {cli_log}; or it is non-empty and no element
+#                   is {final}, so a native capture could not say where the
+#                   answer goes (#330).
 #   4b. workspace_args, then log_args: present, and not an array of strings, an
 #                   element holds NUL (registry_run reads them NUL-delimited),
 #                   or is {prompt} or {final} (a prefix takes only {cwd} and
@@ -415,6 +417,9 @@ _registry_def_problem() {
               "has \($p) in its \($f) template; a prefix takes only {cwd} and {cli_log}"
             else "has \($p) in its \($f) template; {final} belongs in final_args, {cwd} and {cli_log} in workspace_args and log_args"
             end
+          | if . == null and $f == "final_args" and ($t | length) > 0 and (any($t[]; . == "{final}") | not) then
+              "has a final_args template with no {final}, so the CLI is never told where to write its final answer; add {final} where that path belongs, or remove final_args"
+            else . end
         end;
     def template($f): .[$f] // [];
     def has_prompt: any(.[]; . == "{prompt}");
@@ -678,9 +683,10 @@ _registry_pick_stdbuf() {
 #   final_args template runs, and the CLI writes its last message to
 #   final-file. The models config is read on every query, so it may have
 #   changed since that decision (#299). When the template loaded here is not a
-#   native one — empty, or without {final}, which the definition rule does not
-#   require — the call returns 3 and starts nothing, instead of running a CLI
-#   that leaves no answer where the caller will look for one.
+#   native one — empty, because final_args went away; a non-empty one without
+#   {final} breaks the definition rule (#330) — the call returns 3 and starts
+#   nothing, instead of running a CLI that leaves no answer where the caller
+#   will look for one.
 registry_run() { _registry_run_as auto "$@"; }
 registry_run_native() { _registry_run_as native "$@"; }
 
