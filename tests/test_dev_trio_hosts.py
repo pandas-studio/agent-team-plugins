@@ -784,15 +784,26 @@ _dev_trio_darwin_acl_safe() { return 0; }
         loop_a, loop_b = base / "loop a", base / "loop b"
         loop_a.symlink_to(loop_b)
         loop_b.symlink_to(loop_a)
-        requests = ["file", "file/", "file/child", "dangling", "dangling/",
-                    "dangling/child", "loop a/team"]
-        for request in requests:
+        with self.subTest("control: a sibling in the same directory"):
+            result = self._prepare_with_foreign(base / "ok")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"{base}/ok\n")
+        # The walk's own reason where the walk is what refuses; the others
+        # are refused earlier, by the unchanged `cd -P` of the existing part.
+        not_a_directory = "dev-trio: log path component is not a directory: "   # %q-quoted path follows
+        leads_to_nothing = "a link in the log path leads to nothing at "
+        requests = [("file", None), ("file/", not_a_directory), ("file/child", None),
+                    ("dangling", None), ("dangling/", leads_to_nothing),
+                    ("dangling/child", None), ("loop a/team", None)]
+        for request, reason in requests:
             with self.subTest(request=request):
                 result = self._prepare_with_foreign(f"{base}/{request}")
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, "")
+                if reason:
+                    self.assertIn(reason, result.stderr)
                 self.assertFalse((base / "nowhere").exists())
-        for request in ("file/", "dangling/"):
+        for request, reason in (("file/", not_a_directory), ("dangling/", leads_to_nothing)):
             with self.subTest(helper=request):
                 result = subprocess.run(
                     ["bash", str(self.plugin / "lib/ledger-helpers.sh"), "prepare-dir",
@@ -800,7 +811,23 @@ _dev_trio_darwin_acl_safe() { return 0; }
                     env=self.env, stdin=subprocess.DEVNULL, text=True,
                     capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(reason, result.stderr)
                 self.assertFalse((base / "nowhere").exists())
+
+    def test_a_link_put_where_mkdir_creates_is_checked_after_mkdir(self):
+        # mkdir -p follows a link that appears at a missing name after the
+        # walk. Spelled with a trailing slash, the request's own ancestor
+        # check misses that link, and its target is a safe directory: only the
+        # walk of what mkdir made sees it.
+        logs = self._private_dir(self.root / "logs")
+        elsewhere = self._private_dir(self.root / "elsewhere")
+        request = f"{logs}/new/"
+        insert = f"ln -s {shlex.quote(str(elsewhere))} {shlex.quote(str(logs / 'new'))}"
+        path, _marker = self.mkdir_shim(request, fail=insert)
+        result = self._prepare_with_foreign(request, logs / "new", env=dict(PATH=path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(f"dev-trio: unsafe log symlink: {logs / 'new'} (", result.stderr)
 
     @unittest.skipIf(os.getuid() == 0, "root ignores the mode bits")
     def test_dot_dot_out_of_a_directory_without_search_permission_is_refused(self):

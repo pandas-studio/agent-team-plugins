@@ -236,13 +236,20 @@ _dev_trio_check_log_entry() {
 # the physical directory the existing part leads to, and walk_rest, the
 # components of $1 from the first missing one ("" when all of it exists;
 # without "" or "." components), which the caller declares local.
+# With a fifth argument, $1 is relative to that directory, which the caller
+# has walked already, and the walk starts there instead of at "/".
 # Status 1: refused.
 _dev_trio_walk_log_path() {
   # linked holds what links expanded to and is taken first; rest is what is
   # left of $1 itself.
-  local rest="$1" uid="$2" private_gid="$3" caller="$4" linked="" from_link part path target links=0
-  walk_dir=/ walk_rest=""
-  _dev_trio_check_log_entry / "" "$uid" "$private_gid" "$caller" || return 1
+  local rest="$1" uid="$2" private_gid="$3" caller="$4" start="${5:-}" linked="" from_link part path target links=0
+  walk_rest=""
+  if [ -n "$start" ]; then
+    walk_dir=$start
+  else
+    walk_dir=/
+    _dev_trio_check_log_entry / "" "$uid" "$private_gid" "$caller" || return 1
+  fi
   while [ -n "$linked" ] || [ -n "$rest" ]; do
     if [ -n "$linked" ]; then
       from_link=1
@@ -333,15 +340,16 @@ dev_trio_check_platform() {
 # team directory so artifact paths cannot re-traverse a validated symlink.
 # Status 3: mkdir ran and could not create the directory (a file-system
 # error, with mkdir's message on stderr). Status 2: refused, or it could not
-# be checked. A refusal comes before mkdir runs, so a path that is refused is
-# 2 even where mkdir would also have failed (a ".." or a newline in the new
-# part, a link to nothing, a component that is not a directory).
+# be checked. The walk's refusals come before mkdir runs, so they are 2 even
+# where mkdir would also have failed (a ".." or a newline in the new part, a
+# link to nothing, a component that is not a directory). The checks after
+# mkdir can refuse with 2 as well.
 # Not 1: an expansion error abandons the caller's command before a
 # `|| return 2` runs, and inside $(...) that ends the subshell with 1, so a 1
 # can be a failed check.
 dev_trio_prepare_log_dir() {
   local requested="$1" physical uid caller private_gid existing existing_physical team_arg mkdir_rc
-  local walk_dir walk_rest
+  local walk_dir walk_rest created created_in
   case "$requested" in /*) ;; *) requested="$PWD/$requested" ;; esac
   dev_trio_check_platform || return 2
   case "$_DEV_TRIO_OS" in Darwin|Linux) ;; *) echo 'dev-trio: unsupported OS for log validation' >&2; return 2 ;; esac
@@ -379,6 +387,7 @@ dev_trio_prepare_log_dir() {
       printf 'dev-trio: log directory name ends in a newline: %q\n' "${walk_dir%/}/$walk_rest" >&2
       return 2 ;;
   esac
+  created=$walk_rest created_in=$walk_dir
   # mkdir reports its failure as 1 (BSD, GNU and uutils alike). Any other
   # status is a mkdir that never ran (126, 127) or died of a signal: 2.
   mkdir_rc=0
@@ -394,10 +403,15 @@ dev_trio_prepare_log_dir() {
   esac
   _dev_trio_check_log_ancestors "$physical" "$physical" "$uid" "$private_gid" "$caller" || return 2
   _dev_trio_check_log_ancestors "$requested" "$requested" "$uid" "$private_gid" "$caller" || return 2
-  _dev_trio_walk_log_path "$requested" "$uid" "$private_gid" "$caller" || return 2
-  if [ -n "$walk_rest" ]; then
-    printf 'dev-trio: log directory %q is not there after mkdir\n' "$requested" >&2
-    return 2
+  # What mkdir made, walked from the directory it was made in: everything
+  # before that was walked above, and each entry of it is the caller's or
+  # root's where nobody else can replace it, so it is still what was checked.
+  if [ -n "$created" ]; then
+    _dev_trio_walk_log_path "$created" "$uid" "$private_gid" "$caller" "$created_in" || return 2
+    if [ -n "$walk_rest" ]; then
+      printf 'dev-trio: log directory %q is not there after mkdir\n' "$requested" >&2
+      return 2
+    fi
   fi
   printf '%s\n' "$physical"
 }
