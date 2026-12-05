@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import pickle
 import signal
 from pathlib import Path
 import shutil
@@ -44,6 +45,14 @@ class DebateHostTests(unittest.TestCase):
             "    args = args + ['<stdin>', data]\n"
             "with open(os.environ['STUB_CALLS'], 'a') as f:\n"
             "    f.write(json.dumps(args)+'\\n')\n"
+            # Whether this process holds fd 8 (a role wrapper's log), when asked.
+            "if os.environ.get('STUB_FD8'):\n"
+            "    try:\n"
+            "        os.fstat(8); held = 'open'\n"
+            "    except OSError:\n"
+            "        held = 'closed'\n"
+            "    with open(os.environ['STUB_FD8'], 'a') as f:\n"
+            "        f.write(held + '\\n')\n"
             "if args == ['auth','status','--json']:\n"
             "    print(os.environ['STUB_AUTH'])\n"
             "    sys.exit(int(os.environ.get('STUB_AUTH_RC','0')))\n"
@@ -397,6 +406,281 @@ class DebateHostTests(unittest.TestCase):
         logs = self.role_logs(home)
         self.assertEqual([n.split("-")[0] for n in logs], ["gen"])
         self.assertEqual(os.readlink(home / "latest-gen.log"), logs[0])
+
+    # ── Role logs are new private files, written through one descriptor (#271) ──
+
+    ROLE_WRAPPERS = (("gen", "ask-generator.sh"), ("crit", "ask-critic.sh"))
+    ROLE_STAMP = "20261204-120000"
+
+    def run_role_wrapper(self, script, plant=None, path=None, timeout=20, **extra_env):
+        """Run a role wrapper alone, with the role log's name known in advance.
+
+        The date shim freezes the stamp; the child learns its own pid before
+        exec, and `env` and bash keep it, so `<role>-<stamp>-<pid>.log` is the
+        wrapper's name. `plant(name)` puts an entry there first. Returns the
+        result, or None when the wrapper was still running at the timeout.
+        """
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True, exist_ok=True)
+        role = "gen" if script == "ask-generator.sh" else "crit"
+
+        def before_exec():
+            if plant is not None:
+                plant(home / f"{role}-{self.ROLE_STAMP}-{os.getpid()}.log")
+
+        if path is None:
+            if not hasattr(self, "_role_path"):
+                self._role_path = self.date_shim(self.ROLE_STAMP)
+            path = self._role_path
+        env = self.env | {"PATH": path} | extra_env
+        proc = subprocess.Popen(
+            [str(self.plugin / "lib" / script), "fixture"], cwd=self.workspace, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, preexec_fn=before_exec, start_new_session=True)
+        name = home / f"{role}-{self.ROLE_STAMP}-{proc.pid}.log"
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return name, None
+        return name, subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+    def entry_state(self, path):
+        """What is at PATH, read without opening anything but a regular file."""
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        state = (oct(st.st_mode), st.st_ino, st.st_nlink)
+        if Path(path).is_symlink():
+            return state + (os.readlink(path),)
+        if os.path.isfile(path):
+            return state + (Path(path).read_bytes(),)
+        return state
+
+    def test_role_log_name_is_predicted_for_the_collision_tests(self):
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                name, result = self.run_role_wrapper(script)
+                self.assertIsNotNone(result)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(name.is_file() and not name.is_symlink(), name)
+                self.assertEqual(os.readlink(name.parent / f"latest-{role}.log"), name.name)
+
+    def test_existing_entry_at_the_role_log_name_is_refused_and_left_alone(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+
+        def regular(name):
+            name.write_text("somebody's log\n")
+
+        def empty(name):
+            name.touch(mode=0o600)
+
+        def link_to_file(name):
+            (outside / f"target-{name.name}").write_text("outside file\n")
+            os.symlink(outside / f"target-{name.name}", name)
+
+        def dangling(name):
+            os.symlink(outside / f"missing-{name.name}", name)
+
+        def directory(name):
+            name.mkdir()
+
+        def fifo(name):
+            os.mkfifo(name)
+
+        path = None
+        for kind, plant in (("regular", regular), ("empty", empty), ("link", link_to_file),
+                            ("dangling", dangling), ("directory", directory), ("fifo", fifo)):
+            for role, script in self.ROLE_WRAPPERS:
+                with self.subTest(kind=kind, role=role):
+                    home = self.workspace / ".debate-conductor/log/host-test"
+                    home.mkdir(parents=True, exist_ok=True)
+                    latest = home / f"latest-{role}.log"
+                    if latest.is_symlink():
+                        latest.unlink()
+                    os.symlink("earlier.log", latest)
+                    calls_before = len(self.recorded())
+                    # The entry is planted in the child, so its state comes back in a file.
+                    record = self.root / f"planted {kind} {role}"
+
+                    def plant_and_record(name, plant=plant, record=record):
+                        plant(name)
+                        record.write_bytes(pickle.dumps((
+                            self.entry_state(name),
+                            {p.name: self.entry_state(p) for p in outside.iterdir()})))
+
+                    name, result = self.run_role_wrapper(script, plant_and_record, path, timeout=10)
+                    self.assertIsNotNone(result, f"{script} hung on a planted {kind}")
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    # The wrappers print the physical path; the temp root may be a link.
+                    self.assertIn(f"role log path already exists: {name.parent.resolve() / name.name}\n",
+                                  result.stderr)
+                    entry_before, outside_before = pickle.loads(record.read_bytes())
+                    self.assertEqual(self.entry_state(name), entry_before)
+                    self.assertEqual({p.name: self.entry_state(p) for p in outside.iterdir()},
+                                     outside_before)
+                    self.assertEqual(os.readlink(latest), "earlier.log")
+                    self.assertEqual(
+                        [c for c in self.recorded()[calls_before:] if c != ["auth", "status", "--json"]],
+                        [])
+
+    def test_role_log_open_refuses_what_appears_after_the_check(self):
+        # The open step alone, as if an entry appeared after the pathname check:
+        # noclobber refuses it, and a dangling link's target is not created.
+        cases = self.root / "open cases"
+        cases.mkdir()
+        empty = cases / "empty.log"
+        empty.touch(mode=0o600)
+        dangling = cases / "dangling.log"
+        os.symlink(cases / "would-be-created", dangling)
+        for entry in (empty, dangling):
+            with self.subTest(entry=entry.name):
+                before = self.entry_state(entry)
+                result = subprocess.run(
+                    ["bash", "-c", '. "$1"; set -euo pipefail; _debate_create_role_log "$2"; echo created',
+                     "_", str(self.plugin / "lib/answer.sh"), str(entry)],
+                    env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("created", result.stdout)
+                self.assertEqual(self.entry_state(entry), before)
+                self.assertFalse((cases / "would-be-created").exists())
+        fresh = cases / "fresh.log"
+        result = subprocess.run(
+            ["bash", "-c", '. "$1"; set -euo pipefail; _debate_create_role_log "$2"; echo created',
+             "_", str(self.plugin / "lib/answer.sh"), str(fresh)],
+            env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
+        self.assertEqual((result.returncode, result.stdout), (0, "created\n"), result.stderr)
+        self.assertEqual(os.lstat(fresh).st_mode & 0o777, 0o600)
+
+    def test_model_gets_no_descriptor_on_the_role_log(self):
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                held = self.root / f"fd8 {role}"
+                name, result = self.run_role_wrapper(script, STUB_FD8=str(held))
+                self.assertIsNotNone(result)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(name.is_file(), name)
+                # One line per stub call: the answer call, and an auth probe if any.
+                self.assertIn("closed", held.read_text().splitlines())
+                self.assertNotIn("open", held.read_text().splitlines())
+
+    def test_role_log_open_restores_the_callers_umask_and_noclobber(self):
+        # After a creation and after a refusal alike, the caller's shell keeps
+        # the umask and the noclobber setting it had, whichever that was.
+        cases = self.root / "restore cases"
+        cases.mkdir()
+        (cases / "taken.log").write_text("taken\n")
+        script = (
+            '. "$1"; umask 022; set "$2"\n'
+            'state() { case $- in *C*) c=on ;; *) c=off ;; esac; echo "$1 umask=$(umask) noclobber=$c"; }\n'
+            'state before\n'
+            'if _debate_create_role_log "$3"; then state created; fi\n'
+            'if ! _debate_create_role_log "$4" 2>/dev/null; then state refused; fi\n')
+        for flag, setting in (("-C", "on"), ("+C", "off")):
+            with self.subTest(noclobber=setting):
+                new = cases / f"new-{setting}.log"
+                result = subprocess.run(
+                    ["bash", "-c", script, "_", str(self.plugin / "lib/answer.sh"), flag,
+                     str(new), str(cases / "taken.log")],
+                    env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [
+                    f"{step} umask=0022 noclobber={setting}" for step in ("before", "created", "refused")])
+                self.assertEqual(os.lstat(new).st_mode & 0o777, 0o600)
+                self.assertEqual((cases / "taken.log").read_text(), "taken\n")
+
+    def test_role_log_check_accepts_only_a_new_file(self):
+        # The descriptor check alone, on fd 8 opened for reading: an empty file
+        # of the caller's with one link passes, whatever its mode (a directory's
+        # default ACL decides that, not the check); content or a second link
+        # does not.
+        cases = self.root / "check cases"
+        cases.mkdir()
+
+        def made(name, mode, text="", links=1):
+            path = cases / name
+            path.write_text(text)
+            path.chmod(mode)
+            for n in range(1, links):
+                os.link(path, cases / f"{name}.link{n}")
+            return path
+
+        expected = {
+            made("new.log", 0o600): 0,
+            made("read-only.log", 0o400): 0,
+            made("group-readable.log", 0o640): 0,
+            made("not-empty.log", 0o600, "x"): 1,
+            made("hard-linked.log", 0o600, links=2): 1,
+        }
+        for path, rc in expected.items():
+            with self.subTest(entry=path.name):
+                result = subprocess.run(
+                    ["bash", "-c", '. "$1"; exec 8<"$2"; _debate_role_log_fd_is_new "$2"',
+                     "_", str(self.plugin / "lib/answer.sh"), str(path)],
+                    env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, rc, result.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
+                         "needs Linux and setfacl")
+    def test_role_log_in_a_directory_with_a_default_acl_is_written(self):
+        # A default ACL replaces the umask when a file is created: the log comes
+        # out group-readable, and the wrapper still runs, as it always did.
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True)
+        subprocess.run(["setfacl", "-d", "-m", "g::r-x,o::---", str(home)], check=True)
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                name, result = self.run_role_wrapper(script)
+                self.assertIsNotNone(result)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(os.lstat(name).st_mode & 0o777, 0o640)
+                self.assertTrue(name.read_text().endswith("\n=== END (rc=0) ===\n"))
+                self.assertEqual(os.readlink(home / f"latest-{role}.log"), name.name)
+
+    def test_role_log_is_private_and_written_through_its_descriptor(self):
+        # A tee shim moves the role log aside and puts a file at its name before
+        # the answer is written: the answer and the END line still reach the
+        # file the wrapper created, and the replacement stays as it was.
+        real_tee = shutil.which("tee", path=self.env.get("PATH", os.defpath))
+        self.assertIsNotNone(real_tee)
+        shim_dir = self.root / "tee shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "tee"
+        home = self.workspace / ".debate-conductor/log/host-test"
+        shim.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys\n"
+            f"home = pathlib.Path({str(home)!r})\n"
+            "if sys.argv[1:2] == ['-a']:\n"
+            "    for log in home.glob('*-*.log'):\n"
+            "        if (not log.is_symlink() and not log.name.startswith('moved-')\n"
+            "                and log.read_text() != 'replacement\\n'):\n"
+            "            log.rename(home / ('moved-' + log.name))\n"
+            "            log.write_text('replacement\\n')\n"
+            f"os.execv({real_tee!r}, [{real_tee!r}] + sys.argv[1:])\n")
+        shim.chmod(0o755)
+        self._role_path = self.date_shim(self.ROLE_STAMP)
+        path = f"{shim_dir}{os.pathsep}{self._role_path}"
+        old_umask = os.umask(0o022)
+        try:
+            for role, script in self.ROLE_WRAPPERS:
+                with self.subTest(role=role):
+                    name, result = self.run_role_wrapper(script, path=path)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    moved = home / ("moved-" + name.name)
+                    self.assertEqual(name.read_text(), "replacement\n")
+                    self.assertEqual(os.lstat(moved).st_mode & 0o777, 0o600)
+                    text = moved.read_text()
+                    header = f"=== {script} @ {self.ROLE_STAMP}-"
+                    self.assertTrue(text.startswith(header), text)
+                    self.assertLess(text.index("=== RESPONSE ==="), text.index("Verdict: STRENGTHEN"))
+                    self.assertTrue(text.endswith("\n=== END (rc=0) ===\n"), text)
+        finally:
+            os.umask(old_umask)
 
     def test_continue_one_generator_round_skips_unscheduled_critic_preflight(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
