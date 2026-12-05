@@ -791,7 +791,11 @@ _dev_trio_darwin_acl_safe() { return 0; }
         # The walk's own reason where the walk is what refuses; the others
         # are refused earlier, by the unchanged `cd -P` of the existing part.
         not_a_directory = "dev-trio: log path component is not a directory: "   # %q-quoted path follows
-        leads_to_nothing = "a link in the log path leads to nothing at "
+        # On Linux, stat -L of the dangling link fails in the entry check
+        # first; BSD stat -L reports the link itself, so on macOS the walk
+        # reaches the missing target.
+        leads_to_nothing = ("a link in the log path leads to nothing at "
+                            if sys.platform == "darwin" else None)
         requests = [("file", None), ("file/", not_a_directory), ("file/child", None),
                     ("dangling", None), ("dangling/", leads_to_nothing),
                     ("dangling/child", None), ("loop a/team", None)]
@@ -811,7 +815,8 @@ _dev_trio_darwin_acl_safe() { return 0; }
                     env=self.env, stdin=subprocess.DEVNULL, text=True,
                     capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(reason, result.stderr)
+                if reason:
+                    self.assertIn(reason, result.stderr)
                 self.assertFalse((base / "nowhere").exists())
 
     def test_a_link_put_where_mkdir_creates_is_checked_after_mkdir(self):
