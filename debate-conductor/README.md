@@ -248,6 +248,13 @@ When a `GENERATOR_CLI` or `CRITIC_CLI` wrapper is used with the `claude` model,
 it must handle `auth status --json`; Codex and Antigravity host modes probe that command before
 creating or retargeting a debate log.
 
+`debate.sh` resolves each role's CLI once, in that preflight — `GENERATOR_CLI` /
+`CRITIC_CLI`, then the model's `env_command` variable, then its `command` — and
+hands the checked value to the generator or critic, which runs it rather than
+resolving again (#353). The CLI's environment no longer carries the registry's
+internal `REGISTRY_CMD_OVERRIDE`; `GENERATOR_CLI` and `CRITIC_CLI` reach it as
+before. A bare command name is still looked up in `PATH` when the role starts.
+
 Inside Codex's workspace sandbox that probe cannot read Keychain, and a
 logged-in Claude answers exactly like a logged-out one. A failed probe
 therefore stops with `Claude login unverified in this environment (auth
@@ -406,7 +413,7 @@ debate-conductor/
  "last_round":4,"critic_round":4,"critic_file":"round-4-crit-codex.md"}
 ```
 
-`last_round` and `critic_round` are the highest **completed** rounds, from the ledger; `critic_file` names that round's transcript, in whichever form the debate used (`round-4-crit.md` or the rotated `round-4-crit-codex.md`). Both critic fields are null together when no critic round has completed. The fields describe the **whole debate**, not one dispatch: a `/continue` that adds a generator round still reports the critic round an earlier dispatch completed. `lib/debate-result.sh` holds the schema, the writer and the reader a caller should use — `debate.sh` validates its own receipt through that reader before publishing it. A caller must still check the exit code: a signal arriving after publication can leave a receipt behind for a run that then failed.
+`last_round` and `critic_round` are the highest **completed** rounds, from the ledger; `critic_file` names that round's transcript, in whichever form the debate used (`round-4-crit.md` or the rotated `round-4-crit-codex.md`). Both critic fields are null together when no critic round has completed. In a receipt from another writer a round may be spelled as any JSON number the reader's jq integer check accepts (`2.0`, `1e1`); the reader returns plain digits and refuses a round that does not come out as 1 to 999999999999999. The fields describe the **whole debate**, not one dispatch: a `/continue` that adds a generator round still reports the critic round an earlier dispatch completed. `lib/debate-result.sh` holds the schema, the writer and the reader a caller should use — `debate.sh` validates its own receipt through that reader before publishing it. A caller must still check the exit code: a signal arriving after publication can leave a receipt behind for a run that then failed.
 
 **Every attempt is in the ledger.** `debate-<TS>/index.jsonl` is an append-only record of the debate, one JSON object per line, written only by `debate.sh` under the writer lock. An attempt opens with a `start` record and closes with an `end` record carrying its exit status:
 

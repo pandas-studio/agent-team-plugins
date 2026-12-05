@@ -233,7 +233,7 @@ run_write_header() {
   } >&8
 }
 
-# run_begin_metadata CHANNEL VARIANT ROLE MODEL [ARG...] — best-effort.
+# run_begin_metadata CHANNEL VARIANT ROLE MODEL FINAL_SOURCE [ARG...] — best-effort.
 # Structured run metadata for the dashboard, published before the latest-*
 # links so a reader that follows a link always finds a described run rather
 # than a bare log it would have to parse. Values the dashboard renders come
@@ -241,15 +241,15 @@ run_write_header() {
 # the caller's own runstate_begin arguments (result_path, input*=), passed in
 # the order the inputs are to be recorded. A sidecar that cannot be written
 # never changes the run's outcome.
+#
+# FINAL_SOURCE is the capture mode the run itself decided and will launch with,
+# `native` or `stdout`; any other value is recorded as "none". It is never read
+# from the registry here: a read of its own could disagree with the run's
+# decision when the models config changes in between (#334).
 run_begin_metadata() {
-  local channel="$1" variant="$2" role="$3" model="$4" final_source nested
-  shift 4
-  # Unreadable is recorded as "none", not guessed (#296).
-  if registry_has_final "$model"; then
-    final_source=native
-  else
-    case $? in 1) final_source=stdout ;; *) final_source=none ;; esac
-  fi
+  local channel="$1" variant="$2" role="$3" model="$4" final_source="$5" nested
+  shift 5
+  case "$final_source" in native|stdout) ;; *) final_source=none ;; esac
   if manifest_is_nested; then
     nested=true
   else
