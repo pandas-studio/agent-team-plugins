@@ -248,6 +248,13 @@ When a `GENERATOR_CLI` or `CRITIC_CLI` wrapper is used with the `claude` model,
 it must handle `auth status --json`; Codex and Antigravity host modes probe that command before
 creating or retargeting a debate log.
 
+`debate.sh` resolves each role's CLI once, in that preflight — `GENERATOR_CLI` /
+`CRITIC_CLI`, then the model's `env_command` variable, then its `command` — and
+hands the checked value to the generator or critic, which runs it rather than
+resolving again (#353). The CLI's environment no longer carries the registry's
+internal `REGISTRY_CMD_OVERRIDE`; `GENERATOR_CLI` and `CRITIC_CLI` reach it as
+before. A bare command name is still looked up in `PATH` when the role starts.
+
 Inside Codex's workspace sandbox that probe cannot read Keychain, and a
 logged-in Claude answers exactly like a logged-out one. A failed probe
 therefore stops with `Claude login unverified in this environment (auth

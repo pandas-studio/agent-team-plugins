@@ -119,10 +119,11 @@ KNOWN_DIFF = {
     ),
     # Only HOST_SHARED_FUNCTIONS were written once and pasted into both host.sh
     # files: *_host, and the *_check_cli login preflight (#127, #155).
-    # Debate also accepts agy and gives its Claude-role failures native guidance.
+    # Debate also accepts agy, gives its Claude-role failures native guidance, and
+    # takes an already-resolved command value as a second argument (#353).
     "host.sh shared functions": (
         "dev-trio/lib/host.sh", "debate-conductor/lib/host.sh", host_shared_sections,
-        "98b328852f1a9e2544f8a1f71431e762ce019a288ce4352f00be1d903f01f4af",
+        "49d7af7abc1f94ce7fb123f235ae2aca2d64459d0b0cdfd89e5e1b113b0315fe",
     ),
 }
 
