@@ -140,15 +140,21 @@ _debate_create_role_log() {
 }
 
 # _debate_role_log_fd_is_new PATH — 0 when fd 8 is the regular file at PATH,
-# owned by the caller, empty and with one link. Darwin's /dev/fd reports the
-# devfs node's own mode and device, so there the descriptor gives only inode,
-# owner and size, and the link count is read from PATH once the inodes match;
-# elsewhere the device is part of the identity. Each stat
-# record is matched whole against the one value it may have, so a record of
-# any other shape (a field missing, more than one line) is a refusal.
+# owned by the caller, writable by the caller, empty and with one link. The
+# write test counts because the wrappers write through /dev/fd/8, which on
+# Linux opens the file again and checks its permissions again: a directory's
+# default ACL can create the file without owner write (the creating open still
+# succeeds), and the header would then fail after the link had moved.
+#
+# Darwin's /dev/fd reports the devfs node's own mode and device, so there the
+# descriptor gives only inode, owner and size, and the link count is read from
+# PATH once the inodes match; elsewhere the device is part of the identity.
+# Each stat record is matched whole against the one value it may have, so a
+# record of any other shape (a field missing, more than one line) is a
+# refusal.
 _debate_role_log_fd_is_new() {
   local uid id_re fd_re path_record fd_record
-  [ ! -L "$1" ] && [ -f "$1" ] && [ -f /dev/fd/8 ] || return 1
+  [ ! -L "$1" ] && [ -f "$1" ] && [ -w "$1" ] && [ -f /dev/fd/8 ] || return 1
   uid=$(id -u) || return 1
   case $uid in '' | *[!0-9]*) return 1 ;; esac
   if [ "$(uname -s)" = Darwin ]; then

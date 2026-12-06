@@ -412,7 +412,7 @@ class DebateHostTests(unittest.TestCase):
     ROLE_WRAPPERS = (("gen", "ask-generator.sh"), ("crit", "ask-critic.sh"))
     ROLE_STAMP = "20261204-120000"
 
-    def run_role_wrapper(self, script, plant=None, path=None, timeout=20, **extra_env):
+    def run_role_wrapper(self, script, plant=None, path=None, timeout=20, args=(), **extra_env):
         """Run a role wrapper alone, with the role log's name known in advance.
 
         The date shim freezes the stamp; the child learns its own pid before
@@ -434,7 +434,7 @@ class DebateHostTests(unittest.TestCase):
             path = self._role_path
         env = self.env | {"PATH": path} | extra_env
         proc = subprocess.Popen(
-            [str(self.plugin / "lib" / script), "fixture"], cwd=self.workspace, env=env,
+            [str(self.plugin / "lib" / script), *args, "fixture"], cwd=self.workspace, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, preexec_fn=before_exec, start_new_session=True)
         name = home / f"{role}-{self.ROLE_STAMP}-{proc.pid}.log"
@@ -556,10 +556,13 @@ class DebateHostTests(unittest.TestCase):
         self.assertEqual(os.lstat(fresh).st_mode & 0o777, 0o600)
 
     def test_model_gets_no_descriptor_on_the_role_log(self):
-        for role, script in self.ROLE_WRAPPERS:
-            with self.subTest(role=role):
-                held = self.root / f"fd8 {role}"
-                name, result = self.run_role_wrapper(script, STUB_FD8=str(held))
+        # Both dispatch paths: the wrapper's own resolution, and the command
+        # value debate.sh's preflight checked (--checked-cli).
+        for (role, script), args in [(w, a) for w in self.ROLE_WRAPPERS
+                                     for a in ((), ("--checked-cli", str(self.stub)))]:
+            with self.subTest(role=role, args=args[:1]):
+                held = self.root / f"fd8 {role} {len(args)}"
+                name, result = self.run_role_wrapper(script, args=args, STUB_FD8=str(held))
                 self.assertIsNotNone(result)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(name.is_file(), name)
@@ -594,9 +597,9 @@ class DebateHostTests(unittest.TestCase):
 
     def test_role_log_check_accepts_only_a_new_file(self):
         # The descriptor check alone, on fd 8 opened for reading: an empty file
-        # of the caller's with one link passes, whatever its mode (a directory's
-        # default ACL decides that, not the check); content or a second link
-        # does not.
+        # of the caller's with one link that the caller can write passes,
+        # whatever else its mode says (a directory's default ACL decides that,
+        # not the check); content, a second link or no owner write does not.
         cases = self.root / "check cases"
         cases.mkdir()
 
@@ -610,7 +613,7 @@ class DebateHostTests(unittest.TestCase):
 
         expected = {
             made("new.log", 0o600): 0,
-            made("read-only.log", 0o400): 0,
+            made("read-only.log", 0o400): 0 if os.geteuid() == 0 else 1,
             made("group-readable.log", 0o640): 0,
             made("not-empty.log", 0o600, "x"): 1,
             made("hard-linked.log", 0o600, links=2): 1,
@@ -639,6 +642,29 @@ class DebateHostTests(unittest.TestCase):
                 self.assertEqual(os.lstat(name).st_mode & 0o777, 0o640)
                 self.assertTrue(name.read_text().endswith("\n=== END (rc=0) ===\n"))
                 self.assertEqual(os.readlink(home / f"latest-{role}.log"), name.name)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl")
+                         and os.geteuid() != 0, "needs Linux, setfacl and a non-root user")
+    def test_role_log_the_caller_cannot_write_is_refused_before_the_link_moves(self):
+        # A default ACL without owner write: the creating open succeeds, but a
+        # write through /dev/fd/8 opens the file again and would fail. The check
+        # refuses it first, so the link and the model are left alone.
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True)
+        subprocess.run(["setfacl", "-d", "-m", "u::r--,g::---,o::---", str(home)], check=True)
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                latest = home / f"latest-{role}.log"
+                os.symlink("earlier.log", latest)
+                calls_before = len(self.recorded())
+                name, result = self.run_role_wrapper(script)
+                self.assertIsNotNone(result)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("role log is not a new regular file", result.stderr)
+                self.assertEqual(os.readlink(latest), "earlier.log")
+                self.assertEqual(os.lstat(name).st_size, 0)
+                self.assertEqual(
+                    [c for c in self.recorded()[calls_before:] if c != ["auth", "status", "--json"]], [])
 
     def test_role_log_is_private_and_written_through_its_descriptor(self):
         # A tee shim moves the role log aside and puts a file at its name before
