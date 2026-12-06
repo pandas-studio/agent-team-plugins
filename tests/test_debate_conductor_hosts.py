@@ -660,7 +660,8 @@ class DebateHostTests(unittest.TestCase):
                 name, result = self.run_role_wrapper(script)
                 self.assertIsNotNone(result)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("role log is not a new regular file", result.stderr)
+                self.assertIn(f"role log was created but its owner cannot write it (a default ACL on the "
+                              f"directory?): {name.parent.resolve() / name.name}\n", result.stderr)
                 self.assertEqual(os.readlink(latest), "earlier.log")
                 self.assertEqual(os.lstat(name).st_size, 0)
                 self.assertEqual(

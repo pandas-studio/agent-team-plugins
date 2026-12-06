@@ -117,6 +117,13 @@ debate_open_role_log() {
     return 2
   fi
   _debate_create_role_log "$1" || return 2
+  # Said apart from the check below, which also refuses it: the file is new
+  # and regular, and the cause is in the directory (a default ACL).
+  if [ ! -w "$1" ]; then
+    exec 8>&-
+    echo "debate: role log was created but its owner cannot write it (a default ACL on the directory?): $1" >&2
+    return 2
+  fi
   if ! _debate_role_log_fd_is_new "$1"; then
     exec 8>&-
     echo "debate: role log is not a new regular file: $1" >&2
