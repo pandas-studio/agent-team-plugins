@@ -17,6 +17,10 @@
 # Output goes to stdout AND $LOG_DIR/crit-<timestamp>.log
 # Log location: $DEBATE_LOG_DIR (default: $PWD/.debate-conductor/log) / $TEAM /
 # unless DEBATE_ROLE_LOG_DIR names the directory, as debate.sh does for its runs.
+# --checked-cli <command> is debate.sh's, not for direct use: the command value
+# its preflight resolved and checked for this role and model. Given, it is
+# what runs; this script's own environment copy, CRITIC_CLI and the models
+# config are not consulted for it (#353).
 set -euo pipefail
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
@@ -113,6 +117,8 @@ LOG_DIR="${DEBATE_ROLE_LOG_DIR:-$LOG_BASE/$TEAM}"
 
 RESEARCH_FILE=""
 MODEL_OPT=""
+CHECKED_CLI=""
+CHECKED_CLI_SEEN=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --with-research)
@@ -122,6 +128,11 @@ while [ "$#" -gt 0 ]; do
       RESEARCH_FILE="${1#--with-research=}"
       [ -n "$RESEARCH_FILE" ] || { echo "ask-critic: --with-research requires a file path" >&2; exit 2; }
       shift ;;
+    --checked-cli)
+      [ "$CHECKED_CLI_SEEN" = 0 ] || { echo "ask-critic: --checked-cli given twice" >&2; exit 2; }
+      [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ask-critic: --checked-cli requires a command" >&2; exit 2; }
+      CHECKED_CLI="$2"; CHECKED_CLI_SEEN=1; shift 2
+      ;;
     --model|-m)
       [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ask-critic: $1 requires a model id" >&2; exit 2; }
       MODEL_OPT="$2"; shift 2
@@ -178,7 +189,14 @@ else
   case $? in 1) ;; *) exit 2 ;; esac
 fi
 
-REGISTRY_CMD_OVERRIDE="${CRITIC_CLI:-}" debate_conductor_check_cli "$MODEL" || exit $?
+# The binary: what debate.sh's preflight checked, or else what the registry
+# resolves with the role's legacy override. Written out at both calls, not as a
+# function: the registry runs a bare command name as a shell function first.
+if [ -n "$CHECKED_CLI" ]; then
+  debate_conductor_with_cli "$CHECKED_CLI" debate_conductor_check_cli "$MODEL" || exit $?
+else
+  REGISTRY_CMD_OVERRIDE="${CRITIC_CLI:-}" debate_conductor_check_cli "$MODEL" || exit $?
+fi
 
 mkdir -p "$LOG_DIR"
 # PID suffix avoids log collisions when two same-role rounds run within the
@@ -217,8 +235,13 @@ echo "[ask-critic] running ($MODEL) — monitor: tail -F $MONITOR" >&2
 RAW_LOG=""
 [ "${DEBATE_RAW_LOG:-0}" != 1 ] || RAW_LOG="$LOG_DIR/crit-$TS.raw.log"
 set +e
-REGISTRY_CMD_OVERRIDE="${CRITIC_CLI:-}" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" 8>&- | tee -a /dev/fd/8
-STATUSES=("${PIPESTATUS[@]}")
+if [ -n "$CHECKED_CLI" ]; then
+  debate_conductor_with_cli "$CHECKED_CLI" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" 8>&- | tee -a /dev/fd/8
+  STATUSES=("${PIPESTATUS[@]}")
+else
+  REGISTRY_CMD_OVERRIDE="${CRITIC_CLI:-}" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" 8>&- | tee -a /dev/fd/8
+  STATUSES=("${PIPESTATUS[@]}")
+fi
 set -e
 RC=${STATUSES[0]}
 if [ "$RC" -eq 0 ] && [ "${STATUSES[1]}" -ne 0 ]; then RC=6; fi
