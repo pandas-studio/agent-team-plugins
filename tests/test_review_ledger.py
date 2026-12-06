@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import git_isolation
 import test_dev_trio_hosts as hosts
 
 REPO = Path(__file__).resolve().parents[1]
@@ -107,12 +108,14 @@ def summary_doc(result=None, stem=STEM, log_root="/var/log/fixture", model="code
 
 class LedgerCase(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         temporary = tempfile.TemporaryDirectory(prefix="review ledger ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.ledger = self.root / "the ledger"
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("DEV_TRIO_", "AGENT_TEAM", "GIT_", "MANIFEST_"))}
+        self.env.update(git_isolation.ENV)
         self.counter = 0
 
     def run_ledger(self, *args, cwd=None, env=None, prefix=()):
@@ -195,8 +198,8 @@ class LedgerCase(unittest.TestCase):
 class RecordTests(LedgerCase):
     def test_the_real_wrappers_summary_is_recorded(self):
         wrapper = hosts.HostTests("test_native_windows_shells_are_refused_with_wsl_hint")
-        wrapper.setUp()
         self.addCleanup(wrapper.doCleanups)
+        wrapper.setUp()
         parent = self.root / "parent manifest.json"
         parent.write_text('{"roles": [], "inputs": []}')
         runs = (("SHIP", {}),

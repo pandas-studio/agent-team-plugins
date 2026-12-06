@@ -18,6 +18,8 @@ import time
 import unittest
 from unittest import mock
 
+import git_isolation
+
 PLUGIN = Path(__file__).resolve().parents[1] / "dev-trio"
 REVIEW = "## Verdict\nSHIP — inspected fixture\n\n## Findings\n### Blocker\n- none\n"
 DEFAULT_FOCUS = (
@@ -42,6 +44,7 @@ def range_pin(cwd, spec):
 
 class HostTests(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         temporary = tempfile.TemporaryDirectory(prefix="dev trio ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()

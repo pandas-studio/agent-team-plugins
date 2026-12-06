@@ -11,11 +11,14 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import git_isolation
+
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check-version-bump.py"
 
 
 class VersionBumpTests(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self.git("init", "-q", "-b", "main")
