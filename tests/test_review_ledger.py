@@ -1606,8 +1606,9 @@ class TailCreationTests(LedgerCase):
                 self.ledger.rmdir()
 
     @unittest.skipUnless(sys.platform.startswith("linux") and os.getuid() == 0,
-                         "only root can run as a uid with no account")
-    def test_a_caller_with_no_account_name_creates_nothing(self):
+                         "only root can run as a uid with no account, and Linux needs no name")
+    def test_a_caller_with_no_account_name_can_open_on_linux(self):
+        # The wrappers' helper reads no name on Linux either (#347).
         import pwd
         taken = {entry.pw_uid for entry in pwd.getpwall()}
         nameless = next(uid for uid in range(4242, 65534) if uid not in taken)
@@ -1617,9 +1618,9 @@ class TailCreationTests(LedgerCase):
             [str(SHIM), "open", "gate", "--ledger-dir", str(self.ledger)],
             cwd=self.root, env=self.env, capture_output=True, text=True,
             timeout=60, user=nameless)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("cannot identify caller", result.stderr)
-        self.assertFalse(self.inserted.exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ledger.is_dir())
+        self.assertEqual(self.ledger.stat().st_uid, nameless)
 
 
 class OutputTests(LedgerCase):

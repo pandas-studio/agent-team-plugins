@@ -584,13 +584,14 @@ def create_root(place, physical, tail, paths):
     before it, so a name someone else puts there after the checks is never
     followed or entered."""
     wanted = os.path.join(physical, *tail)
-    # Both are refused before anything is made: the wrappers' helper refuses
-    # them too, the newline only after its `mkdir -p`.
+    # Both are refused before anything is made, as the wrappers' helper
+    # refuses them. Only the macOS ACL check needs the caller's name.
     if tail[-1].endswith("\n"):
         raise LedgerError(EXIT_USAGE, "cannot use %s as a ledger: its name ends in a newline"
                           % shown(place))
     try:
-        pwd.getpwuid(os.getuid())
+        if sys.platform == "darwin":
+            pwd.getpwuid(os.getuid())
     except KeyError:
         raise LedgerError(EXIT_USAGE, "the ledger directory was refused: "
                           "dev-trio: cannot identify caller for log ACL validation")
