@@ -3099,7 +3099,10 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = self.sent_prompt()
         self.assertNotIn("\n<workspace_snapshot>\n", prompt)
-        self.assertLess(elapsed, 4.0, f"hang timeout took {elapsed}s instead of timing out promptly")
+        # The shim sleeps 15 s, so a wrapper that waited for git takes at least
+        # that long. elapsed is the whole wrapper call, so the bound also
+        # leaves room for the wrapper's own work on a loaded runner (#360).
+        self.assertLess(elapsed, 10.0, f"hang timeout took {elapsed}s instead of timing out promptly")
 
     def test_agy_reviewer_case_insensitive_and_env_directory_excluded_from_diff(self):
         self._init_git_workspace()
@@ -4652,7 +4655,10 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = self.sent_prompt()
         self.assertNotIn("\n<workspace_snapshot>\n", prompt)
-        self.assertLess(elapsed, 4.0, f"probe timeout took {elapsed}s instead of timing out promptly")
+        # The shim sleeps 15 s, so a wrapper that waited for git takes at least
+        # that long. elapsed is the whole wrapper call, so the bound also
+        # leaves room for the wrapper's own work on a loaded runner (#360).
+        self.assertLess(elapsed, 10.0, f"probe timeout took {elapsed}s instead of timing out promptly")
 
     def test_agy_reviewer_root_fallback_from_subdirectory_skips_snapshot(self):
         self._init_git_workspace()
