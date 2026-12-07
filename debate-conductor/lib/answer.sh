@@ -93,3 +93,87 @@ debate_run_answer() (
   fi
   exit "$rc"
 )
+
+# debate_open_role_log PATH — open PATH on fd 8 as a new regular file, created
+# under umask 077, and return 0, or say why not on stderr and return 2 (#271). Anything already
+# at PATH — a file, a directory, a FIFO, a link, dangling or not — is refused
+# and left as it is. The caller writes through fd 8 from then on and never
+# reopens PATH by name, so PATH being moved or replaced later changes nothing.
+# Who may read the log is not checked: umask 077 makes it mode 600 in a
+# directory without ACLs, and an ACL the directory passes on to new files (a
+# Linux default ACL, a macOS file_inherit entry) decides it otherwise. A check
+# of the mode refused every log in a directory with a default ACL granting
+# group read, where the wrappers had always run.
+# Known limit: the directory is not checked. Bash's noclobber stats PATH,
+# refuses a regular file (or a link to one), and opens with O_EXCL when
+# nothing is there; it opens any other existing entry without O_EXCL. So an
+# entry another writer puts at PATH between the check below and that stat is
+# still never written through — a directory fails the open and the descriptor
+# check refuses a device — but a FIFO put there makes the open wait for a
+# reader.
+debate_open_role_log() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    echo "debate: role log path already exists: $1" >&2
+    return 2
+  fi
+  _debate_create_role_log "$1" || return 2
+  # Said apart from the check below, which also refuses it: the file is new
+  # and regular, and the cause is in the directory (a default ACL).
+  if [ ! -w "$1" ]; then
+    exec 8>&-
+    echo "debate: role log was created but its owner cannot write it (a default ACL on the directory?): $1" >&2
+    return 2
+  fi
+  if ! _debate_role_log_fd_is_new "$1"; then
+    exec 8>&-
+    echo "debate: role log is not a new regular file: $1" >&2
+    return 2
+  fi
+}
+
+# _debate_create_role_log PATH — the open step alone: fd 8 on PATH under
+# noclobber and umask 077, the caller's umask and noclobber state restored.
+# 2 when bash refuses the open (an existing regular file or link included).
+_debate_create_role_log() {
+  local saved_umask had_noclobber=0 rc=0
+  case $- in *C*) had_noclobber=1 ;; esac
+  saved_umask=$(umask)
+  umask 077
+  set -C
+  exec 8>"$1" || rc=2
+  [ "$had_noclobber" = 1 ] || set +C
+  umask "$saved_umask"
+  return "$rc"
+}
+
+# _debate_role_log_fd_is_new PATH — 0 when fd 8 is the regular file at PATH,
+# owned by the caller, writable by the caller, empty and with one link. The
+# write test counts because the wrappers write through /dev/fd/8, which on
+# Linux opens the file again and checks its permissions again: a directory's
+# default ACL can create the file without owner write (the creating open still
+# succeeds), and the header would then fail after the link had moved.
+#
+# Darwin's /dev/fd reports the devfs node's own mode and device, so there the
+# descriptor gives only inode, owner and size, and the link count is read from
+# PATH once the inodes match; elsewhere the device is part of the identity.
+# Each stat record is matched whole against the one value it may have, so a
+# record of any other shape (a field missing, more than one line) is a
+# refusal.
+_debate_role_log_fd_is_new() {
+  local uid id_re fd_re path_record fd_record
+  [ ! -L "$1" ] && [ -f "$1" ] && [ -w "$1" ] && [ -f /dev/fd/8 ] || return 1
+  uid=$(id -u) || return 1
+  case $uid in '' | *[!0-9]*) return 1 ;; esac
+  if [ "$(uname -s)" = Darwin ]; then
+    id_re='[0-9]+'
+    path_record=$(/usr/bin/stat -f '%i %u %l' -- "$1") || return 1
+    fd_record=$(/usr/bin/stat -L -f '%i %u %z' /dev/fd/8) || return 1
+  else
+    id_re='[0-9]+:[0-9]+'
+    path_record=$(stat -c '%d:%i %u %h' -- "$1") || return 1
+    fd_record=$(stat -L -c '%d:%i %u %s' /dev/fd/8) || return 1
+  fi
+  fd_re="^($id_re) $uid 0\$"
+  [[ $fd_record =~ $fd_re ]] || return 1
+  [ "$path_record" = "${BASH_REMATCH[1]} $uid 1" ]
+}

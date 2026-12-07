@@ -195,6 +195,9 @@ mkdir -p "$LOG_DIR"
 # same second (BSD `date` has no sub-second precision).
 TS="$(date +%Y%m%d-%H%M%S)-$$"
 LOG="$LOG_DIR/gen-$TS.log"
+# The role log is a new file (umask 077), created before the link below names it
+# and written through fd 8 from then on, never reopened by name (#271).
+debate_open_role_log "$LOG" || exit 2
 # Only a link is replaced: anything else at this name is somebody's file, and
 # the monitor hint below then names this run's own log instead.
 MONITOR="$LOG_DIR/latest-gen.log"
@@ -215,24 +218,27 @@ fi
     echo "$STDIN_CONTEXT"
   fi
   echo "=== RESPONSE ==="
-} > "$LOG"
+} >>/dev/fd/8
 
 echo "[ask-generator] running ($MODEL) — monitor: tail -F $MONITOR" >&2
-# Only answer bytes go to stdout and the ordinary role log.
+# Only answer bytes go to stdout and the ordinary role log. Every write to
+# the log appends through /dev/fd/8 — a dup of fd 8 on Darwin, the same open
+# file reached through /proc on Linux — so the order holds on both; the
+# model gets no descriptor on the log.
 RAW_LOG=""
 [ "${DEBATE_RAW_LOG:-0}" != 1 ] || RAW_LOG="$LOG_DIR/gen-$TS.raw.log"
 set +e
 if [ -n "$CHECKED_CLI" ]; then
-  debate_conductor_with_cli "$CHECKED_CLI" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" | tee -a "$LOG"
+  debate_conductor_with_cli "$CHECKED_CLI" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" 8>&- | tee -a /dev/fd/8
   STATUSES=("${PIPESTATUS[@]}")
 else
-  REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" | tee -a "$LOG"
+  REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" 8>&- | tee -a /dev/fd/8
   STATUSES=("${PIPESTATUS[@]}")
 fi
 set -e
 RC=${STATUSES[0]}
 if [ "$RC" -eq 0 ] && [ "${STATUSES[1]}" -ne 0 ]; then RC=6; fi
-if ! printf '\n=== END (rc=%d) ===\n' "$RC" >> "$LOG"; then
+if ! printf '\n=== END (rc=%d) ===\n' "$RC" >>/dev/fd/8; then
   [ "$RC" -ne 0 ] || RC=6
 fi
 echo "(log: $LOG, rc=$RC, model=$MODEL)" >&2
