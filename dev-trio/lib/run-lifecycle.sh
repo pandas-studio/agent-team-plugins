@@ -278,8 +278,11 @@ run_begin_metadata() {
 # staging link from an entry it did not create. LATEST_TMP names that
 # directory while it exists, for run_remove_latest_tmp; a failed rmdir leaves
 # it to the EXIT trap rather than ending a run whose links are published.
+# macOS mktemp -d applies the caller's umask, so a mask without the owner's
+# search bit (0100) would leave a directory ln cannot create the link in: it is
+# made under umask 077, in its own subshell.
 run_publish_latest() {
-  LATEST_TMP=$(mktemp -d "$LOG_DIR/.latest-$1-$TS.XXXXXX")
+  LATEST_TMP=$(umask 077 && mktemp -d "$LOG_DIR/.latest-$1-$TS.XXXXXX")
   _run_publish_link "$1-$TS.log" "$LOG_DIR/latest-$1.log"
   _run_publish_link "$1-$TS.final.md" "$LOG_DIR/latest-$1.final.md"
   rmdir "$LATEST_TMP" 2>/dev/null && LATEST_TMP=""

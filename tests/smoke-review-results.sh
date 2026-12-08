@@ -1541,6 +1541,20 @@ for stage352_wrapper in reviewer researcher; do
     grep -Fq "$STAGE352_DIR/latest-$stage352_wrapper.log is a directory" "$TMP/wrapper.err"
   check "#352 no staging entry is left after the refusal ($stage352_wrapper)" \
     test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
+
+  # A caller's umask that takes the owner's search bit (0100): the staging
+  # directory is still searchable, so the links are published.
+  # The directories exist before the mask applies, as a caller's log dir would.
+  mkdir -p "$TMP/stage352/$stage352_wrapper-umask/log/review-test" "$TMP/stage352/$stage352_wrapper-umask/target"
+  stage352_rc=0
+  ( umask 0100; stage352_run "$stage352_wrapper" umask; exit "$STAGE352_RC" ) || stage352_rc=$?
+  STAGE352_DIR="$TMP/stage352/$stage352_wrapper-umask/log/review-test"
+  check "#352 a $stage352_wrapper run under umask 0100 succeeds (rc $stage352_rc)" test "$stage352_rc" -eq 0
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#352 latest-$stage352_wrapper.log names the umask 0100 run" \
+    test -n "$stage352_log" -a "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.log" 2>/dev/null)" = "${stage352_log##*/}"
+  check "#352 no staging entry is left after a umask 0100 $stage352_wrapper run" \
+    test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
 done
 
 # #352: the result temporary's denial companion is the run's own. A name
