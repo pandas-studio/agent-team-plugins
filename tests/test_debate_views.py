@@ -788,6 +788,22 @@ sys.exit({rc!r})
         self.assertTrue(out['reason'])
         self.assertFalse(launches.exists())
 
+    def test_silent_launcher_failure_has_its_own_reason(self):
+        ctx = self.prepare('--view=tmux')
+        self.tool('uname', 'echo Darwin\n')
+        with (self.plugin / 'lib/view.sh').open('a') as f:
+            f.write('\nview_ghostty_supported() { return 0; }\n')
+        # The stub writes only a newline to stderr, which $(cat) strips (#375).
+        launches = self.launcher(rc=1)
+        result = self.cli('open-view.sh', '--context', ctx['context_file'], '--terminal=ghostty')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual((out['status'], out['reason_code']), ('open-failed', 'open-failed'))
+        self.assertEqual(out['reason'], 'the terminal launcher failed without an error message')
+        self.assertIn(out['reason'], out['user_message'])
+        self.assertIn(ctx['attach_command'], out['user_message'])
+        self.assertEqual(len(launches.read_text().splitlines()), 1)
+
     def test_launch_cwd_is_read_after_the_client_and_host_checks(self):
         for env, status, code in (({}, 'attached', ''), ({'SSH_CONNECTION': 'remote'}, 'open-failed', 'unsupported-host')):
             with self.subTest(env=env):
