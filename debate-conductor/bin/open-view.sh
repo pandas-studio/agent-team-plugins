@@ -83,6 +83,8 @@ HANDLE=$(cat "$OUT")
 code="" reason=""
 if [ "$rc" != 0 ]; then
   reason=$(cat "$ERR")
+  # osascript can fail without writing to stderr; the user message needs a reason.
+  [ -n "$reason" ] || reason='the terminal launcher failed without an error message'
   code=open-failed
   case "$reason" in *-1743*|*'not authorized to send Apple events'*) code=automation-denied ;;
     *'Operation not permitted'*|*'Permission denied'*|*'hiservices-xpcservice'*) code=sandbox-denied ;;
