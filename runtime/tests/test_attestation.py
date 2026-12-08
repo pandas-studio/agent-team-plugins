@@ -56,8 +56,11 @@ def _refused(workspace: Path, base: str, baseline, strict: bool = False) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_global_git(tmp_path, monkeypatch):
-    """Give every test its own global git config and ignore file."""
+def _isolated_global_git(isolated_git_config, tmp_path, monkeypatch):
+    """Give every test its own global git config and ignore file.
+
+    Asks for conftest's fixture so that this global config is set after it.
+    """
     global_ignore = tmp_path / "global-ignore"
     global_ignore.write_text("", encoding="utf-8")
     config = tmp_path / "global-gitconfig"

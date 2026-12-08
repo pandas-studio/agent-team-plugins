@@ -157,6 +157,8 @@ class ViewPreparationTests(ViewFixture):
         self.assertEqual(shlex.split(ctx["tail_commands"][0])[-1], ctx["log_dir"] + "/latest-debate/stream-gen.log")
         self.assertEqual(Path(ctx["context_file"]).stat().st_mode & 0o777, 0o600)
         self.assertFalse(Path(ctx["receipt"]).exists())
+        self.assertEqual((ctx["reason"], ctx["reason_code"]),
+                         ("manual viewing requested or raw continuation directory", ""))
         self.assertTrue(all(command in ctx["user_message"] for command in ctx["tail_commands"]))
 
     def test_strict_detached_create_reuse_and_context_separation(self):
@@ -265,12 +267,27 @@ class ViewPreparationTests(ViewFixture):
         second = self.prepare("--view=auto", **env)
         self.assertEqual(second["status"], "manual")
         self.assertEqual(second["reason_code"], "setup-failed")
+        # The failing geometry check writes nothing to stderr (#291).
+        self.assertEqual(second["reason"], "view setup failed without an error message")
+        self.assertIn(second["reason"], second["user_message"])
         state = self.read_state()
         later = [call[0] for call in state["calls"][before:]]
         self.assertIn("new-session", later)
         self.assertIn("kill-session", later)
         self.assertEqual({key: win["panes"] for key, win in state["windows"].items()},
                          {"@0": panes})
+
+    def test_silent_setup_failure_is_not_reported_as_a_manual_request(self):
+        self.tool("tmux", "exit 1\n")
+        for mode, status in (("auto", 0), ("tmux", 2)):
+            with self.subTest(mode=mode):
+                result = self.cli("team-3pane.sh", "--view=" + mode)
+                self.assertEqual(result.returncode, status, result.stderr)
+                out = json.loads(result.stdout)
+                self.assertEqual((out["status"], out["reason_code"]), ("manual", "setup-failed"))
+                self.assertEqual(out["reason"], "view setup failed without an error message")
+                self.assertIn(out["reason"], out["user_message"])
+                self.assertIn("debate-view: " + out["reason"], result.stderr.splitlines())
 
     def test_jq_failing_after_here_type_output_does_not_confirm_here(self):
         state = self.read_state()
@@ -426,6 +443,8 @@ class ViewPreparationTests(ViewFixture):
         ctx = self.prepare("--view=auto", "--log-dir=" + str(raw))
         self.assertEqual(ctx["kind"], "log-dir")
         self.assertIsNone(ctx["team"])
+        self.assertEqual((ctx["reason"], ctx["reason_code"]),
+                         ("manual viewing requested or raw continuation directory", ""))
         for args in (("--view=tmux", "--log-dir=" + str(raw)),
                      ("--view=nope",), ("--view=auto", "--view=none"),
                      ("--view=auto", "--here"), ("--view=auto", "--team=x")):

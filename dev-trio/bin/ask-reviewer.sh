@@ -820,7 +820,12 @@ RUNSTATE_ARGS=(result_path="$RESULT" "input=focus:$FOCUS")
 [ -z "$RESEARCH_FILE" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputpath=research:$RESEARCH_FILE")
 [ -z "$SPEC_FILE" ]     || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputpath=spec:$SPEC_FILE")
 [ -z "$CONTEXT_FILE" ]  || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputpath=context:$CONTEXT_FILE")
-run_begin_metadata reviewer dev-trio-review reviewer "$REVIEWER_MODEL" "${RUNSTATE_ARGS[@]}"
+# run.json records the capture mode this run decided above, not a read of its own (#334).
+if reviewer_final_is_native; then
+  run_begin_metadata reviewer dev-trio-review reviewer "$REVIEWER_MODEL" native "${RUNSTATE_ARGS[@]}"
+else
+  run_begin_metadata reviewer dev-trio-review reviewer "$REVIEWER_MODEL" stdout "${RUNSTATE_ARGS[@]}"
+fi
 
 run_publish_latest reviewer "$REVIEWER_MODEL"
 RC=0

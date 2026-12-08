@@ -25,9 +25,12 @@
 # lib/runstate.sh).
 # Override log root via DEV_TRIO_LOG_DIR=/abs/path.
 #
-# Exit: 3 when the model's capture mode could not be read, or a native model's
-# final_args has no {final}, before the model was started (#299; the run's
-# log and metadata may already exist); otherwise the model's own code, which an
+# Exit: 3 when the model's capture mode could not be read, or its definition
+# breaks the definition rule (a non-empty final_args without {final} among them, #330),
+# before the model was started (#299). Both are checked before the log exists,
+# so that failure leaves no log or run metadata (#334); a check at the launch,
+# which a definition edited since then can fail, comes after the log and (best
+# effort) the run metadata were written. Otherwise the model's own code, which an
 # artifact never promotes; 5 when it exits 0 leaving no answer; 6 when the
 # answer could not be captured or inspected —
 # and, narrowly, when the transcript opened and then failed to be written, e.g.
@@ -366,6 +369,28 @@ if [ "$CHECK_RC" -ne 0 ]; then
   exit "$CHECK_RC"
 fi
 
+# The capture mode, decided once for this run (#299, #334): the run metadata
+# and registry_run_answer both take this decision, and neither reads the models
+# config for it again. It is kept as a function that prints `native` or
+# `stdout`, not a variable: the registry
+# reads an env_command override with ${!name}, so a variable set here is one a
+# model's env_command could resolve to. A definition the registry's rule refuses,
+# or a capture mode that cannot be read, starts nothing and leaves no log: exit 3,
+# as registry_run_answer gives for the same failures.
+registry_check_model "$RESEARCHER_MODEL" || { research_failure_hint 3 || true; exit 3; }
+if registry_has_final "$RESEARCHER_MODEL"; then
+  researcher_capture_mode() { echo native; }
+else
+  case $? in
+    1) researcher_capture_mode() { echo stdout; } ;;
+    *)
+      echo "[ask-researcher] cannot tell where model '$RESEARCHER_MODEL' would leave its answer; nothing was started" >&2
+      research_failure_hint 3 || true
+      exit 3
+      ;;
+  esac
+fi
+
 LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
 # The dashboard reads the answer's lead and its cited URLs from $FINAL.
 run_paths researcher research "$AGY_WORKSPACE"
@@ -397,13 +422,12 @@ run_write_header "$RESEARCHER_MODEL"
 # The answer artifact is filled natively by a model that can write its own last
 # message (final_args); otherwise it is this run's stdout, and the CLI's
 # diagnostics stay on stderr where they belong. run_begin_metadata records
-# which, decided per model from the registry, never per channel. That is its own
-# read before the launch, best effort: registry_run_answer decides the capture
-# once more for the run itself, so a config edited in between can make the
-# recorded final_source differ from the mode that ran.
+# which: the decision above, per model and never per channel, which is also the
+# one registry_run_answer is given below (#334).
 RUNSTATE_ARGS=("input=question:$QUERY")
 [ -z "$STDIN_CONTEXT" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputdigest=context:$STDIN_CONTEXT")
-run_begin_metadata researcher dev-trio-research researcher "$RESEARCHER_MODEL" "${RUNSTATE_ARGS[@]}"
+run_begin_metadata researcher dev-trio-research researcher "$RESEARCHER_MODEL" "$(researcher_capture_mode)" \
+  "${RUNSTATE_ARGS[@]}"
 
 run_publish_latest researcher "$RESEARCHER_MODEL"
 RC=0
@@ -461,7 +485,7 @@ fi
 run_mark_model_start
 set +e
 REGISTRY_WORKSPACE="$AGY_WORKSPACE" REGISTRY_CLI_LOG="$AGY_CLI_LOG" \
-  REGISTRY_CMD_OVERRIDE="${RESEARCHER_CLI:-}" registry_run_answer "$RESEARCHER_MODEL" "$PROMPT" "$FINAL" >&8 2>&8 7<&- 9>&-
+  REGISTRY_CMD_OVERRIDE="${RESEARCHER_CLI:-}" registry_run_answer "$RESEARCHER_MODEL" "$PROMPT" "$FINAL" "$(researcher_capture_mode)" >&8 2>&8 7<&- 9>&-
 RC=$?
 run_mark_model_returned
 set -e
