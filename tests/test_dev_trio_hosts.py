@@ -18,6 +18,8 @@ import time
 import unittest
 from unittest import mock
 
+import git_isolation
+
 PLUGIN = Path(__file__).resolve().parents[1] / "dev-trio"
 REVIEW = "## Verdict\nSHIP — inspected fixture\n\n## Findings\n### Blocker\n- none\n"
 DEFAULT_FOCUS = (
@@ -42,6 +44,7 @@ def range_pin(cwd, spec):
 
 class HostTests(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         temporary = tempfile.TemporaryDirectory(prefix="dev trio ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
@@ -575,7 +578,9 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" "$CHECK_TEAM" "$CHECK_UID" "$PRIVATE
             env=self.env | dict(PATH=f"{shim_dir}:{self.env['PATH']}"),
             text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("cannot identify caller", result.stderr)
+        # Linux reads no name (#347), and refuses the group-writable root itself.
+        self.assertIn("cannot identify caller" if sys.platform == "darwin"
+                      else f"unsafe log ancestor: {root} (", result.stderr)
         self.assertFalse((root / "host-test").exists())
 
     def _prepare_log_dir(self, request, shim_acl=True):
@@ -623,6 +628,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" "$CHECK_TEAM" "$CHECK_UID" "$PRIVATE
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertEqual(result.stdout, "")
             self.assertEqual(result.stderr, self._newline_refusal(request))
+            self.assertFalse(request.exists())
         with self.subTest("team symlink to a target ending in a newline, with a sibling"):
             base = self._private_dir(self.root / "team link")
             target = self._private_dir(base / "real\n")
@@ -662,6 +668,317 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" "$CHECK_TEAM" "$CHECK_UID" "$PRIVATE
         result = self._prepare_log_dir(safe / "team", shim_acl=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"{safe}/team\n")
+
+    # Reports a link or directory named in $FOREIGN (one path per line) as
+    # owned by $FOREIGN_UID, a uid that is not the runner's; everything else
+    # as stat sees it.
+    FOREIGN_SHIM = r'''
+_foreign() {
+  local entry
+  while IFS= read -r entry; do [ "$entry" = "$1" ] && return 0; done <<EOF
+${FOREIGN:-}
+EOF
+  return 1
+}
+_dev_trio_symlink_owner() {
+  if _foreign "$1"; then echo "$FOREIGN_UID"
+  elif [ "$_DEV_TRIO_OS" = Darwin ]; then /usr/bin/stat -f '%u' "$1"
+  else stat -c '%u' "$1"; fi
+}
+_dev_trio_dir_mode_owner() {
+  if _foreign "$1"; then echo "755 $FOREIGN_UID 0"
+  elif [ "$_DEV_TRIO_OS" = Darwin ]; then /usr/bin/stat -L -f '%Mp%Lp %u %g' "$1"
+  else stat -L -c '%a %u %g' "$1"; fi
+}
+_dev_trio_darwin_acl_safe() { return 0; }
+'''
+
+    def _prepare_with_foreign(self, request, *foreign, env=None):
+        return subprocess.run(
+            ["bash", "-c", '. "$1"; ' + self.FOREIGN_SHIM + 'dev_trio_prepare_log_dir "$2"',
+             "_", str(self.plugin / "lib/host.sh"), str(request)],
+            env=self.env | dict(FOREIGN="\n".join(str(path) for path in foreign),
+                                FOREIGN_UID=str(4242 if os.getuid() != 4242 else 4243))
+            | (env or {}),
+            stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=10)
+
+    def test_a_link_spelled_with_a_trailing_slash_is_checked(self):
+        # #347: `[ -L "link/" ]` is false, so the spelling walk passed a link
+        # someone else owns without looking at it.
+        real = self._private_dir(self.root / "real")
+        link = self.root / "link"
+        link.symlink_to(real, target_is_directory=True)
+        cases = [("trailing slash", str(link) + "/"),
+                 # Controls: the unchanged code refuses these as well.
+                 ("no slash", str(link)),
+                 ("missing child", str(link) + "/team")]
+        for name, request in cases:
+            with self.subTest(name):
+                result = self._prepare_with_foreign(request, link)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f"dev-trio: unsafe log symlink: {link} (", result.stderr)
+                self.assertEqual(list(real.iterdir()), [])
+        with self.subTest("control: the caller's own link"):
+            result = self._prepare_with_foreign(str(link) + "/")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"{real}\n")
+
+    def test_a_link_reached_through_another_link_or_directory_is_checked(self):
+        # #347: an intermediate link or directory is an ancestor of neither
+        # the spelling nor the physical path.
+        other = self._private_dir(self.root / "other")
+        final = self._private_dir(self.root / "final")
+        hop = other / "hop"
+        hop.symlink_to(final, target_is_directory=True)
+        mine = self._private_dir(self.root / "mine")
+        targets = {"absolute": str(hop), "relative": "../other/hop"}
+        for kind, target in targets.items():
+            entry = mine / kind
+            entry.symlink_to(target, target_is_directory=True)
+            for foreign, message in ((hop, "unsafe log symlink"),
+                                     (other, "unsafe log ancestor")):
+                with self.subTest(target=kind, foreign=foreign.name):
+                    result = self._prepare_with_foreign(entry / "team", foreign)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(f"dev-trio: {message}: {foreign} (", result.stderr)
+                    self.assertFalse((final / "team").exists())
+            with self.subTest(target=kind, foreign="none"):
+                result = self._prepare_with_foreign(entry / "team")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"{final}/team\n")
+                (final / "team").rmdir()
+        # What follows a link inside another link's target is walked too:
+        # "x" is entered and left, so it is on neither the spelling nor the
+        # physical path.
+        passed = self._private_dir(final / "x")
+        deeper = mine / "deeper"
+        deeper.symlink_to("../other/hop/x/..", target_is_directory=True)
+        result = self._prepare_with_foreign(deeper / "team", passed)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(f"dev-trio: unsafe log ancestor: {passed} (", result.stderr)
+        self.assertFalse((final / "team").exists())
+
+    def test_dot_dot_after_a_missing_component_is_refused_before_mkdir(self):
+        # mkdir -p would make "new" and then go into "sub", which no check saw.
+        safe = self._private_dir(self.root / "safe")
+        sub = self._private_dir(safe / "sub")
+        result = self._prepare_with_foreign(f"{safe}/new/../sub/team", sub)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn('".." follows', result.stderr)
+        self.assertFalse((safe / "new").exists())
+        self.assertFalse((sub / "team").exists())
+
+    @unittest.skipIf(os.getuid() == 0, "root ignores the mode bits")
+    def test_dot_dot_after_a_missing_component_is_a_refusal_not_a_mkdir_error(self):
+        # The base reached mkdir here and returned 3; the refusal comes first now.
+        safe = self._private_dir(self.root / "read only", 0o500)
+        self.addCleanup(safe.chmod, 0o700)
+        result = self._prepare_with_foreign(f"{safe}/new/../team")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('".." follows', result.stderr)
+
+    def test_a_path_through_something_that_is_not_a_directory_is_refused(self):
+        base = self._private_dir(self.root / "base")
+        (base / "file").write_text("")
+        (base / "dangling").symlink_to(base / "nowhere", target_is_directory=True)
+        loop_a, loop_b = base / "loop a", base / "loop b"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        with self.subTest("control: a sibling in the same directory"):
+            result = self._prepare_with_foreign(base / "ok")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"{base}/ok\n")
+        # The walk's own reason where the walk is what refuses; the others
+        # are refused earlier, by the unchanged `cd -P` of the existing part.
+        not_a_directory = "dev-trio: log path component is not a directory: "   # %q-quoted path follows
+        # On Linux, stat -L of the dangling link fails in the entry check
+        # first; BSD stat -L reports the link itself, so on macOS the walk
+        # reaches the missing target.
+        leads_to_nothing = ("a link in the log path leads to nothing at "
+                            if sys.platform == "darwin" else None)
+        requests = [("file", None), ("file/", not_a_directory), ("file/child", None),
+                    ("dangling", None), ("dangling/", leads_to_nothing),
+                    ("dangling/child", None), ("loop a/team", None)]
+        for request, reason in requests:
+            with self.subTest(request=request):
+                result = self._prepare_with_foreign(f"{base}/{request}")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                if reason:
+                    self.assertIn(reason, result.stderr)
+                self.assertFalse((base / "nowhere").exists())
+        for request, reason in (("file/", not_a_directory), ("dangling/", leads_to_nothing)):
+            with self.subTest(helper=request):
+                result = subprocess.run(
+                    ["bash", str(self.plugin / "lib/ledger-helpers.sh"), "prepare-dir",
+                     f"{base}/{request}"],
+                    env=self.env, stdin=subprocess.DEVNULL, text=True,
+                    capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                if reason:
+                    self.assertIn(reason, result.stderr)
+                self.assertFalse((base / "nowhere").exists())
+
+    def test_a_link_put_where_mkdir_creates_is_checked_after_mkdir(self):
+        # mkdir -p follows a link that appears at a missing name after the
+        # walk. Spelled with a trailing slash, the request's own ancestor
+        # check misses that link, and its target is a safe directory: only the
+        # walk of what mkdir made sees it.
+        logs = self._private_dir(self.root / "logs")
+        elsewhere = self._private_dir(self.root / "elsewhere")
+        request = f"{logs}/new/"
+        insert = f"ln -s {shlex.quote(str(elsewhere))} {shlex.quote(str(logs / 'new'))}"
+        path, _marker = self.mkdir_shim(request, fail=insert)
+        result = self._prepare_with_foreign(request, logs / "new", env=dict(PATH=path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(f"dev-trio: unsafe log symlink: {logs / 'new'} (", result.stderr)
+
+    @unittest.skipIf(os.getuid() == 0, "root ignores the mode bits")
+    def test_dot_dot_out_of_a_directory_without_search_permission_is_refused(self):
+        safe = self._private_dir(self.root / "safe")
+        self._private_dir(safe / "locked", 0o600)
+        self.addCleanup((safe / "locked").chmod, 0o700)
+        result = self._prepare_with_foreign(f"{safe}/locked/../new")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((safe / "new").exists())
+
+    def _nameless_id_shim(self):
+        shim_dir = self.root / "nameless id"
+        shim_dir.mkdir()
+        shim = shim_dir / "id"
+        shim.write_text("#!/bin/sh\n"
+                        "case \"$1\" in -un|-gn) exit 1 ;; esac\n"
+                        "exec /usr/bin/id \"$@\"\n")
+        shim.chmod(0o755)
+        return dict(PATH=f"{shim_dir}:{self.env['PATH']}")
+
+    def test_a_caller_with_no_account_name_needs_one_only_on_macos(self):
+        # #347: only the macOS ACL check reads the caller's name.
+        logs = self._private_dir(self.root / "logs")
+        result = self._prepare_with_foreign(logs / "team", env=self._nameless_id_shim())
+        if sys.platform == "darwin":
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("cannot identify caller", result.stderr)
+            self.assertFalse((logs / "team").exists())
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"{logs}/team\n")
+
+    def test_a_new_name_ending_in_a_newline_is_refused_before_mkdir(self):
+        logs = self._private_dir(self.root / "logs")
+        callers = {"named": {}}
+        if sys.platform != "darwin":
+            # On macOS a nameless caller is refused for the name first (above).
+            callers["nameless"] = self._nameless_id_shim()
+        for caller, env in callers.items():
+            for request in (logs / "team\n", f"{logs}/team\n/", f"{logs}/team\n/."):
+                with self.subTest(caller=caller, request=str(request)):
+                    result = self._prepare_with_foreign(request, env=env)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, self._newline_refusal(logs / "team\n"))
+                    self.assertFalse((logs / "team\n").exists())
+
+    @unittest.skipIf(os.getuid() == 0, "root ignores the mode bits")
+    def test_a_new_name_ending_in_a_newline_is_a_refusal_not_a_mkdir_error(self):
+        # The base reached mkdir under a read-only parent and returned 3.
+        logs = self._private_dir(self.root / "read only", 0o500)
+        self.addCleanup(logs.chmod, 0o700)
+        result = self._prepare_with_foreign(logs / "team\n")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr, self._newline_refusal(logs / "team\n"))
+
+    def _walk(self, request, path_prefix=None):
+        env = dict(self.env)
+        if path_prefix:
+            env["PATH"] = f"{path_prefix}:{env['PATH']}"
+        return subprocess.run(
+            ["bash", "-c", 'set -eu; . "$1"; ' + self.FOREIGN_SHIM +
+             '_dev_trio_walk_log_path "$2" "$(id -u)" -1 ""; '
+             'printf "%s|%s\\n" "$walk_dir" "$walk_rest"',
+             "_", str(self.plugin / "lib/host.sh"), str(request)],
+            env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=10)
+
+    def test_the_walk_under_set_eu(self):
+        base = self._private_dir(self.root / "walk")
+        sub = self._private_dir(base / "sub")
+        (base / "relative").symlink_to("sub", target_is_directory=True)
+        (base / "absolute").symlink_to(sub, target_is_directory=True)
+        cases = [("/", "/|"),
+                 (str(base), f"{base}|"),
+                 (f"{base}//new/./more/", f"{base}|new/more"),
+                 (f"{base}/relative/new", f"{sub}|new"),
+                 (f"{base}/absolute/", f"{sub}|"),
+                 (f"{base}/sub/../relative/./", f"{sub}|")]
+        for request, expected in cases:
+            with self.subTest(request=request):
+                result = self._walk(request)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected + "\n")
+        shim_dir = self.root / "failing readlink"
+        shim_dir.mkdir()
+        # It prints a target, so only its exit status says it failed.
+        (shim_dir / "readlink").write_text("#!/bin/sh\nprintf sub\nexit 1\n")
+        (shim_dir / "readlink").chmod(0o755)
+        with self.subTest("readlink fails"):
+            result = self._walk(f"{base}/relative/new", path_prefix=shim_dir)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+        # A link to "." keeps each lookup short, so only the walk's own bound
+        # (40, as review_ledger.py's) is reached.
+        (base / "dot").symlink_to(".", target_is_directory=True)
+        with self.subTest("40 links"):
+            result = self._walk(str(base) + "/dot" * 40)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"{base}|\n")
+        with self.subTest("41 links"):
+            result = self._walk(str(base) + "/dot" * 41)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("dev-trio: more than 40 links in the log path at ", result.stderr)
+
+    @unittest.skipUnless(os.getuid() == 0, "only root can give a link another owner")
+    def test_a_link_someone_else_owns_is_refused_however_it_is_spelled(self):
+        cases = [(hops, slash) for hops in ("direct", "two hops") for slash in ("", "/")]
+        for number, (hops, slash) in enumerate(cases):
+            with self.subTest(hops=hops, slash=slash):
+                real = self._private_dir(self.root / ("real %d" % number))
+                mine = self._private_dir(self.root / ("mine %d" % number))
+                if hops == "direct":
+                    link = mine / "link"
+                    link.symlink_to(real, target_is_directory=True)
+                    os.lchown(link, 65534, -1)
+                    foreign = link
+                else:
+                    foreign = mine / "l2"
+                    foreign.symlink_to(real, target_is_directory=True)
+                    os.lchown(foreign, 65534, -1)
+                    link = mine / "l1"
+                    link.symlink_to(foreign, target_is_directory=True)
+                result = self._prepare_log_dir(str(link) + slash)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"dev-trio: unsafe log symlink: {foreign} (", result.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.getuid() == 0,
+                         "only root can run as a uid with no account")
+    def test_a_uid_with_no_account_gets_a_log_directory_on_linux(self):
+        import pwd
+        taken = {entry.pw_uid for entry in pwd.getpwall()}
+        nameless = next(uid for uid in range(4242, 65534) if uid not in taken)
+        logs = self._private_dir(self.root / "logs")
+        os.chown(logs, nameless, -1)
+        os.chmod(self.root, 0o755)
+        result = subprocess.run(
+            ["bash", "-c", '. "$1"; dev_trio_prepare_log_dir "$2"', "_",
+             str(self.plugin / "lib/host.sh"), str(logs / "team")],
+            env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True,
+            timeout=10, user=nameless)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{logs}/team\n")
 
     def test_macos_private_group_requires_exclusive_enumerated_membership(self):
         shim_dir = self.root / "account shims"
@@ -2782,7 +3099,10 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = self.sent_prompt()
         self.assertNotIn("\n<workspace_snapshot>\n", prompt)
-        self.assertLess(elapsed, 4.0, f"hang timeout took {elapsed}s instead of timing out promptly")
+        # The shim sleeps 15 s, so a wrapper that waited for git takes at least
+        # that long. elapsed is the whole wrapper call, so the bound also
+        # leaves room for the wrapper's own work on a loaded runner (#360).
+        self.assertLess(elapsed, 10.0, f"hang timeout took {elapsed}s instead of timing out promptly")
 
     def test_agy_reviewer_case_insensitive_and_env_directory_excluded_from_diff(self):
         self._init_git_workspace()
@@ -4335,7 +4655,10 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = self.sent_prompt()
         self.assertNotIn("\n<workspace_snapshot>\n", prompt)
-        self.assertLess(elapsed, 4.0, f"probe timeout took {elapsed}s instead of timing out promptly")
+        # The shim sleeps 15 s, so a wrapper that waited for git takes at least
+        # that long. elapsed is the whole wrapper call, so the bound also
+        # leaves room for the wrapper's own work on a loaded runner (#360).
+        self.assertLess(elapsed, 10.0, f"probe timeout took {elapsed}s instead of timing out promptly")
 
     def test_agy_reviewer_root_fallback_from_subdirectory_skips_snapshot(self):
         self._init_git_workspace()

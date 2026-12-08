@@ -42,6 +42,9 @@ class SpecForgeCase(unittest.TestCase):
             "SPEC_TRIO_BIN": str(ROOT / "spec-trio/bin"),
             "DEBATE_CONDUCTOR_BIN": str(ROOT / "debate-conductor/bin"),
             "LANG": "C.UTF-8",
+            # The fixture commit must not pick up the system git config (#315).
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
         }
         self.decision = self.tmp / "design-decision.md"
         shutil.copy(VALID / "decision.md", self.decision)

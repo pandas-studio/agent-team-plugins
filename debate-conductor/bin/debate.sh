@@ -761,18 +761,56 @@ scheduled_uses() {
   return 1
 }
 
+# Each role is handed the command value checked here, not left to resolve it
+# again (#353): a role starts with this script's environment, where a name the
+# caller exported may since hold this script's value (CONVERGED, emptied above)
+# or one it exports itself (DEBATE_ROLE_LOG_DIR), and the models config may have
+# changed. One value per role and model; empty until checked.
+CHECKED_GEN_PRIMARY_GEN=""
+CHECKED_GEN_PRIMARY_CRIT=""
+CHECKED_CRIT_PRIMARY_CRIT=""
+CHECKED_CRIT_PRIMARY_GEN=""
+# preflight_cli ROLE MODEL OVERRIDE: debate_conductor_check_cli, keeping the
+# value it checked. The override is the role's legacy *_CLI, as before.
+preflight_cli() {
+  local bin
+  # The host first, as debate_conductor_check_cli reads it before resolving.
+  debate_conductor_host >/dev/null || return $?
+  bin="$(REGISTRY_CMD_OVERRIDE="$3" registry_resolve_command "$2")" || return $?
+  REGISTRY_CMD_OVERRIDE="$3" debate_conductor_check_cli "$2" "$bin" || return $?
+  # Model ids compared with test's `=`, which nocasematch does not change (a
+  # `case` would make `alpha` and `ALPHA` one model).
+  if [ "$1" = gen ] && [ "$2" = "$PRIMARY_GEN" ]; then CHECKED_GEN_PRIMARY_GEN="$bin"
+  elif [ "$1" = gen ] && [ "$2" = "$PRIMARY_CRIT" ]; then CHECKED_GEN_PRIMARY_CRIT="$bin"
+  elif [ "$1" = crit ] && [ "$2" = "$PRIMARY_CRIT" ]; then CHECKED_CRIT_PRIMARY_CRIT="$bin"
+  elif [ "$1" = crit ] && [ "$2" = "$PRIMARY_GEN" ]; then CHECKED_CRIT_PRIMARY_GEN="$bin"
+  fi
+}
+# checked_cli ROLE MODEL: set ROUND_CLI to the value the preflight checked.
+# Every pair a round uses is checked above (scheduled_uses covers a whole
+# rotation cycle), so an empty one is this script's error: nothing is started.
+checked_cli() {
+  ROUND_CLI=""
+  if [ "$1" = gen ] && [ "$2" = "$PRIMARY_GEN" ]; then ROUND_CLI="$CHECKED_GEN_PRIMARY_GEN"
+  elif [ "$1" = gen ] && [ "$2" = "$PRIMARY_CRIT" ]; then ROUND_CLI="$CHECKED_GEN_PRIMARY_CRIT"
+  elif [ "$1" = crit ] && [ "$2" = "$PRIMARY_CRIT" ]; then ROUND_CLI="$CHECKED_CRIT_PRIMARY_CRIT"
+  elif [ "$1" = crit ] && [ "$2" = "$PRIMARY_GEN" ]; then ROUND_CLI="$CHECKED_CRIT_PRIMARY_GEN"
+  fi
+  [ -n "$ROUND_CLI" ] || { echo "debate: no checked CLI for role $1, model $2; nothing was started" >&2; exit 1; }
+}
+
 if scheduled_uses gen "$PRIMARY_GEN"; then
-  REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_conductor_check_cli "$PRIMARY_GEN" || exit $?
+  preflight_cli gen "$PRIMARY_GEN" "${GENERATOR_CLI:-}" || exit $?
 fi
 if scheduled_uses crit "$PRIMARY_CRIT"; then
-  REGISTRY_CMD_OVERRIDE="${CRITIC_CLI:-}" debate_conductor_check_cli "$PRIMARY_CRIT" || exit $?
+  preflight_cli crit "$PRIMARY_CRIT" "${CRITIC_CLI:-}" || exit $?
 fi
 if [ "$ROTATE" = "1" ]; then
   if scheduled_uses gen "$PRIMARY_CRIT"; then
-    REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_conductor_check_cli "$PRIMARY_CRIT" || exit $?
+    preflight_cli gen "$PRIMARY_CRIT" "${GENERATOR_CLI:-}" || exit $?
   fi
   if scheduled_uses crit "$PRIMARY_GEN"; then
-    REGISTRY_CMD_OVERRIDE="${CRITIC_CLI:-}" debate_conductor_check_cli "$PRIMARY_GEN" || exit $?
+    preflight_cli crit "$PRIMARY_GEN" "${CRITIC_CLI:-}" || exit $?
   fi
 fi
 
@@ -1287,13 +1325,14 @@ trap 'on_signal HUP 129' HUP
 # Always forward the resolved per-round model to the role dispatcher; ask-*.sh
 # validate it against the registry. (Previously --model was elided for the
 # built-in default, which only held while the defaults were literally agy/codex.)
-gen_args()  { printf -- "--model %s" "$1"; }
-crit_args() { printf -- "--model %s" "$1"; }
+# One quoted argument: a model id may hold a space or a glob character, and a
+# split id would make the role run another model than the one checked (#353).
 
 for r in $(round_range "$START_ROUND" "$END_ROUND"); do
   if [ $((r % 2)) -eq 1 ]; then
     GEN_MODEL=$(round_model "$r" gen)
     OUT=$(round_file "$r" gen "$GEN_MODEL")
+    checked_cli gen "$GEN_MODEL"
     begin_attempt "$r" gen "$GEN_MODEL" "$OUT"
     if [ -n "$RESUME_NOTE" ]; then
       echo "$RESUME_NOTE" >&2
@@ -1302,20 +1341,19 @@ for r in $(round_range "$START_ROUND" "$END_ROUND"); do
     print_header "$r" "Generator" "$GEN_MODEL"
     # Each attempt reads /dev/null, not debate.sh's stdin: the wrappers take any
     # non-terminal stdin as context, and an inherited open pipe would hang them.
-    # shellcheck disable=SC2046  # word-splitting on gen_args output is intentional
     if [ "$r" -eq 1 ]; then
       if [ -n "$CONTEXT_BLOCK" ]; then
         (
           {
             print_marker "$r" gen "$GEN_MODEL"
-            echo "$CONTEXT_BLOCK" | "$SCRIPT_DIR/../lib/ask-generator.sh" $(gen_args "$GEN_MODEL") "Topic: $TOPIC. Produce an initial substantive draft."
+            echo "$CONTEXT_BLOCK" | "$SCRIPT_DIR/../lib/ask-generator.sh" --model "$GEN_MODEL" --checked-cli "$ROUND_CLI" "Topic: $TOPIC. Produce an initial substantive draft."
           } | strip_stream_controls | tee "$OUT" | tee -a "$DEBATE_DIR/stream-gen.log"
         ) </dev/null &
       else
         (
           {
             print_marker "$r" gen "$GEN_MODEL"
-            "$SCRIPT_DIR/../lib/ask-generator.sh" $(gen_args "$GEN_MODEL") "Topic: $TOPIC. Produce an initial substantive draft."
+            "$SCRIPT_DIR/../lib/ask-generator.sh" --model "$GEN_MODEL" --checked-cli "$ROUND_CLI" "Topic: $TOPIC. Produce an initial substantive draft."
           } | strip_stream_controls | tee "$OUT" | tee -a "$DEBATE_DIR/stream-gen.log"
         ) </dev/null &
       fi
@@ -1333,7 +1371,7 @@ for r in $(round_range "$START_ROUND" "$END_ROUND"); do
             echo
             echo "## Critic's feedback (round $((r-1)))"
             cat "$PREV_CRIT"
-          } | "$SCRIPT_DIR/../lib/ask-generator.sh" $(gen_args "$GEN_MODEL") "Topic: $TOPIC. Revise your draft, addressing the critic's Blocker and Major findings directly. Quote the critic's claim, then state your response (accept / reject with reason / modify)."
+          } | "$SCRIPT_DIR/../lib/ask-generator.sh" --model "$GEN_MODEL" --checked-cli "$ROUND_CLI" "Topic: $TOPIC. Revise your draft, addressing the critic's Blocker and Major findings directly. Quote the critic's claim, then state your response (accept / reject with reason / modify)."
         } | strip_stream_controls | tee "$OUT" | tee -a "$DEBATE_DIR/stream-gen.log"
       ) </dev/null &
     fi
@@ -1343,15 +1381,15 @@ for r in $(round_range "$START_ROUND" "$END_ROUND"); do
   else
     CRIT_MODEL=$(round_model "$r" crit)
     OUT=$(round_file "$r" crit "$CRIT_MODEL")
+    checked_cli crit "$CRIT_MODEL"
     begin_attempt "$r" crit "$CRIT_MODEL" "$OUT"
     PREV_GEN_MODEL=$(round_model "$((r-1))" gen)
     PREV_GEN=$(round_file "$((r-1))" gen "$PREV_GEN_MODEL")
     print_header "$r" "Critic" "$CRIT_MODEL"
-    # shellcheck disable=SC2046
     (
       {
         print_marker "$r" crit "$CRIT_MODEL"
-        "$SCRIPT_DIR/../lib/ask-critic.sh" $(crit_args "$CRIT_MODEL") --with-research "$PREV_GEN" "Topic: $TOPIC. Critique the latest Generator draft adversarially. Focus on weaknesses, missed cases, and better alternatives."
+        "$SCRIPT_DIR/../lib/ask-critic.sh" --model "$CRIT_MODEL" --checked-cli "$ROUND_CLI" --with-research "$PREV_GEN" "Topic: $TOPIC. Critique the latest Generator draft adversarially. Focus on weaknesses, missed cases, and better alternatives."
       } | strip_stream_controls | tee "$OUT" | tee -a "$DEBATE_DIR/stream-crit.log"
     ) </dev/null &
     wait_attempt "$!"

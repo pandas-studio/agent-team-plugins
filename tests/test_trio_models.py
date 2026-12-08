@@ -9,12 +9,15 @@ import sys
 import tempfile
 import unittest
 
+import git_isolation
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class TrioModelsTest(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         self.temp = tempfile.TemporaryDirectory(prefix="trio-models-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import git_isolation
 import test_dev_trio_hosts as hosts
 
 REPO = Path(__file__).resolve().parents[1]
@@ -189,12 +190,14 @@ def summary_doc(result=None, stem=STEM, log_root="/var/log/fixture", model="code
 
 class LedgerCase(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         temporary = tempfile.TemporaryDirectory(prefix="review ledger ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.ledger = self.root / "the ledger"
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("DEV_TRIO_", "AGENT_TEAM", "GIT_", "MANIFEST_"))}
+        self.env.update(git_isolation.ENV)
         self.counter = 0
 
     def run_ledger(self, *args, cwd=None, env=None, prefix=()):
@@ -308,8 +311,8 @@ class LedgerCase(unittest.TestCase):
 class RecordTests(LedgerCase):
     def test_the_real_wrappers_summary_is_recorded(self):
         wrapper = hosts.HostTests("test_native_windows_shells_are_refused_with_wsl_hint")
-        wrapper.setUp()
         self.addCleanup(wrapper.doCleanups)
+        wrapper.setUp()
         parent = self.root / "parent manifest.json"
         parent.write_text('{"roles": [], "inputs": []}')
         runs = (("SHIP", {}),
@@ -1701,8 +1704,9 @@ class TailCreationTests(LedgerCase):
                 self.ledger.rmdir()
 
     @unittest.skipUnless(sys.platform.startswith("linux") and os.getuid() == 0,
-                         "only root can run as a uid with no account")
-    def test_a_caller_with_no_account_name_creates_nothing(self):
+                         "only root can run as a uid with no account, and Linux needs no name")
+    def test_a_caller_with_no_account_name_can_open_on_linux(self):
+        # The wrappers' helper reads no name on Linux either (#347).
         import pwd
         taken = {entry.pw_uid for entry in pwd.getpwall()}
         nameless = next(uid for uid in range(4242, 65534) if uid not in taken)
@@ -1712,9 +1716,9 @@ class TailCreationTests(LedgerCase):
             [str(SHIM), "open", "gate", "--ledger-dir", str(self.ledger)],
             cwd=self.root, env=self.env, capture_output=True, text=True,
             timeout=60, user=nameless)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("cannot identify caller", result.stderr)
-        self.assertFalse(self.inserted.exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ledger.is_dir())
+        self.assertEqual(self.ledger.stat().st_uid, nameless)
 
 
 class SearchFlagTests(LedgerCase):

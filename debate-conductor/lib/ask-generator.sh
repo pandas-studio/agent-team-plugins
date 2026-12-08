@@ -12,6 +12,10 @@
 # Output goes to stdout AND $LOG_DIR/gen-<timestamp>.log
 # Log location: $DEBATE_LOG_DIR (default: $PWD/.debate-conductor/log) / $TEAM /
 # unless DEBATE_ROLE_LOG_DIR names the directory, as debate.sh does for its runs.
+# --checked-cli <command> is debate.sh's, not for direct use: the command value
+# its preflight resolved and checked for this role and model. Given, it is
+# what runs; this script's own environment copy, GENERATOR_CLI and the models
+# config are not consulted for it (#353).
 set -euo pipefail
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
@@ -107,8 +111,15 @@ LOG_BASE="${DEBATE_LOG_DIR:-$PWD/.debate-conductor/log}"
 LOG_DIR="${DEBATE_ROLE_LOG_DIR:-$LOG_BASE/$TEAM}"
 
 MODEL_OPT=""
+CHECKED_CLI=""
+CHECKED_CLI_SEEN=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --checked-cli)
+      [ "$CHECKED_CLI_SEEN" = 0 ] || { echo "ask-generator: --checked-cli given twice" >&2; exit 2; }
+      [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ask-generator: --checked-cli requires a command" >&2; exit 2; }
+      CHECKED_CLI="$2"; CHECKED_CLI_SEEN=1; shift 2
+      ;;
     --model|-m)
       [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "ask-generator: $1 requires a model id" >&2; exit 2; }
       MODEL_OPT="$2"; shift 2
@@ -170,13 +181,23 @@ else
   case $? in 1) ;; *) exit 2 ;; esac
 fi
 
-REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_conductor_check_cli "$MODEL" || exit $?
+# The binary: what debate.sh's preflight checked, or else what the registry
+# resolves with the role's legacy override. Written out at both calls, not as a
+# function: the registry runs a bare command name as a shell function first.
+if [ -n "$CHECKED_CLI" ]; then
+  debate_conductor_with_cli "$CHECKED_CLI" debate_conductor_check_cli "$MODEL" || exit $?
+else
+  REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_conductor_check_cli "$MODEL" || exit $?
+fi
 
 mkdir -p "$LOG_DIR"
 # PID suffix avoids log collisions when two same-role rounds run within the
 # same second (BSD `date` has no sub-second precision).
 TS="$(date +%Y%m%d-%H%M%S)-$$"
 LOG="$LOG_DIR/gen-$TS.log"
+# The role log is a new file (umask 077), created before the link below names it
+# and written through fd 8 from then on, never reopened by name (#271).
+debate_open_role_log "$LOG" || exit 2
 # Only a link is replaced: anything else at this name is somebody's file, and
 # the monitor hint below then names this run's own log instead.
 MONITOR="$LOG_DIR/latest-gen.log"
@@ -197,19 +218,27 @@ fi
     echo "$STDIN_CONTEXT"
   fi
   echo "=== RESPONSE ==="
-} > "$LOG"
+} >>/dev/fd/8
 
 echo "[ask-generator] running ($MODEL) — monitor: tail -F $MONITOR" >&2
-# Only answer bytes go to stdout and the ordinary role log.
+# Only answer bytes go to stdout and the ordinary role log. Every write to
+# the log appends through /dev/fd/8 — a dup of fd 8 on Darwin, the same open
+# file reached through /proc on Linux — so the order holds on both; the
+# model gets no descriptor on the log.
 RAW_LOG=""
 [ "${DEBATE_RAW_LOG:-0}" != 1 ] || RAW_LOG="$LOG_DIR/gen-$TS.raw.log"
 set +e
-REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" | tee -a "$LOG"
-STATUSES=("${PIPESTATUS[@]}")
+if [ -n "$CHECKED_CLI" ]; then
+  debate_conductor_with_cli "$CHECKED_CLI" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" 8>&- | tee -a /dev/fd/8
+  STATUSES=("${PIPESTATUS[@]}")
+else
+  REGISTRY_CMD_OVERRIDE="${GENERATOR_CLI:-}" debate_run_answer "$MODEL" "$PROMPT" "$RAW_LOG" 8>&- | tee -a /dev/fd/8
+  STATUSES=("${PIPESTATUS[@]}")
+fi
 set -e
 RC=${STATUSES[0]}
 if [ "$RC" -eq 0 ] && [ "${STATUSES[1]}" -ne 0 ]; then RC=6; fi
-if ! printf '\n=== END (rc=%d) ===\n' "$RC" >> "$LOG"; then
+if ! printf '\n=== END (rc=%d) ===\n' "$RC" >>/dev/fd/8; then
   [ "$RC" -ne 0 ] || RC=6
 fi
 echo "(log: $LOG, rc=$RC, model=$MODEL)" >&2
