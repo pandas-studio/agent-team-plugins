@@ -786,8 +786,8 @@ sys.exit({rc!r})
         python = shlex.quote(sys.executable)
 
         def tmux_failing(pattern):
-            # A whole argument, not a substring of the socket path in `-S <path>`.
-            self.tool("tmux", f'case " $* " in *" {pattern} "*) exit 1 ;; esac\n'
+            # Compare each argument whole, so the socket path in `-S <path>` cannot match.
+            self.tool("tmux", f'for a in "$@"; do [ "$a" = {shlex.quote(pattern)} ] && exit 1; done\n'
                       f'exec {python} {fake} "$@"\n')
 
         def window_option(ctx, name, value):
