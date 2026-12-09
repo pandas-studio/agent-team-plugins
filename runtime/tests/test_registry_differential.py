@@ -261,6 +261,130 @@ def test_empty_args_with_each_prefix(bash, tmp_path, workspace, cli_log, argv):
     assert _recorded(out) == argv
 
 
+# ---- a command named like a shell function -----------------------------------
+
+# Tools registry.sh and the recorder need; no stdbuf or gnustdbuf, so registry.sh
+# starts the CLI itself rather than through stdbuf's execvp (which never sees a
+# shell function).
+TOOLS = ("jq", "bash", "sh", "env", "cat", "wc", "tr", "sed", "head", "awk", "iconv",
+         "mktemp", "rm", "dirname", "basename", "printf")
+# A function registry.sh itself defines.
+COLLIDING = "registry_resolve_command"
+
+
+def _tools_path(tmp_path: Path) -> Path:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in TOOLS:
+        found = shutil.which(name)
+        if found:
+            (tools / name).symlink_to(os.path.abspath(found))
+    return tools
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("via, args", [("stdin", ["-p"]), ("argv", ["{prompt}"])])
+def test_a_command_named_like_a_registry_function_runs_the_executable(bash, via, args, tmp_path, isolated):
+    """A bare command equal to a function name starts the executable on PATH, on both (#370)."""
+    tools = _tools_path(tmp_path)
+    clis = tmp_path / "clis"
+    clis.mkdir()
+    recorder = clis / COLLIDING
+    recorder.write_text(RECORDER)
+    recorder.chmod(0o755)
+    search = f"{clis}{os.pathsep}{tools}"
+    config = tmp_path / "models.json"
+    config.write_text(json.dumps({"models": {"m": {"command": COLLIDING, "prompt_via": via, "args": args}},
+                                  "roles": {ROLE: "m"}}))
+    expected = ["-p"] if via == "stdin" else [PROMPT]
+
+    def bash_run(out: Path) -> subprocess.CompletedProcess:
+        script = 'set -uo pipefail; . "$1"; registry_run m "$PROMPT" </dev/null; echo "rc=$?"'
+        env = _bash_env(tmp_path, AGENT_TEAM_MODELS_CONFIG=str(config), REC_OUT=str(out), PROMPT=PROMPT)
+        env["PATH"] = search
+        return subprocess.run([bash, "-c", script, "_", str(REGISTRY_SH)], capture_output=True, text=True,
+                              check=False, env=env)
+
+    bash_out = tmp_path / "bash.argv"
+    completed = bash_run(bash_out)
+    assert completed.stdout.splitlines()[-1:] == ["rc=0"], completed.stdout + completed.stderr
+    assert bash_out.exists(), "registry.sh ran its own function, not the executable: " + completed.stdout
+    assert _recorded(bash_out) == expected
+
+    runtime_out = tmp_path / "runtime.argv"
+    isolated.setenv("PATH", search)
+    isolated.setenv("REC_OUT", str(runtime_out))
+    RoleRunner(ModelRegistry(config)).run(ROLE, PROMPT, tmp_path)
+    assert _recorded(runtime_out) == expected
+
+    # No executable of that name: neither side runs the function.
+    recorder.unlink()
+    missing = bash_run(tmp_path / "missing.argv")
+    assert missing.stdout.splitlines() == ["rc=127"], missing.stdout + missing.stderr
+    with pytest.raises(RegistryError, match="not found"):
+        RoleRunner(ModelRegistry(config)).run(ROLE, PROMPT, tmp_path)
+
+
+COMMAND_PATH = r'''
+. "$1"
+registry_resolve_command() { :; }
+noexec370() { :; }
+for name in registry_resolve_command noexec370 plain370 dir370 : '' -x370; do
+  printf '%s rc=' "$name"; out="$(registry_command_path "$name")"; printf '%s out=%s\n' "$?" "${out##*/}"
+done
+plain370 >/dev/null                       # hashes first/plain370
+mv "$2/first/plain370" "$2/first/plain370.off"
+printf 'stale rc='; out="$(registry_command_path plain370)"; printf '%s out=%s\n' "$?" "${out#"$2"/}"
+set +h                                 # hashing off: hash -r fails, the lookup does not
+printf 'nohash rc='; out="$(registry_command_path plain370)"; printf '%s out=%s\n' "$?" "${out#"$2"/}"
+# Strict mode with an inherited ERR trap that prints: a miss stays a miss (the
+# trap's own output, from this caller's failed call, is not looked at here).
+set -eEuo pipefail
+trap 'echo /bin/sh' ERR
+rc=0; registry_command_path missing370 >/dev/null || rc=$?
+printf 'strict rc=%s\n' "$rc"
+if registry_command_path missing370 >/dev/null; then echo 'strict-if found'; else echo 'strict-if missing'; fi
+'''
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_registry_command_path_finds_only_an_executable_file_on_path(bash, tmp_path):
+    """Functions, builtins, non-executable files and directories are not commands (#370).
+
+    `:` is a builtin with no executable of that name; `-x370` is not read as an option.
+    """
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    for directory in (first, second):
+        plain370 = directory / "plain370"
+        plain370.write_text("#!/bin/sh\n:\n")
+        plain370.chmod(0o755)
+    (first / "noexec370").write_text("not executable\n")
+    (first / "dir370").mkdir()
+    dash = first / "-x370"
+    dash.write_text("#!/bin/sh\n:\n")
+    dash.chmod(0o755)
+    env = _bash_env(tmp_path)
+    env["PATH"] = f"{first}{os.pathsep}{second}{os.pathsep}{env['PATH']}"
+    completed = subprocess.run([bash, "-c", COMMAND_PATH, "_", str(REGISTRY_SH), str(tmp_path)],
+                               capture_output=True, text=True, check=True, env=env)
+    assert completed.stdout.splitlines() == [
+        "registry_resolve_command rc=1 out=",
+        "noexec370 rc=1 out=",
+        "plain370 rc=0 out=plain370",
+        "dir370 rc=1 out=",
+        ": rc=1 out=",
+        " rc=1 out=",
+        "-x370 rc=0 out=-x370",
+        "stale rc=0 out=second/plain370",
+        "nohash rc=0 out=second/plain370",
+        "strict rc=1",
+        "strict-if missing",
+    ], completed.stderr
+    assert completed.stderr == ""
+
+
 # ---- lone surrogates ----------------------------------------------------------
 
 # Definitions with a lone high surrogate escape, which jq cannot parse: registry.sh

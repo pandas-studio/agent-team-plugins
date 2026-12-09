@@ -1996,6 +1996,40 @@ exit 0
                 self.assertEqual(calls[0][-1], fresh[0][-1])
                 self.assert_ran_model(model)
 
+    def test_a_bare_codex_command_runs_the_executable_not_a_function_of_that_name(self):
+        """#370: with no usable stdbuf the wrapper starts the CLI itself, which must
+        not run a shell function named like the command (here one the caller exported)."""
+        # PATH is one directory linking every command the host PATH offers, first
+        # match wins, except stdbuf and gnustdbuf: the call must be unbuffered.
+        bin_dir = self.root / "bin370"
+        bin_dir.mkdir()
+        (bin_dir / "codex").symlink_to(self.stub)
+        for entry in self.env["PATH"].split(os.pathsep):
+            try:
+                # A relative entry, a missing directory, or one that cannot be listed (mode 0111).
+                names = sorted(os.listdir(entry)) if os.path.isabs(entry) else []
+            except OSError:
+                continue
+            for name in names:
+                target = os.path.join(entry, name)
+                link = bin_dir / name
+                if (name in ("stdbuf", "gnustdbuf") or os.path.lexists(link)
+                        or not os.path.isfile(target) or not os.access(target, os.X_OK)):
+                    continue
+                link.symlink_to(target)
+        self.assertIsNone(shutil.which("stdbuf", path=str(bin_dir)))
+        env = {"PATH": str(bin_dir), "CODEX_CLI": "codex",
+               "BASH_FUNC_codex%%": "() { echo FUNCTION-RAN >&2; return 9; }"}
+        for label, args in (("fresh", ()), ("resume", ("--resume-session", self.RESUME_ID))):
+            with self.subTest(call=label):
+                self.reset_run_state()
+                result = self.run_cli("ask-reviewer.sh", *args, "resume focus", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("FUNCTION-RAN", result.stdout + result.stderr)
+                calls = self.recorded()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][:2], ["exec", "resume"] if args else ["exec", "--skip-git-repo-check"])
+
     def test_resume_session_is_recorded_in_the_log_run_metadata_and_manifest(self):
         result = self.run_cli("ask-reviewer.sh", "resume focus", "--resume-session", self.RESUME_ID)
         self.assertEqual(result.returncode, 0, result.stderr)

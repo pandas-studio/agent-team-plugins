@@ -38,7 +38,8 @@ dev_trio_check_cli() {
   host="$(dev_trio_host)" || return $?
   [ "$host" = codex ] || return 0
   bin="$(registry_resolve_command "$model")" || return $?
-  if ! command -v "$bin" >/dev/null 2>&1; then
+  # An executable file on PATH, not a shell function of that name (#370).
+  if ! registry_command_path "$bin" >/dev/null; then
     echo "dev-trio: CLI not found: $bin (model=$model)" >&2
     return 2
   fi
@@ -46,7 +47,7 @@ dev_trio_check_cli() {
     claude:*|claude-write:*|*:claude|*:claude.exe) ;;
     *) return 0 ;;
   esac
-  out="$("$bin" auth status --json 2>/dev/null)" || rc=$?
+  out="$(command -- "$bin" auth status --json 2>/dev/null)" || rc=$?
   if [ "$rc" -eq 0 ] && printf '%s' "$out" |
        jq -se 'length == 1 and (.[0] | type) == "object" and .[0].loggedIn == true' >/dev/null 2>&1; then
     return 0

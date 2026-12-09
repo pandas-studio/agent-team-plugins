@@ -255,7 +255,7 @@ cmd_doctor() {
 
   echo
   echo "2. Models"
-  local id cmd why ids=""
+  local id cmd path why ids=""
   if ! ids="$(registry_list_model_ids 2>/dev/null)"; then
     echo "  [FAIL] models cannot be listed while the config is malformed"; failed=1
   fi
@@ -269,8 +269,9 @@ cmd_doctor() {
     if [ -z "$cmd" ]; then
       echo "  [FAIL] $id has no resolvable command"; failed=1; continue
     fi
-    if command -v "$cmd" >/dev/null 2>&1; then
-      echo "  [ok]   $id -> $cmd ($(command -v "$cmd"))"
+    # An executable file on PATH, not a shell function of that name (#370).
+    if path="$(registry_command_path "$cmd")"; then
+      echo "  [ok]   $id -> $cmd ($path)"
     else
       echo "  [warn] $id -> $cmd (not on PATH; set its env override or install it)"
     fi

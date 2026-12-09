@@ -545,6 +545,25 @@ registry_env_value() {
   printf '%s' "${!1-}"
 }
 
+# registry_command_path <command>
+#   Print the executable file a command value names, and return 0; return 1
+#   with no output when there is none. PATH only: a shell function or builtin
+#   of that name does not count, as `command -v` would let it (#370). The hash
+#   table is cleared in the subshell first, so a path cached earlier and gone
+#   since does not answer for a later one on PATH. A regular file with execute
+#   permission only; the runtime's shutil.which accepts any executable path for
+#   a bare name (a FIFO, say). A check, never what starts the command. No
+#   local: the positional parameter holds the result (see _registry_run_as on
+#   locals). `hash -r` fails when hashing is off (set +h); then there is no
+#   table to clear. A miss is handled inside the substitution: a failing
+#   command there would run an inherited ERR trap (set -E), whose output would
+#   read as the result.
+registry_command_path() {
+  set -- "$({ hash -r 2>/dev/null || :; }; type -P -- "$1" || :)"
+  [ -n "$1" ] && [ -f "$1" ] && [ -x "$1" ] || return 1
+  printf '%s\n' "$1"
+}
+
 # registry_resolve_command <model-id>
 #   Echo the binary to exec. Honors REGISTRY_CMD_OVERRIDE (caller's legacy
 #   per-role *_CLI override), then the model's env_command, then command.
@@ -790,11 +809,15 @@ _registry_run_as() {
   if [ "$via" = stdin ]; then
     # A here-string, not `printf | cli`: a pipeline writer would wait on a
     # child the CLI leaves holding stdin, and its SIGPIPE would need handling.
+    # Without stdbuf the shell starts the CLI itself, through `command --`: a
+    # bare command named like a function of this shell (a registry_* one, say)
+    # would otherwise run that function (#370). stdbuf's execvp never sees a
+    # function. A builtin of that name still wins over the executable here.
     _registry_pick_stdbuf
     if [ -n "$_REGISTRY_STDBUF" ]; then
       "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
     else
-      "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
+      command -- "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
     fi
     return
   fi
@@ -811,7 +834,7 @@ _registry_run_as() {
   if [ -n "$_REGISTRY_STDBUF" ]; then
     "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"}
   else
-    "$bin" ${argv[@]+"${argv[@]}"}
+    command -- "$bin" ${argv[@]+"${argv[@]}"}
   fi
 }
 
