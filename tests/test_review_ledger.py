@@ -191,6 +191,11 @@ def summary_doc(result=None, stem=STEM, log_root="/var/log/fixture", model="code
 class LedgerCase(unittest.TestCase):
     def setUp(self):
         git_isolation.isolate(self)
+        # The ledger refuses a group- or other-writable ancestor, and fixtures
+        # create their directories with the process umask: under a umask of
+        # 002 (an ordinary Ubuntu user) they would build the very ancestor
+        # the ledger refuses (#364).
+        self.addCleanup(os.umask, os.umask(0o022))
         temporary = tempfile.TemporaryDirectory(prefix="review ledger ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
@@ -320,11 +325,13 @@ class RecordTests(LedgerCase):
                 ("invocation-failed", {"STUB_RC": "137"}),
                 ("SHIP", {"MANIFEST_PARENT_TMP": str(parent)}))
         self.open()
+        result_dir = None
         for number, (expected, env) in enumerate(runs, 1):
             with self.subTest(expected=expected, env=sorted(env)):
                 call = wrapper.run_cli("ask-reviewer.sh", "--summary", "fixture review", **env)
                 self.assertEqual(call.stdout.count("\n"), 1, call.stderr)
                 summary = json.loads(call.stdout)
+                result_dir = Path(summary["paths"]["result"]).parent
                 published = json.loads(Path(summary["paths"]["result"]).read_text())
                 recorded = self.cmd(
                     "record", "--thread", "gate", "--round", str(number), "--summary",
@@ -339,7 +346,8 @@ class RecordTests(LedgerCase):
                 row = [row for row in self.rows(self.cmd("show", "--thread", "gate"))
                        if row[1] == record_id][0]
                 self.assertEqual(row[3], expected)
-        nested = list(Path(summary["paths"]["result"]).parent.glob("*.manifest.json"))
+        self.assertIsNotNone(result_dir, "no run printed a summary")
+        nested = list(result_dir.glob("*.manifest.json"))
         self.assertEqual(len(nested), 3, "the nested run must not have written a manifest")
 
     def test_summaries_the_checks_refuse(self):
