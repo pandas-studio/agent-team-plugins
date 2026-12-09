@@ -535,17 +535,27 @@ case "$2" in
   cleanup)  trap 'stop_attempt; exit 143' TERM
             ( sleep 30 ) <&0 &
             wait_attempt "$!" ;;
-  ignore)   rm -f "$1.ready"
+  ignore)   rm -f "$1.ready" "$1.done"; : > "$1.hold"
+            # The child lives while .hold exists, not for a count of sleeps that
+            # load stretches (#361); 60 s of wall clock ends it if nothing does.
+            # .done is its last act, so it marks an exit of its own.
             ( trap '' TERM; : > "$1.ready"
-              i=0; while [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done ) <&0 &
+              end=$((SECONDS + 60))
+              while [ -f "$1.hold" ] && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
+              : > "$1.done" ) <&0 &
             pid=$!
             i=0
             while [ ! -f "$1.ready" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
             stop_attempt
-            if kill -0 "$pid" 2>/dev/null; then echo "bounded=1"; else echo "bounded=0"; fi
+            # Alive means no exit of its own and still a running job in this
+            # shell's table, which a reaped and reused PID cannot answer for.
+            if [ ! -f "$1.done" ] && attempt_running "$pid"; then echo "bounded=1"; else echo "bounded=0"; fi
             # Reap it here, stderr closed: left to exit, bash may report the
             # killed job ("Killed: 9") into wait57's captured output (#169).
-            { kill -9 "$pid" && wait "$pid"; } 2>/dev/null || true ;;
+            # By job spec, and before .hold goes, so no PID is signalled after
+            # the child could have exited and been reaped.
+            { kill -9 %1 && wait "$pid"; } 2>/dev/null || true
+            rm -f "$1.hold" "$1.ready" "$1.done" ;;
 esac
 WAIT57
 wait57() { /bin/bash "$TMP/wait57.sh" "$TMP/wait57-funcs.sh" "$1" 2>&1; }
@@ -663,9 +673,14 @@ PYWAIT
 #     record_attempt_end and release_lock behind it. Asserted as "stop_attempt
 #     returned before the root did", not as a wall-clock threshold: the budget is
 #     20 sleeps of 0.1 s plus a ps and a grep each, which a loaded runner stretches
-#     — the suite already carries two load-sensitive failures. The child publishes
-#     readiness after installing its TERM-ignore trap, so it cannot be stopped
-#     before the trap exists and fail this for the wrong reason.
+#     (#361: a loaded macOS took ~9.5 s against the root's old ~8.6 s). So the
+#     root's lifetime is not a count of sleeps: it runs while its hold file
+#     exists and the case ends it with SIGKILL after the check. Its 60 s cap is a
+#     fallback; a stop_attempt that reaches it fails this, as the #66 regression
+#     (waiting for the root) does. The child
+#     publishes readiness after installing its TERM-ignore trap, so once the
+#     marker appears it cannot be stopped before the trap exists and fail this
+#     for the wrong reason (the readiness wait gives up after ~10 s).
 assert_eq "$(wait57 ignore)" "bounded=1"
 
 # 4. Model text cannot draw a banner or move text: a quoted marker is dropped,
