@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -35,6 +36,87 @@ LEDGER = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(LEDGER)
 
 STEM = "reviewer-20261128-170455-4242"
+
+# Spelled here, not read from the module under test: O_SEARCH in macOS's
+# <sys/fcntl.h> is O_EXEC (0x40000000) | O_DIRECTORY (0x00100000).
+DARWIN_O_SEARCH = 0x40100000
+O_EXEC_BIT = 0x40000000
+
+# What a python3 selects to open a directory with search permission only (its
+# own constant, else Darwin's value on macOS), and what the kernel answers when
+# it opens argv[1] (mode 0300) and argv[2] (a link to a directory) with it.
+SEARCH_PROBE = (
+    "import errno, json, os, platform, sys\n"
+    "native = getattr(os, 'O_SEARCH', 0) or getattr(os, 'O_PATH', 0)\n"
+    "darwin = sys.platform == 'darwin'\n"
+    "selected = 'native' if native else 'guessed' if darwin else 'none'\n"
+    "flag = native or (%d if darwin else 0)\n"
+    "def outcome(path):\n"
+    "    if not flag:\n"
+    "        return 'no-flag'\n"
+    "    try:\n"
+    "        os.close(os.open(path, flag | os.O_DIRECTORY | os.O_NOFOLLOW))\n"
+    "    except OSError as exc:\n"
+    "        return errno.errorcode.get(exc.errno, str(exc.errno))\n"
+    "    return 'ok'\n"
+    "print(json.dumps({'macos': platform.mac_ver()[0], 'kernel': os.uname().release,\n"
+    "                  'python': sys.version.split()[0], 'executable': sys.executable,\n"
+    "                  'O_SEARCH': hasattr(os, 'O_SEARCH'), 'O_PATH': hasattr(os, 'O_PATH'),\n"
+    "                  'selected': selected, 'search_only': outcome(sys.argv[1]),\n"
+    "                  'symlink': outcome(sys.argv[2])}))\n" % DARWIN_O_SEARCH)
+
+
+# `before` for LedgerCase.child and search_probe: the module loads in a Python
+# with neither constant, as python.org's macOS 3.12.10 is.
+NO_SEARCH_FLAG = (
+    "import os\n"
+    "for name in ('O_SEARCH', 'O_PATH'):\n"
+    "    if hasattr(os, name):\n"
+    "        delattr(os, name)\n")
+
+
+def search_probe(python3, env, search_only, link, before=""):
+    answer = subprocess.run([python3, "-I", "-c", before + SEARCH_PROBE, str(search_only),
+                             str(link)], env=env, capture_output=True, text=True, timeout=60)
+    if answer.returncode != 0:
+        raise AssertionError("the search probe failed: %s" % answer.stderr)
+    return json.loads(answer.stdout)
+
+
+# The flags each open of a directory is expected to carry.
+GUESSED_FLAGS = DARWIN_O_SEARCH | os.O_DIRECTORY | os.O_NOFOLLOW
+READ_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+# A patch for LedgerCase.child, applied last: every open of a directory goes
+# into $OPEN_LOG as one JSON line, with what it answered.
+OPEN_LOG = (
+    "import json\n"
+    "logged_open = os.open\n"
+    "def logging_open(path, flags, *a, dir_fd=None, **k):\n"
+    "    entry = {'name': os.fsdecode(path), 'flags': flags, 'dir_fd': dir_fd}\n"
+    "    try:\n"
+    "        fd = logged_open(path, flags, *a, dir_fd=dir_fd, **k)\n"
+    "    except OSError as exc:\n"
+    "        entry['outcome'] = errno.errorcode.get(exc.errno, str(exc.errno))\n"
+    "        raise\n"
+    "    else:\n"
+    "        entry['outcome'], entry['fd'] = 'ok', fd\n"
+    "        return fd\n"
+    "    finally:\n"
+    "        if flags & os.O_DIRECTORY:\n"
+    "            with open(os.environ['OPEN_LOG'], 'a') as log:\n"
+    "                log.write(json.dumps(entry) + '\\n')\n"
+    "os.open = logging_open\n")
+
+
+def failing_open(code, when):
+    """A patch: os.open raises code for a call whose flags hold any bit of when."""
+    return ("failed_open = os.open\n"
+            "def failing_open(path, flags, *a, **k):\n"
+            "    if flags & %d:\n"
+            "        raise OSError(%d, os.strerror(%d))\n"
+            "    return failed_open(path, flags, *a, **k)\n"
+            "os.open = failing_open\n" % (when, code, code))
 
 
 def load_tests(loader, tests, pattern):
@@ -167,19 +249,50 @@ class LedgerCase(unittest.TestCase):
         return summary_doc(result_doc(verdict="NEEDS-FIX", findings=findings), stem=stem)
 
 
-    def child_command(self, patch, *args):
-        """One ledger command in a Python process whose os is patched first."""
+    def child_command(self, patch, *args, before=""):
+        """One ledger command in a Python process whose os is patched first:
+        `before` runs before the module is loaded, `patch` after."""
         script = (
             "import importlib.util, errno, os, sys, time\n"
+            + before +
             "spec = importlib.util.spec_from_file_location('review_ledger', sys.argv[1])\n"
             "ledger = importlib.util.module_from_spec(spec); spec.loader.exec_module(ledger)\n"
             + patch +
             "sys.exit(ledger.main(sys.argv[2:]))\n")
         return [sys.executable, "-c", script, str(MODULE), *args, "--ledger-dir", str(self.ledger)]
 
-    def child(self, patch, *args):
-        return subprocess.run(self.child_command(patch, *args), cwd=self.root, env=self.env,
-                              capture_output=True, text=True, timeout=60)
+    def child(self, patch, *args, before=""):
+        return subprocess.run(self.child_command(patch, *args, before=before), cwd=self.root,
+                              env=self.env, capture_output=True, text=True, timeout=60)
+
+    def probe_link(self):
+        target = self.root / "probe target"
+        target.mkdir(mode=0o700)
+        link = self.root / "probe link"
+        link.symlink_to(target, target_is_directory=True)
+        return link
+
+    def assert_search_only_result(self, result, parent, facts, outcome=None):
+        """What `open` under a search-only parent gives when its first open of
+        the parent answered outcome (the probe's, unless given)."""
+        outcome = facts["search_only"] if outcome is None else outcome
+        if outcome == "ok":
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(stat.S_IMODE(os.lstat(self.ledger).st_mode), 0o700)
+            return
+        if outcome == "EINVAL" and facts["selected"] != "guessed":
+            # Only Darwin's guessed value is retried with read permission.
+            rc, said = 1, "cannot open the directory %s: %s" % (parent,
+                                                                os.strerror(errno.EINVAL))
+        elif outcome in ("EACCES", "EINVAL", "no-flag"):
+            rc, said = 2, "the ledger directory was refused: %s: %s" % (
+                parent, os.strerror(errno.EACCES))
+        else:
+            self.fail("unexpected answer to a search-only open: %s" % json.dumps(facts))
+        self.assertEqual(result.returncode, rc, result.stderr)
+        self.assertIn(said, result.stderr)
+        parent.chmod(0o700)
+        self.assertEqual(list(parent.iterdir()), [])
 
     def record_args(self):
         return ("record", "--thread", "gate", "--round", "1", "--summary",
@@ -1540,32 +1653,17 @@ class TailCreationTests(LedgerCase):
         parent.chmod(0o300)
         self.addCleanup(parent.chmod, 0o700)
         self.ledger = parent / "ledger"
-        # Whether the python3 that runs the ledger can open a directory with
-        # search permission only. A build without os.O_SEARCH (python.org's
-        # macOS 3.12.10, as on the GitHub runner) cannot, and the ledger falls
-        # back to O_RDONLY: there the parent is refused and nothing is made.
-        # The flags are spelled here, not read from the module under test.
-        probe = ("import os, sys\n"
-                 "flag = getattr(os, 'O_SEARCH', 0) or getattr(os, 'O_PATH', 0)\n"
-                 "try:\n"
-                 "    os.close(os.open(sys.argv[1], flag | os.O_DIRECTORY | os.O_NOFOLLOW))\n"
-                 "except PermissionError:\n"
-                 "    flag = 0\n"
-                 "print('yes' if flag else 'no')\n")
-        python3 = shutil.which("python3", path=self.env["PATH"])
-        answer = subprocess.run([python3, "-I", "-c", probe, str(parent)], env=self.env,
-                                capture_output=True, text=True, timeout=60, check=True)
-        if answer.stdout != "yes\n":
-            self.assertEqual(answer.stdout, "no\n", answer.stderr)
-            result = self.cmd("open", "gate")
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn("the ledger directory was refused: %s: %s"
-                          % (parent, os.strerror(errno.EACCES)), result.stderr)
-            parent.chmod(0o700)
-            self.assertEqual(list(parent.iterdir()), [])
-            return
-        self.open()
-        self.assertEqual(stat.S_IMODE(os.lstat(self.ledger).st_mode), 0o700)
+        # The python3 that runs the ledger (the one on PATH) says which flag it
+        # selects and what the kernel answers to it; the ledger must agree.
+        facts = search_probe(shutil.which("python3", path=self.env["PATH"]), self.env,
+                             parent, self.probe_link())
+        if os.environ.get("CI"):
+            # The record #356 asks for: what the runner's kernel does.
+            sys.stderr.write("\nreview-ledger search probe: %s\n" % json.dumps(facts))
+        # A link is never followed, whatever the flag.
+        self.assertIn(facts["symlink"], ("ENOTDIR", "ELOOP", "EINVAL", "no-flag"),
+                      json.dumps(facts))
+        self.assert_search_only_result(self.cmd("open", "gate"), parent, facts)
 
     def test_a_name_ending_in_a_newline_is_refused_before_anything_is_made(self):
         self.ledger = self.root / "new" / "ledger\n"
@@ -1621,6 +1719,164 @@ class TailCreationTests(LedgerCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.ledger.is_dir())
         self.assertEqual(self.ledger.stat().st_uid, nameless)
+
+
+class SearchFlagTests(LedgerCase):
+    """On macOS, `open` opens a directory with the kernel's O_SEARCH even when
+    the Python running it has no os.O_SEARCH (#356)."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.root / "open log"
+        self.env["OPEN_LOG"] = str(self.log)
+        self.base = self.root / "base"
+        self.base.mkdir(mode=0o700)
+
+    def opens(self):
+        """The directory opens of the last child, then a fresh log."""
+        if not self.log.exists():
+            return []
+        lines = self.log.read_text().splitlines()
+        self.log.unlink()
+        return [json.loads(line) for line in lines]
+
+    def search_only_parent(self):
+        parent = self.root / "search only"
+        parent.mkdir(mode=0o700)
+        parent.chmod(0o300)
+        self.addCleanup(parent.chmod, 0o700)
+        return parent
+
+    @unittest.skipUnless(sys.platform == "darwin", "the guessed flag is Darwin's")
+    @unittest.skipIf(os.getuid() == 0, "root searches and lists any directory")
+    def test_the_guessed_darwin_flag_searches_and_never_follows_a_link(self):
+        parent = self.search_only_parent()
+        facts = search_probe(sys.executable, self.env, parent, self.probe_link(),
+                             before=NO_SEARCH_FLAG)
+        self.assertEqual(facts["selected"], "guessed", facts)
+        with self.subTest("a parent with search permission only"):
+            self.ledger = parent / "ledger"
+            result = self.child(OPEN_LOG, "open", "gate", before=NO_SEARCH_FLAG)
+            first = [entry for entry in self.opens() if entry["name"] == str(parent)][0]
+            self.assertEqual(first["flags"], GUESSED_FLAGS, first)
+            self.assertEqual(first["outcome"], facts["search_only"], (first, facts))
+            self.assert_search_only_result(result, parent, facts)
+        with self.subTest("a name that is a link when it is opened"):
+            target = self.root / "target"
+            target.mkdir(mode=0o700)
+            self.ledger = self.base / "new" / "ledger"
+            link_instead = (
+                "real_mkdir = os.mkdir\n"
+                "def mkdir(path, mode=0o777, *, dir_fd=None):\n"
+                "    if dir_fd is not None and path == 'new':\n"
+                "        os.symlink(os.environ['TARGET'], path, dir_fd=dir_fd)\n"
+                "        return\n"
+                "    real_mkdir(path, mode, dir_fd=dir_fd)\n"
+                "os.mkdir = mkdir\n")
+            self.env["TARGET"] = str(target)
+            result = self.child(link_instead + OPEN_LOG, "open", "gate", before=NO_SEARCH_FLAG)
+            tried = [entry for entry in self.opens() if entry["name"] == "new"]
+            # The first open of the name is the guessed flag's own answer:
+            # a retry with read permission cannot stand in for it.
+            self.assertTrue(tried, tried)
+            self.assertEqual(tried[0]["flags"], GUESSED_FLAGS, tried)
+            self.assertEqual(tried[0]["outcome"], facts["symlink"], (tried, facts))
+            if facts["symlink"] != "EINVAL":
+                self.assertIn(tried[0]["outcome"], ("ENOTDIR", "ELOOP"), tried)
+                self.assertEqual(len(tried), 1, tried)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("the ledger directory was refused: %s: " % (self.base / "new"),
+                          result.stderr)
+            self.assertEqual(list(target.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "the guessed flag is Darwin's")
+    @unittest.skipIf(os.getuid() == 0, "root searches and lists any directory")
+    def test_einval_on_the_guessed_flag_retries_once_with_read_permission(self):
+        patch = failing_open(errno.EINVAL, O_EXEC_BIT) + OPEN_LOG
+        with self.subTest("every directory of a new path"):
+            self.ledger = self.base / "new" / "ledger"
+            result = self.child(patch, "open", "gate", before=NO_SEARCH_FLAG)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((self.ledger / "gate" / "thread.json").is_file())
+            opens = self.opens()
+            self.assertEqual([entry["name"] for entry in opens],
+                             [str(self.base), str(self.base), "new", "new", "ledger", "ledger"],
+                             opens)
+            held = None   # the descriptor the previous name's open returned
+            for guessed, retry in zip(opens[0::2], opens[1::2]):
+                self.assertEqual(guessed["flags"], GUESSED_FLAGS, guessed)
+                self.assertEqual(guessed["outcome"], "EINVAL", guessed)
+                self.assertEqual(retry["flags"], READ_FLAGS, retry)
+                self.assertEqual(retry["outcome"], "ok", retry)
+                self.assertEqual(guessed["dir_fd"], held, opens)
+                self.assertEqual(retry["dir_fd"], held, opens)
+                held = retry["fd"]
+        with self.subTest("a parent with search permission only"):
+            parent = self.search_only_parent()
+            self.ledger = parent / "ledger"
+            result = self.child(patch, "open", "gate", before=NO_SEARCH_FLAG)
+            opens = self.opens()
+            self.assertEqual([(entry["name"], entry["outcome"]) for entry in opens],
+                             [(str(parent), "EINVAL"), (str(parent), "EACCES")], opens)
+            self.assertEqual(opens[0]["flags"], GUESSED_FLAGS, opens)
+            self.assertEqual(opens[1]["flags"], READ_FLAGS, opens)
+            self.assert_search_only_result(result, parent, {"selected": "guessed"},
+                                           outcome="EINVAL")
+
+    @unittest.skipUnless(sys.platform == "darwin", "the guessed flag is Darwin's")
+    def test_other_errors_on_the_guessed_flag_are_not_retried(self):
+        self.ledger = self.base / "ledger"
+        for code, rc, said in ((errno.ELOOP, 2, "the ledger directory was refused:"),
+                               (errno.EMFILE, 1, "cannot open the directory"),
+                               (errno.EACCES, 2, "the ledger directory was refused:")):
+            with self.subTest(errno=errno.errorcode[code]):
+                result = self.child(failing_open(code, O_EXEC_BIT) + OPEN_LOG, "open", "gate",
+                                    before=NO_SEARCH_FLAG)
+                opens = self.opens()
+                self.assertEqual(len(opens), 1, opens)
+                self.assertEqual(opens[0]["flags"], GUESSED_FLAGS, opens)
+                self.assertEqual(opens[0]["outcome"], errno.errorcode[code], opens)
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertIn("%s %s: %s" % (said, self.base, os.strerror(code)), result.stderr)
+                self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_the_flag_is_guessed_only_on_darwin_with_no_flag_of_its_own(self):
+        tail = os.O_DIRECTORY | os.O_NOFOLLOW
+        cases = (({"O_SEARCH": DARWIN_O_SEARCH}, "darwin", DARWIN_O_SEARCH, False),
+                 ({"O_PATH": 0x200000}, "linux", 0x200000, False),
+                 ({}, "darwin", 0, True),
+                 # No flag and not macOS: read permission, as before #356.
+                 ({}, "linux", 0, False),
+                 # Both: O_SEARCH first.
+                 ({"O_SEARCH": 0x1000, "O_PATH": 0x200000}, "freebsd", 0x1000, False),
+                 # Equal to Darwin's value, but os's own: never retried.
+                 ({"O_PATH": DARWIN_O_SEARCH}, "freebsd", DARWIN_O_SEARCH, False))
+        for names, platform, native, guessed in cases:
+            with self.subTest(names=names, platform=platform):
+                module = types.SimpleNamespace(**names)
+                self.assertEqual(LEDGER.native_search_flag(module), native)
+                self.assertIs(LEDGER.search_flag_guessed(module, platform), guessed)
+                first = DARWIN_O_SEARCH if guessed else native or os.O_RDONLY
+                self.assertEqual(LEDGER.directory_flags(module, platform), first | tail)
+        # What open_directory uses is this rule applied to the running Python.
+        self.assertEqual(LEDGER.DIR_FLAGS, LEDGER.directory_flags())
+        self.assertIs(LEDGER.DIR_FLAGS_GUESSED, LEDGER.search_flag_guessed())
+
+    @unittest.skipUnless(getattr(os, "O_SEARCH", 0) or getattr(os, "O_PATH", 0),
+                         "this Python has no search-only flag of its own")
+    def test_einval_with_a_native_flag_is_not_retried(self):
+        self.ledger = self.base / "ledger"
+        result = self.child(failing_open(errno.EINVAL, os.O_DIRECTORY) + OPEN_LOG,
+                            "open", "gate")
+        opens = self.opens()
+        native = getattr(os, "O_SEARCH", 0) or getattr(os, "O_PATH", 0)
+        self.assertEqual(len(opens), 1, opens)
+        self.assertEqual(opens[0]["flags"], native | os.O_DIRECTORY | os.O_NOFOLLOW, opens)
+        self.assertEqual(opens[0]["outcome"], "EINVAL", opens)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("cannot open the directory %s: %s"
+                      % (self.base, os.strerror(errno.EINVAL)), result.stderr)
+        self.assertEqual(list(self.base.iterdir()), [])
 
 
 class OutputTests(LedgerCase):

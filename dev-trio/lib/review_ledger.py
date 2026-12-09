@@ -71,8 +71,33 @@ REPAIR = "move it out of the ledger by hand and run the command again"
 
 # A directory descriptor that needs search permission only, as `mkdir -p`
 # does: O_SEARCH on macOS, O_PATH on Linux. Neither follows a link.
-DIR_FLAGS = ((getattr(os, "O_SEARCH", 0) or getattr(os, "O_PATH", 0) or os.O_RDONLY)
-             | os.O_DIRECTORY | os.O_NOFOLLOW)
+# O_SEARCH in macOS's <sys/fcntl.h> is O_EXEC (0x40000000) | O_DIRECTORY. A
+# Python built without it in os (python.org's 3.12.10) runs on a kernel that
+# has it, so on macOS the value is used as the kernel defines it.
+DARWIN_O_SEARCH = 0x40100000
+
+
+def native_search_flag(module=os):
+    return getattr(module, "O_SEARCH", 0) or getattr(module, "O_PATH", 0)
+
+
+def search_flag_guessed(module=os, platform=sys.platform):
+    """True when the flag is Darwin's kernel value, not one os provides."""
+    return platform == "darwin" and not native_search_flag(module)
+
+
+def directory_flags(module=os, platform=sys.platform):
+    """The flags open_directory tries first."""
+    if search_flag_guessed(module, platform):
+        flag = DARWIN_O_SEARCH
+    else:
+        flag = native_search_flag(module) or os.O_RDONLY
+    return flag | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+DIR_FLAGS_GUESSED = search_flag_guessed()
+READ_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+DIR_FLAGS = directory_flags()
 # What a lookup of a name can fail with when the name is not a usable
 # directory: a refusal. Any other error is the file system's (exit 1).
 REFUSED_LOOKUP = (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EACCES, errno.EPERM)
@@ -665,7 +690,14 @@ def lookup_error(path, exc):
 
 def open_directory(name, dir_fd, path):
     try:
-        return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        try:
+            return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        except OSError as exc:
+            # A kernel that does not know the guessed value: open as a Python
+            # without it did before, with read permission.
+            if not (DIR_FLAGS_GUESSED and exc.errno == errno.EINVAL):
+                raise
+        return os.open(name, READ_DIR_FLAGS, dir_fd=dir_fd)
     except OSError as exc:
         raise lookup_error(path, exc)
 
