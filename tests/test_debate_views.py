@@ -806,8 +806,8 @@ sys.exit({rc!r})
 
     def test_client_attaching_after_a_post_window_launcher_failure_is_found(self):
         # Both AppleScripts create the window before steps that can still fail (#380).
-        # The first list-clients after the launcher answers empty, every later one
-        # answers the client: call order decides, not timing.
+        # The first two list-clients after the launcher answer empty, every later one
+        # answers the client, so the poll must retry: call order decides, not timing.
         ctx = self.prepare('--view=tmux')
         self.tool('uname', 'echo Darwin\n')
         with (self.plugin / 'lib/view.sh').open('a') as f:
@@ -821,7 +821,7 @@ path=os.environ['FAKE_TMUX_STATE']
 with open(path+'.lock','w') as lock:
  fcntl.flock(lock,fcntl.LOCK_EX)
  with open(path) as f:state=json.load(f)
- state['clients_queue']=['']
+ state['clients_queue']=['','']
  state['clients']='late-client\\n'
  with open(path+'.launch','w') as f:json.dump(state,f)
  os.replace(path+'.launch',path)
