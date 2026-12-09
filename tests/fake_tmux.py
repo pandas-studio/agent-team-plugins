@@ -6,6 +6,8 @@ State lives in the JSON file named by FAKE_TMUX_STATE:
    "fail": {"split-window": 2}, "calls": [[...argv...], ...]}
 Pane ids are never reused. "-t %N" resolves to the window holding pane %N.
 "fail" makes the Nth call of a subcommand exit 1, after recording it.
+"clients_queue" answers list-clients in order, one entry per call; once it is
+empty, "clients" answers.
 Supports the calls the layouts make, plus kill-pane and break-pane -s for
 the tests to change a window the way a user would.
 """
@@ -129,6 +131,8 @@ def run(state, cmd, args):
         return 0, "".join(w + "\n" for w, v in state["windows"].items()
                           if v.get("session") == win.get("session"))
     if cmd == "list-clients":
+        if state.get("clients_queue"):
+            return 0, state["clients_queue"].pop(0)
         return 0, state.get("clients", "")
     if cmd == "respawn-pane":
         state.setdefault("dead", {})[pane] = 0
