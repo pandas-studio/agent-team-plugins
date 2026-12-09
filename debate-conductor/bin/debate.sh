@@ -253,14 +253,14 @@ fi
 round_model() {
   local r="$1" role="$2"
   if [ "$ROTATE" != "1" ]; then
-    [ "$role" = "gen" ] && echo "$PRIMARY_GEN" || echo "$PRIMARY_CRIT"
+    [ "$role" = "gen" ] && printf '%s\n' "$PRIMARY_GEN" || printf '%s\n' "$PRIMARY_CRIT"
     return
   fi
   case "$role:$((r % 4))" in
-    gen:1)  echo "$PRIMARY_GEN" ;;
-    gen:3)  echo "$PRIMARY_CRIT" ;;
-    crit:2) echo "$PRIMARY_CRIT" ;;
-    crit:0) echo "$PRIMARY_GEN" ;;
+    gen:1)  printf '%s\n' "$PRIMARY_GEN" ;;
+    gen:3)  printf '%s\n' "$PRIMARY_CRIT" ;;
+    crit:2) printf '%s\n' "$PRIMARY_CRIT" ;;
+    crit:0) printf '%s\n' "$PRIMARY_GEN" ;;
     *) echo "round_model: bad combination r=$r role=$role" >&2; exit 1 ;;
   esac
 }
@@ -280,9 +280,9 @@ round_range() {
 round_file() {
   local r="$1" role="$2" model="$3"
   if [ "$ROTATE" = "1" ]; then
-    echo "$DEBATE_DIR/round-$r-$role-$model.md"
+    printf '%s\n' "$DEBATE_DIR/round-$r-$role-$model.md"
   else
-    echo "$DEBATE_DIR/round-$r-$role.md"
+    printf '%s\n' "$DEBATE_DIR/round-$r-$role.md"
   fi
 }
 
