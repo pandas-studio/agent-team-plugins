@@ -396,6 +396,7 @@ LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
 run_paths researcher research "$AGY_WORKSPACE"
 LATEST_TMP=""
 LATEST_TMP_TARGET=""
+LATEST_TMP_WAS_FREE=""
 RUNSTATE_LOG=""
 run_cleanup_files() {
   run_remove_latest_tmp

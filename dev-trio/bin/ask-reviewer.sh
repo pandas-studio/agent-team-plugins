@@ -743,8 +743,8 @@ REVIEW_PUBLISHED=0
 # Every name run_cleanup_files reads is set before the traps (#258), so a
 # variable inherited from the caller never names a file for it to remove.
 # Setting them cannot hide a caller's value from a model's env_command, which
-# reads the entry snapshot (#317). LATEST_TMP and LATEST_TMP_TARGET are the
-# library's names.
+# reads the entry snapshot (#317). LATEST_TMP, LATEST_TMP_TARGET and
+# LATEST_TMP_WAS_FREE are the library's names.
 OWN_RESULT_TMP=""
 OWN_DENIED_TMP=""
 OWN_TRANSCRIPT_TMP=""
@@ -752,6 +752,7 @@ OWN_FROZEN_TRANSCRIPT=""
 OWN_TRANSCRIPT_SNAP=""
 LATEST_TMP=""
 LATEST_TMP_TARGET=""
+LATEST_TMP_WAS_FREE=""
 run_cleanup_files() {
   # After the completion run_cleanup records, so a failure here cannot cost
   # the dashboard its record. An out-of-band transcript is the only copy of

@@ -1094,7 +1094,7 @@ STUB
   check "an env_command named $own258_name does not run the fallback" test ! -e "$TMP/own258/ran-fallback"
 done
 fixture 'SHIP — caller files kept'
-OWN258_NAMES='RESULT_TMP LATEST_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP OWN_RESULT_TMP OWN_DENIED_TMP LATEST_TMP_TARGET OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT OWN_TRANSCRIPT_SNAP'
+OWN258_NAMES='RESULT_TMP LATEST_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP OWN_RESULT_TMP OWN_DENIED_TMP LATEST_TMP_TARGET LATEST_TMP_WAS_FREE OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT OWN_TRANSCRIPT_SNAP'
 own258_seed() {
   rm -rf "$TMP/own258/files"
   mkdir "$TMP/own258/files"
@@ -1470,9 +1470,33 @@ if [ "\$#" -eq 3 ] && [ "\$1" = -s ]; then
       ;;
   esac
 fi
-exec $(command -v ln) "\$@"
+$(command -v ln) "\$@"
+rc=\$?
+# Marks the run's first staging ln failing, for the setup checks.
+if [ "\$rc" -ne 0 ] && [ "\$#" -eq 3 ] && [ "\$1" = -s ] \
+   && [ "\$3" = "\$TEST_STAGE352_DIR/.latest-\${2%.log}" ]; then
+  : > "\$TEST_STAGE352_DIR/../../ln-failed"
+fi
+exit "\$rc"
 SHIM
-chmod +x "$TMP/stage352/shim/ln"
+# The "same" kind plants a link with the run's own text before publishing
+# starts: when manifest_init makes its temporary, before run_publish_latest.
+cat > "$TMP/stage352/shim/mktemp" <<SHIM
+#!/bin/sh
+if [ "\$TEST_STAGE352_KIND" = same ]; then
+  for template do :; done
+  case "\$template" in
+    "\$TEST_STAGE352_DIR"/*.manifest.json.tmp.XXXXXX)
+      stem=\${template##*/}
+      stem=\${stem%.manifest.json.tmp.XXXXXX}
+      [ -e "\$TEST_STAGE352_DIR/.latest-\$stem" ] || [ -L "\$TEST_STAGE352_DIR/.latest-\$stem" ] \
+        || $(command -v ln) -s "\$stem.log" "\$TEST_STAGE352_DIR/.latest-\$stem"
+      ;;
+  esac
+fi
+exec $(command -v mktemp) "\$@"
+SHIM
+chmod +x "$TMP/stage352/shim/ln" "$TMP/stage352/shim/mktemp"
 fixture 'SHIP — staging names'
 # stage352_run WRAPPER KIND — runs WRAPPER once with the shim in its own log
 # directory; sets STAGE352_RC and STAGE352_DIR (the run's log directory).
@@ -1486,7 +1510,7 @@ stage352_run() {
   if [ "$1" = reviewer ]; then
     invoke "${@:3}" > "$base/out" 2> "$TMP/wrapper.err" || STAGE352_RC=$?
   else
-    env -u DEV_TRIO_RESEARCHER_MODEL -u RESEARCHER_CLI -u AGY_CLI \
+    env -u DEV_TRIO_RESEARCHER_MODEL -u RESEARCHER_CLI -u AGY_CLI -u MANIFEST_PARENT_TMP \
       AGENT_TEAM=review-test TMUX='' AGY_CLI="$TMP/researcher" \
       RESEARCH_ANSWER_FILE="$TMP/answer.md" "${@:3}" \
       "$ROOT/dev-trio/bin/ask-researcher.sh" 'fixture question' \
@@ -1502,22 +1526,32 @@ stage352_planted() {
 for stage352_wrapper in reviewer researcher; do
   stage352_run "$stage352_wrapper" file
   check "#352 setup: a $stage352_wrapper run beside a file at the staging name stops at ln (rc $STAGE352_RC)" \
-    test "$STAGE352_RC" -ne 0
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-file/ln-failed" ]'
   stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
   check "#352 the file at the staging name survives a $stage352_wrapper run" \
     eval '[ ! -L "$stage352_old" ] && grep -qx planted "$stage352_old"'
 
   stage352_run "$stage352_wrapper" link
   check "#352 setup: a $stage352_wrapper run beside a link at the staging name stops at ln (rc $STAGE352_RC)" \
-    test "$STAGE352_RC" -ne 0
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-link/ln-failed" ]'
   stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
   check "#352 the link at the staging name survives a $stage352_wrapper run" \
     test "$(readlink "$stage352_old" 2>/dev/null)" = planted-elsewhere
 
+  # A link with exactly the run's own text, there before publishing starts: ln
+  # fails on it, so it is not the run's.
+  stage352_run "$stage352_wrapper" same
+  check "#352 setup: a $stage352_wrapper run beside a link with its own text stops at ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-same/ln-failed" ]'
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#352 a link with the run's own text, there before publishing, survives a $stage352_wrapper run" \
+    test -n "$stage352_log" -a "$(readlink "$stage352_old" 2>/dev/null)" = "${stage352_log##*/}"
+
   # A link whose text is the run's own target plus a newline is not the run's.
   stage352_run "$stage352_wrapper" newline
   check "#352 setup: a $stage352_wrapper run beside a newline-ended link stops at ln (rc $STAGE352_RC)" \
-    test "$STAGE352_RC" -ne 0
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-newline/ln-failed" ]'
   stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
   stage352_text=$(readlink -n "$stage352_old" 2>/dev/null && printf x) || stage352_text=x
   stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
