@@ -67,10 +67,13 @@ CMD="/usr/bin/env -u TMUX -u TMUX_PANE $(view_quote "$VIEW_TMUX") -S $(view_quot
 # src/termio/Exec.zig). It needs an executable, not another exec builtin.
 [ "$TERMINAL" = ghostty ] || CMD="exec $CMD"
 umask 077
-ERR=$(mktemp "${CONTEXT%/*}/open-error.XXXXXX")
-OUT=$(mktemp "${CONTEXT%/*}/open-output.XXXXXX")
-pid=""
-trap '[ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null; rm -f "$ERR" "$OUT"' EXIT
+ERR="" OUT="" pid=""
+# set -e applies inside the trap: without `|| :` a failed kill or rm would replace
+# the exit status (2 after fail) with 1. One rm, so one refused file skips no other.
+trap '{ [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :; }; [ -z "$ERR" ] || rm -f "$ERR" ${OUT:+"$OUT"} || :' EXIT
+ERR=$(mktemp "${CONTEXT%/*}/open-error.XXXXXX") &&
+  OUT=$(mktemp "${CONTEXT%/*}/open-output.XXXXXX") ||
+  fail 'Cannot create the terminal launcher capture files.' setup-failed
 osascript "$SCRIPT" "$CMD" "$cwd" >"$OUT" 2>"$ERR" &
 pid=$!
 # First Automation consent/cold start may take time. The host tool bounds this
