@@ -5229,7 +5229,7 @@ exit 0
 
 
     def test_no_temporary_link_survives_a_failed_or_interrupted_publish(self):
-        """LATEST_TMP names the staging directory, so the EXIT trap removes it."""
+        """LATEST_TMP names the temporary link, so the EXIT trap removes it."""
         shims = self.root / "publish shims"
         shims.mkdir()
         (shims / "mv").write_text(

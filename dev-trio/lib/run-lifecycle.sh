@@ -11,8 +11,8 @@
 # without .sh, which prefixes every message) and the LOG_DIR, TEAM and PM_HOST
 # it already resolves. Values that differ by role come in as arguments. The
 # helpers set the wrapper's own globals — TS, LOG, FINAL, AGY_CLI_LOG,
-# LATEST_TMP, RUNSTATE_LOG — plus RUN_OFFSET, and use fds 7, 8 and 9 the way
-# the wrappers always have.
+# LATEST_TMP, LATEST_TMP_TARGET, RUNSTATE_LOG — plus RUN_OFFSET, and use
+# fds 7, 8 and 9 the way the wrappers always have.
 #
 # errexit: a function called from `if`, `!`, `&&` or `||` runs with errexit
 # suppressed inside it, on Bash 3.2 and 5 alike. So each helper is one of
@@ -271,45 +271,37 @@ run_begin_metadata() {
 # over each latest-* link instead; readers see either complete target. Only the
 # role's own links are published: latest-codex.* / latest-agy.* left by a
 # wrapper from before the role names are not touched and keep naming the last
-# run published then. Each link is staged as "link" inside a directory mktemp
-# creates for this run, never at a fixed name beside the links (#352): ln -s
-# onto a name that is already a directory, or a link to one, succeeds by
-# creating the link inside it, so a fixed name could never tell this run's
-# staging link from an entry it did not create. LATEST_TMP names that
-# directory while it exists, for run_remove_latest_tmp; a failed rmdir leaves
-# it to the EXIT trap rather than ending a run whose links are published.
-# macOS mktemp -d applies the caller's umask, so a mask without the owner's
-# search bit (0100) would leave a directory ln cannot create the link in: it is
-# made under umask 077, in its own subshell.
+# run published then. LATEST_TMP names the temporary link and
+# LATEST_TMP_TARGET the text this run gives it, so the EXIT trap
+# (run_remove_latest_tmp) removes LATEST_TMP only when it is a symbolic link
+# whose text is exactly LATEST_TMP_TARGET: when ln fails because a file, a
+# directory or another link already sits at that name, that entry stays
+# (#352). A link someone else made with exactly that text is not told apart.
 run_publish_latest() {
-  LATEST_TMP=$(umask 077 && mktemp -d "$LOG_DIR/.latest-$1-$TS.XXXXXX")
-  _run_publish_link "$1-$TS.log" "$LOG_DIR/latest-$1.log"
-  _run_publish_link "$1-$TS.final.md" "$LOG_DIR/latest-$1.final.md"
-  rmdir "$LATEST_TMP" 2>/dev/null && LATEST_TMP=""
+  LATEST_TMP="$LOG_DIR/.latest-$1-$TS"
+  LATEST_TMP_TARGET="$1-$TS.log"
+  ln -s "$LATEST_TMP_TARGET" "$LATEST_TMP"
+  mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.log"
+  LATEST_TMP_TARGET="$1-$TS.final.md"
+  ln -s "$LATEST_TMP_TARGET" "$LATEST_TMP"
+  mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.final.md"
+  LATEST_TMP=""
   echo "[$RUN_TAG] running ($2) — monitor: dashboard.sh $1  (raw: tail -F $LOG_DIR/latest-$1.log)" >&2
 }
 
-# _run_publish_link TARGET DEST — aborting. Renames a link to TARGET over DEST.
-# mv into a directory (or a link to one) would move the link inside it, over
-# an entry named "link" there, so a directory at DEST is refused and ends the
-# run; macOS mv has no no-target-directory option, so a directory that appears
-# between this check and mv remains possible (as in manifest.sh).
-_run_publish_link() {
-  if [ -d "$2" ]; then
-    echo "[$RUN_TAG] $2 is a directory; the latest link is not published into it" >&2
-    return 1
-  fi
-  ln -s "$1" "$LATEST_TMP/link"
-  mv -f "$LATEST_TMP/link" "$2"
-}
-
 # run_remove_latest_tmp — best-effort; for the caller's run_cleanup_files.
-# Removes the staging directory run_publish_latest left, and only what it
-# stages there.
+# Removes LATEST_TMP only when it is a symbolic link whose text is
+# LATEST_TMP_TARGET; a file, a directory or another link there is left alone.
+# An entry someone else made with exactly that text is not told apart.
 run_remove_latest_tmp() {
-  [ -n "${LATEST_TMP:-}" ] || return 0
-  rm -f "$LATEST_TMP/link" 2>/dev/null || true
-  rmdir "$LATEST_TMP" 2>/dev/null || true
+  local text
+  [ -n "${LATEST_TMP:-}" ] && [ -L "$LATEST_TMP" ] || return 0
+  # -n and a sentinel: $( ) strips trailing newlines, so a link whose text is
+  # LATEST_TMP_TARGET plus a newline would otherwise compare equal.
+  text=$(readlink -n "$LATEST_TMP" 2>/dev/null && printf x) || return 0
+  text=${text%x}
+  [ "$text" = "${LATEST_TMP_TARGET:-}" ] || return 0
+  rm -f "$LATEST_TMP" 2>/dev/null || true
 }
 
 # run_attach_reader — predicate. Opens LOG for reading on fd 7 and confirms

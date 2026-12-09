@@ -1094,7 +1094,7 @@ STUB
   check "an env_command named $own258_name does not run the fallback" test ! -e "$TMP/own258/ran-fallback"
 done
 fixture 'SHIP — caller files kept'
-OWN258_NAMES='RESULT_TMP LATEST_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP OWN_RESULT_TMP OWN_DENIED_TMP OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT OWN_TRANSCRIPT_SNAP'
+OWN258_NAMES='RESULT_TMP LATEST_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP OWN_RESULT_TMP OWN_DENIED_TMP LATEST_TMP_TARGET OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT OWN_TRANSCRIPT_SNAP'
 own258_seed() {
   rm -rf "$TMP/own258/files"
   mkdir "$TMP/own258/files"
@@ -1438,12 +1438,10 @@ check 'a run that fails before the model call has one metadata file' \
 check 'a run that fails before the model call publishes no timing' json_is "$PREMODEL_RUN" \
   "$TIMING_NONE and .completion.reason==\"aborted\" and .completion.exit_code==$premodel_rc"
 
-# #352: the latest-* links are staged under a name this run created, never
-# under the fixed name .latest-<channel>-<TS> next to them. The shim plants an
-# entry at that fixed name — derived from the source of the first link, so it
-# is planted whatever the destination — and then runs the real ln. The run
-# must leave the entry where it is: neither the EXIT cleanup nor the mv that
-# publishes a link may take it.
+# #352: the EXIT cleanup removes the staging link .latest-<channel>-<TS> only
+# when it is a link of this run's making. The shim plants an entry at that name
+# before the run's first ln, so ln fails there as it does when the name is
+# already taken; the entry must survive the run's cleanup.
 mkdir "$TMP/stage352"
 mkdir "$TMP/stage352/shim"
 cat > "$TMP/stage352/shim/ln" <<SHIM
@@ -1452,15 +1450,20 @@ if [ "\$#" -eq 3 ] && [ "\$1" = -s ]; then
   case "\$2" in
     *.log)
       old="\$TEST_STAGE352_DIR/.latest-\${2%.log}"
-      if [ ! -e "\$old" ] && [ ! -L "\$old" ]; then
+      if [ "\$3" = "\$old" ] && [ ! -e "\$old" ] && [ ! -L "\$old" ]; then
         case "\$TEST_STAGE352_KIND" in
           file) printf 'planted\n' > "\$old" ;;
-          dirlink) $(command -v ln) -s "\$TEST_STAGE352_TARGET" "\$old" ;;
+          link) $(command -v ln) -s planted-elsewhere "\$old" ;;
+          newline)
+            text=\$(printf '%s\nx' "\$2")
+            $(command -v ln) -s "\${text%x}" "\$old"
+            ;;
         esac
       fi
       ;;
     *.final.md)
-      if [ "\$TEST_STAGE352_KIND" = fail-final ]; then
+      if [ "\$3" = "\$TEST_STAGE352_DIR/.latest-\${2%.final.md}" ] \
+         && [ "\$TEST_STAGE352_KIND" = fail-final ]; then
         : > "\$TEST_STAGE352_DIR/../../failed-final"
         exit 1
       fi
@@ -1477,9 +1480,9 @@ stage352_run() {
   local base="$TMP/stage352/$1-$2"
   STAGE352_DIR="$base/log/review-test"
   STAGE352_RC=0
-  mkdir -p "$STAGE352_DIR" "$base/target"
+  mkdir -p "$STAGE352_DIR"
   set -- "$1" "$2" PATH="$TMP/stage352/shim:$PATH" DEV_TRIO_LOG_DIR="$base/log" \
-    TEST_STAGE352_DIR="$STAGE352_DIR" TEST_STAGE352_KIND="$2" TEST_STAGE352_TARGET="$base/target"
+    TEST_STAGE352_DIR="$STAGE352_DIR" TEST_STAGE352_KIND="$2"
   if [ "$1" = reviewer ]; then
     invoke "${@:3}" > "$base/out" 2> "$TMP/wrapper.err" || STAGE352_RC=$?
   else
@@ -1498,22 +1501,32 @@ stage352_planted() {
 }
 for stage352_wrapper in reviewer researcher; do
   stage352_run "$stage352_wrapper" file
-  check "#352 a $stage352_wrapper run succeeds beside a file at the old staging name (rc $STAGE352_RC)" \
-    test "$STAGE352_RC" -eq 0
+  check "#352 setup: a $stage352_wrapper run beside a file at the staging name stops at ln (rc $STAGE352_RC)" \
+    test "$STAGE352_RC" -ne 0
   stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
-  check "#352 the file at the old staging name survives a $stage352_wrapper run" \
-    grep -qx planted "$stage352_old"
+  check "#352 the file at the staging name survives a $stage352_wrapper run" \
+    eval '[ ! -L "$stage352_old" ] && grep -qx planted "$stage352_old"'
 
-  stage352_run "$stage352_wrapper" dirlink
-  check "#352 a $stage352_wrapper run succeeds beside a directory link at the old staging name (rc $STAGE352_RC)" \
-    test "$STAGE352_RC" -eq 0
+  stage352_run "$stage352_wrapper" link
+  check "#352 setup: a $stage352_wrapper run beside a link at the staging name stops at ln (rc $STAGE352_RC)" \
+    test "$STAGE352_RC" -ne 0
   stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
-  check "#352 the directory link at the old staging name stays put after a $stage352_wrapper run" \
-    test "$(readlink "$stage352_old" 2>/dev/null)" = "$TMP/stage352/$stage352_wrapper-dirlink/target"
-  check "#352 nothing is written into the directory it names ($stage352_wrapper)" \
-    test -z "$(ls -A "$TMP/stage352/$stage352_wrapper-dirlink/target")"
+  check "#352 the link at the staging name survives a $stage352_wrapper run" \
+    test "$(readlink "$stage352_old" 2>/dev/null)" = planted-elsewhere
 
-  # A failed second link: the first stays published and nothing staged is left.
+  # A link whose text is the run's own target plus a newline is not the run's.
+  stage352_run "$stage352_wrapper" newline
+  check "#352 setup: a $stage352_wrapper run beside a newline-ended link stops at ln (rc $STAGE352_RC)" \
+    test "$STAGE352_RC" -ne 0
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  stage352_text=$(readlink -n "$stage352_old" 2>/dev/null && printf x) || stage352_text=x
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#352 a link whose text only adds a newline survives a $stage352_wrapper run" \
+    test -n "$stage352_log" -a "$stage352_text" = "${stage352_log##*/}
+x"
+
+  # A failed second ln: the published log link stays, and nothing is left at
+  # the staging name.
   stage352_run "$stage352_wrapper" fail-final
   check "#352 a $stage352_wrapper run whose final.md link fails exits nonzero" test "$STAGE352_RC" -ne 0
   check "#352 setup: the shim failed the $stage352_wrapper final.md link" \
@@ -1526,26 +1539,10 @@ for stage352_wrapper in reviewer researcher; do
   check "#352 no staging entry is left after a failed $stage352_wrapper link" \
     test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
 
-  # A directory at the published name: mv would move the staged link into it,
-  # over an entry of the same name. The run refuses instead and names it.
-  mkdir -p "$TMP/stage352/$stage352_wrapper-destdir/log/review-test/latest-$stage352_wrapper.log"
-  printf 'sentinel\n' > "$TMP/stage352/$stage352_wrapper-destdir/log/review-test/latest-$stage352_wrapper.log/link"
-  stage352_run "$stage352_wrapper" destdir
-  check "#352 a $stage352_wrapper run refuses a directory at latest-$stage352_wrapper.log" \
-    test "$STAGE352_RC" -ne 0
-  check "#352 the entry inside that directory is left as it was ($stage352_wrapper)" \
-    eval '[ ! -L "$STAGE352_DIR/latest-$stage352_wrapper.log/link" ] && grep -qx sentinel "$STAGE352_DIR/latest-$stage352_wrapper.log/link"'
-  check "#352 nothing else is written into that directory ($stage352_wrapper)" \
-    test "$(ls -A "$STAGE352_DIR/latest-$stage352_wrapper.log")" = link
-  check "#352 the refusal names the directory ($stage352_wrapper)" \
-    grep -Fq "$STAGE352_DIR/latest-$stage352_wrapper.log is a directory" "$TMP/wrapper.err"
-  check "#352 no staging entry is left after the refusal ($stage352_wrapper)" \
-    test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
-
-  # A caller's umask that takes the owner's search bit (0100): the staging
-  # directory is still searchable, so the links are published.
+  # A caller's umask that takes the owner's search bit (0100) still publishes
+  # both links (a staging directory of the run's own did not, PR #358).
   # The directories exist before the mask applies, as a caller's log dir would.
-  mkdir -p "$TMP/stage352/$stage352_wrapper-umask/log/review-test" "$TMP/stage352/$stage352_wrapper-umask/target"
+  mkdir -p "$TMP/stage352/$stage352_wrapper-umask/log/review-test"
   stage352_rc=0
   ( umask 0100; stage352_run "$stage352_wrapper" umask; exit "$STAGE352_RC" ) || stage352_rc=$?
   STAGE352_DIR="$TMP/stage352/$stage352_wrapper-umask/log/review-test"
@@ -1553,6 +1550,8 @@ for stage352_wrapper in reviewer researcher; do
   stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
   check "#352 latest-$stage352_wrapper.log names the umask 0100 run" \
     test -n "$stage352_log" -a "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.log" 2>/dev/null)" = "${stage352_log##*/}"
+  check "#352 latest-$stage352_wrapper.final.md names the umask 0100 run" \
+    test -n "$stage352_log" -a "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.final.md" 2>/dev/null)" = "$(basename "${stage352_log%.log}").final.md"
   check "#352 no staging entry is left after a umask 0100 $stage352_wrapper run" \
     test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
 done

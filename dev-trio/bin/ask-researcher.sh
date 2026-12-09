@@ -395,6 +395,7 @@ LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
 # The dashboard reads the answer's lead and its cited URLs from $FINAL.
 run_paths researcher research "$AGY_WORKSPACE"
 LATEST_TMP=""
+LATEST_TMP_TARGET=""
 RUNSTATE_LOG=""
 run_cleanup_files() {
   run_remove_latest_tmp
