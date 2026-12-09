@@ -18,16 +18,22 @@ done
 case "$TERMINAL" in auto|ghostty|terminal) ;; *) view_error 'invalid terminal'; exit 2 ;; esac
 DATA=$(view_context_read "$CONTEXT") || exit 2
 HANDLE=""
+# Set once this script has verified the prepared view itself; until then the saved
+# "ready-detached" status is only what preparation found, so no attach command is offered.
+VIEW_OK=""
 emit() {
   jq -cn --arg status "$1" --arg reason "$2" --arg code "$3" --arg terminal "$TERMINAL" \
-    --arg handle "$HANDLE" --argjson context "$DATA" '{status:$status,reason:$reason,reason_code:$code,
+    --arg handle "$HANDLE" --arg view_ok "$VIEW_OK" --argjson context "$DATA" '{status:$status,reason:$reason,reason_code:$code,
       terminal:$terminal,context_file:$context.context_file,attach_command:$context.attach_command,
       terminal_handle:$handle,tail_commands:$context.tail_commands,
       user_message:(if $status == "attached" then "Live view is attached. " + $reason
         elif $status == "launch-requested" then $reason
-        elif $context.status == "ready-detached" then
+        elif $context.status == "ready-detached" and $view_ok == "1" then
           "Automatic window opening was not completed: " + $reason +
           "\nThe background view remains ready. In another terminal on the same machine/user, run:\n" + $context.attach_command
+        elif $context.status == "ready-detached" then
+          "Automatic window opening was not completed: " + $reason +
+          "\nThe prepared view could not be verified, so no attach command is given; prepare the view again."
         else $context.user_message end)}'
 }
 fail() { emit "${3:-open-failed}" "$1" "$2"; exit 2; }
@@ -49,6 +55,7 @@ owner=$(view_tmux show-options -qv -t "$TARGET:" @debate-view-owner) || fail 'Ca
 case "$owner" in debate-conductor-v1:*) ;; *) fail 'Unmanaged session.' changed-view ;; esac
 view_wait_ready "$record" || fail 'Viewers are not ready; prepare the view again.' not-ready
 clients=$(view_tmux list-clients -t "$TARGET" -F '#{client_name}') || fail 'Cannot inspect attached clients.' setup-failed
+VIEW_OK=1
 if [ -n "$clients" ]; then emit attached 'A client is already attached; no duplicate window opened.' ''; exit 0; fi
 [ "$(uname -s)" = Darwin ] && [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ] || fail 'Open a terminal on the same machine/user and use attach_command.' unsupported-host
 

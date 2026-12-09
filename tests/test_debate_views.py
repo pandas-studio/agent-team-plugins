@@ -772,6 +772,65 @@ sys.exit({rc!r})
                 out = json.loads(result.stdout)
                 self.assertEqual(out["reason_code"], code)
                 self.assertTrue(out["reason"])
+                self.assertEqual(out["user_message"], self.unverified_message(out["reason"]))
+
+    @staticmethod
+    def unverified_message(reason):
+        return ("Automatic window opening was not completed: " + reason + "\nThe prepared view "
+                "could not be verified, so no attach command is given; prepare the view again.")
+
+    def test_unverified_view_failure_does_not_offer_attach(self):
+        # Each branch fails before open-view.sh has verified the view, so the message
+        # must not say it "remains ready" or hand over the attach command (#378).
+        fake = shlex.quote(str(ROOT / "tests/fake_tmux.py"))
+        python = shlex.quote(sys.executable)
+
+        def tmux_failing(pattern):
+            # A whole argument, not a substring of the socket path in `-S <path>`.
+            self.tool("tmux", f'case " $* " in *" {pattern} "*) exit 1 ;; esac\n'
+                      f'exec {python} {fake} "$@"\n')
+
+        def window_option(ctx, name, value):
+            state = self.read_state()
+            win = next(v for v in state["windows"].values() if v.get("session") == ctx["session"])
+            win["options"][name] = value
+            self.state.write_text(json.dumps(state))
+
+        def not_ready(ctx):
+            state = self.read_state()
+            for options in state.get("pane_options", {}).values():
+                options.pop("@debate-view-ready", None)
+            self.state.write_text(json.dumps(state))
+
+        cases = (
+            ("unreachable", lambda ctx: self.tool("tmux", "exit 1\n"),
+             "setup-failed", "Cannot reach the prepared tmux view."),
+            ("changed", lambda ctx: self.jq_failing_after_geometry_output(),
+             "changed-view", "View identity or geometry changed; prepare it again."),
+            ("owner lookup", lambda ctx: tmux_failing("@debate-view-owner"),
+             "changed-view", "Cannot verify ownership."),
+            ("unmanaged", lambda ctx: window_option(ctx, "@debate-view-owner", "someone-else"),
+             "changed-view", "Unmanaged session."),
+            ("not ready", not_ready,
+             "not-ready", "Viewers are not ready; prepare the view again."),
+            ("clients", lambda ctx: tmux_failing("list-clients"),
+             "setup-failed", "Cannot inspect attached clients."),
+        )
+        initial = self.state.read_text()
+        for name, setup, code, reason in cases:
+            with self.subTest(name):
+                self.tools.joinpath("jq").unlink(missing_ok=True)
+                self.tool("tmux", f'exec {python} {fake} "$@"\n')
+                self.state.write_text(initial)
+                ctx = self.prepare("--view=tmux")
+                self.tool("osascript", 'echo unexpected >&2; exit 99\n')
+                setup(ctx)
+                result = self.cli("open-view.sh", "--context", ctx["context_file"])
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                out = json.loads(result.stdout)
+                self.assertEqual((out["status"], out["reason_code"], out["reason"]),
+                                 ("open-failed", code, reason))
+                self.assertEqual(out["user_message"], self.unverified_message(reason))
 
     def test_jq_failing_after_launch_cwd_output_does_not_launch(self):
         ctx = self.prepare('--view=tmux')
@@ -823,7 +882,12 @@ sys.exit({rc!r})
         ctx = self.prepare("--view=tmux")
         result = self.cli("open-view.sh", "--context", ctx["context_file"], SSH_CONNECTION="remote")
         self.assertEqual(result.returncode, 2)
-        self.assertEqual(json.loads(result.stdout)["reason_code"], "unsupported-host")
+        out = json.loads(result.stdout)
+        self.assertEqual(out["reason_code"], "unsupported-host")
+        # The view was verified before the host check, so it is still offered (#378).
+        self.assertEqual(out["user_message"], "Automatic window opening was not completed: "
+                         + out["reason"] + "\nThe background view remains ready. In another "
+                         "terminal on the same machine/user, run:\n" + ctx["attach_command"])
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS terminal availability")
     def test_automation_denial_is_distinct_and_args_are_quoted(self):
