@@ -677,10 +677,10 @@ PYWAIT
 #     root's lifetime is not a count of sleeps: it runs while its hold file
 #     exists and the case ends it with SIGKILL after the check. Its 60 s cap is a
 #     fallback; a stop_attempt that reaches it fails this, as the #66 regression
-#     (waiting for the root) does. The child
-#     publishes readiness after installing its TERM-ignore trap, so once the
-#     marker appears it cannot be stopped before the trap exists and fail this
-#     for the wrong reason (the readiness wait gives up after ~10 s).
+#     (waiting for the root) does. The child publishes readiness after
+#     installing its TERM-ignore trap, so once the marker appears it cannot be
+#     stopped before the trap exists and fail this for the wrong reason (the
+#     readiness wait gives up after ~10 s).
 assert_eq "$(wait57 ignore)" "bounded=1"
 
 # 4. Model text cannot draw a banner or move text: a quoted marker is dropped,
