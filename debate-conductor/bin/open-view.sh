@@ -97,20 +97,23 @@ if [ "$rc" != 0 ]; then
     *'Operation not permitted'*|*'Permission denied'*|*'hiservices-xpcservice'*) code=sandbox-denied ;;
     *-1712*|*'AppleEvent timed out'*) code=automation-timeout ;;
   esac
-  # Activation may fail after a client already attached: inspect before
-  # reporting failure. A native Apple Event timeout may still complete later.
+  # Both launchers create the window before steps that can still fail, so a
+  # failed launcher may have opened a window whose client attaches now or a
+  # moment later; a native Apple Event timeout may still complete later.
+  # Inspect now, then poll as after a success, before reporting failure.
   clients=$(view_tmux list-clients -t "$TARGET" -F '#{client_name}' 2>/dev/null) || clients=""
   if [ -n "$clients" ]; then emit attached 'Terminal client attachment verified.' ''; exit 0; fi
-  [ "$code" = automation-timeout ] || fail "$reason" "$code"
 fi
+# About five seconds: SECONDS counts whole seconds.
 deadline=$((SECONDS + 5))
 while [ "$SECONDS" -lt "$deadline" ]; do
   clients=$(view_tmux list-clients -t "$TARGET" -F '#{client_name}' 2>/dev/null) || clients=""
   if [ -n "$clients" ]; then emit attached 'Terminal client attachment verified.' ''; exit 0; fi
-  sleep 0.1
+  # A failed sleep must not end the script under set -e without its JSON.
+  sleep 0.1 || break
 done
-if [ "$code" = automation-timeout ]; then
-  emit launch-requested 'Automation consent may still be pending; the window may appear later. Check the new window/client before attempting another attachment.' automation-timeout
-else
-  emit launch-requested 'Window launch requested; tmux attachment is unconfirmed. Check the new window before attempting another attachment.' attachment-unconfirmed
-fi
+case "$code" in
+  '') emit launch-requested 'Window launch requested; tmux attachment is unconfirmed. Check the new window before attempting another attachment.' attachment-unconfirmed ;;
+  automation-timeout) emit launch-requested 'Automation consent may still be pending; the window may appear later. Check the new window/client before attempting another attachment.' automation-timeout ;;
+  *) fail "$reason" "$code" ;;
+esac

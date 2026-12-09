@@ -863,6 +863,38 @@ sys.exit({rc!r})
         self.assertIn(ctx['attach_command'], out['user_message'])
         self.assertEqual(len(launches.read_text().splitlines()), 1)
 
+    def test_client_attaching_after_a_post_window_launcher_failure_is_found(self):
+        # Both AppleScripts create the window before steps that can still fail (#380).
+        # The first two list-clients after the launcher answer empty, every later one
+        # answers the client, so the poll must retry: call order decides, not timing.
+        ctx = self.prepare('--view=tmux')
+        self.tool('uname', 'echo Darwin\n')
+        with (self.plugin / 'lib/view.sh').open('a') as f:
+            f.write('\nview_ghostty_supported() { return 0; }\n')
+        calls = self.root / 'launcher-calls.jsonl'
+        stub = self.tools / 'osascript'
+        stub.write_text(f'#!{sys.executable}\n' + f'''
+import fcntl,json,os,sys
+with open({str(calls)!r},'a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')
+path=os.environ['FAKE_TMUX_STATE']
+with open(path+'.lock','w') as lock:
+ fcntl.flock(lock,fcntl.LOCK_EX)
+ with open(path) as f:state=json.load(f)
+ state['clients_queue']=['','']
+ state['clients']='late-client\\n'
+ with open(path+'.launch','w') as f:json.dump(state,f)
+ os.replace(path+'.launch',path)
+print('execution error: window handle lookup failed (-1728)',file=sys.stderr)
+sys.exit(1)
+''')
+        stub.chmod(0o755)
+        result = self.cli('open-view.sh', '--context', ctx['context_file'], '--terminal=ghostty')
+        out = json.loads(result.stdout)
+        self.assertEqual((result.returncode, out['status'], out['reason_code']), (0, 'attached', ''),
+                         result.stdout + result.stderr)
+        self.assertEqual(len(calls.read_text().splitlines()), 1)
+        self.assertEqual(self.read_state()['clients_queue'], [])
+
     def test_launch_cwd_is_read_after_the_client_and_host_checks(self):
         for env, status, code in (({}, 'attached', ''), ({'SSH_CONNECTION': 'remote'}, 'open-failed', 'unsupported-host')):
             with self.subTest(env=env):
