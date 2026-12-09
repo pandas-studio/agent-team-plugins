@@ -863,6 +863,77 @@ sys.exit({rc!r})
         self.assertIn(ctx['attach_command'], out['user_message'])
         self.assertEqual(len(launches.read_text().splitlines()), 1)
 
+    def mktemp_failing_for(self, pattern):
+        """A mktemp that fails when an argument matches the case pattern, else the real one."""
+        real = shlex.quote(shutil.which('mktemp'))
+        return self.tool('mktemp', f'for a in "$@"; do case "$a" in {pattern}) '
+                         f"echo 'mktemp: boom' >&2; exit 1 ;; esac; done\nexec {real} \"$@\"\n")
+
+    def rm_refusing_open_error(self):
+        """An rm that refuses each open-error.* operand and removes the others, like a partial failure."""
+        real = shlex.quote(shutil.which('rm'))
+        return self.tool('rm', 'status=0\nfor a in "$@"; do case "$a" in -*) ;;\n'
+                         "  */open-error.*) echo 'rm: boom' >&2; status=1 ;;\n"
+                         f'  *) {real} -f -- "$a" || status=1 ;;\nesac; done\nexit "$status"\n')
+
+    def ghostty_open(self, ctx):
+        return self.cli('open-view.sh', '--context', ctx['context_file'], '--terminal=ghostty')
+
+    def test_capture_file_failure_reports_setup_failed_and_leaves_nothing(self):
+        self.tool('uname', 'echo Darwin\n')
+        with (self.plugin / 'lib/view.sh').open('a') as f:
+            f.write('\nview_ghostty_supported() { return 0; }\n')
+        for name, pattern in (('open-error', '*/open-error.*'), ('open-output', '*/open-output.*'),
+                              ('every call', '*')):
+            with self.subTest(fails=name):
+                ctx = self.prepare('--view=tmux')
+                launches = self.launcher(rc=1)
+                launches.unlink(missing_ok=True)
+                context_dir = Path(ctx['context_file']).parent
+                before = sorted(p.name for p in context_dir.iterdir())
+                shim = self.mktemp_failing_for(pattern)
+                try:
+                    result = self.ghostty_open(ctx)
+                finally:
+                    shim.unlink()
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                out = json.loads(result.stdout)
+                self.assertEqual((out['status'], out['reason_code']), ('open-failed', 'setup-failed'))
+                self.assertTrue(out['reason'])
+                self.assertIn(ctx['attach_command'], out['user_message'])
+                self.assertIn('mktemp: boom', result.stderr)
+                self.assertFalse(launches.exists())
+                self.assertEqual(sorted(p.name for p in context_dir.iterdir()), before)
+
+    def test_capture_cleanup_failure_keeps_exit_2(self):
+        self.tool('uname', 'echo Darwin\n')
+        with (self.plugin / 'lib/view.sh').open('a') as f:
+            f.write('\nview_ghostty_supported() { return 0; }\n')
+        for name, code in (('second mktemp fails', 'setup-failed'), ('launcher fails', 'open-failed')):
+            with self.subTest(case=name):
+                ctx = self.prepare('--view=tmux')
+                launches = self.launcher(rc=1, error='launcher boom')
+                launches.unlink(missing_ok=True)
+                context_dir = Path(ctx['context_file']).parent
+                before = {p.name for p in context_dir.iterdir()}
+                shims = [self.rm_refusing_open_error()]
+                if code == 'setup-failed':
+                    shims.append(self.mktemp_failing_for('*/open-output.*'))
+                try:
+                    result = self.ghostty_open(ctx)
+                finally:
+                    for shim in shims:
+                        shim.unlink()
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)['reason_code'], code)
+                self.assertIn('rm: boom', result.stderr)
+                left = {p.name for p in context_dir.iterdir()} - before
+                self.assertEqual([n.split('.')[0] for n in left], ['open-error'], left)
+                if code == 'setup-failed':
+                    self.assertFalse(launches.exists())
+                else:
+                    self.assertEqual(len(launches.read_text().splitlines()), 1)
+
     def test_client_attaching_after_a_post_window_launcher_failure_is_found(self):
         # Both AppleScripts create the window before steps that can still fail (#380).
         # The first two list-clients after the launcher answer empty, every later one
