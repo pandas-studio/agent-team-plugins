@@ -11,8 +11,8 @@
 # without .sh, which prefixes every message) and the LOG_DIR, TEAM and PM_HOST
 # it already resolves. Values that differ by role come in as arguments. The
 # helpers set the wrapper's own globals — TS, LOG, FINAL, AGY_CLI_LOG,
-# LATEST_TMP, RUNSTATE_LOG — plus RUN_OFFSET, and use fds 7, 8 and 9 the way
-# the wrappers always have.
+# LATEST_TMP, LATEST_TMP_TARGET, LATEST_TMP_WAS_FREE, RUNSTATE_LOG — plus
+# RUN_OFFSET, and use fds 7, 8 and 9 the way the wrappers always have.
 #
 # errexit: a function called from `if`, `!`, `&&` or `||` runs with errexit
 # suppressed inside it, on Bash 3.2 and 5 alike. So each helper is one of
@@ -169,7 +169,7 @@ _run_add_timing() { RUN_TIMING=(${RUN_TIMING[@]+"${RUN_TIMING[@]}"} "$1"); }
 # trap runs as little as it can, because a signal that lands during a command
 # here can still change the status the caller sees.
 # The caller defines run_cleanup_files, which removes its temporaries in its
-# own order (LATEST_TMP included) and returns 0.
+# own order (run_remove_latest_tmp included) and returns 0.
 run_cleanup() {
   _cleanup_rc=$?
   if [ -n "$RUNSTATE_LOG" ] && ! runstate_published "$RUNSTATE_LOG" 2>/dev/null; then
@@ -271,16 +271,56 @@ run_begin_metadata() {
 # over each latest-* link instead; readers see either complete target. Only the
 # role's own links are published: latest-codex.* / latest-agy.* left by a
 # wrapper from before the role names are not touched and keep naming the last
-# run published then. LATEST_TMP names the one temporary link that exists, so
-# the EXIT trap removes it.
+# run published then. LATEST_TMP names the temporary link, LATEST_TMP_TARGET
+# the text this run gives it, and LATEST_TMP_WAS_FREE is 1 when nothing sat at
+# that name just before this run's ln. The EXIT trap (run_remove_latest_tmp)
+# removes LATEST_TMP only when both hold: the name was free, and it is now a
+# symbolic link with exactly that text. So an entry that was there before is
+# left in place (#352); what ln and mv do with a directory or a link to one
+# at the name is #377's. The flag is set before ln, not after it: a signal
+# that arrives during ln is handled when ln returns, before the next command,
+# and the link it made must still go. An entry with that exact text that
+# appears between the check and ln is not told apart.
 run_publish_latest() {
   LATEST_TMP="$LOG_DIR/.latest-$1-$TS"
-  ln -s "$1-$TS.log" "$LATEST_TMP"
+  LATEST_TMP_TARGET="$1-$TS.log"
+  _run_latest_tmp_free
+  ln -s "$LATEST_TMP_TARGET" "$LATEST_TMP"
   mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.log"
-  ln -s "$1-$TS.final.md" "$LATEST_TMP"
+  LATEST_TMP_WAS_FREE=""
+  LATEST_TMP_TARGET="$1-$TS.final.md"
+  _run_latest_tmp_free
+  ln -s "$LATEST_TMP_TARGET" "$LATEST_TMP"
   mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.final.md"
+  LATEST_TMP_WAS_FREE=""
   LATEST_TMP=""
   echo "[$RUN_TAG] running ($2) — monitor: dashboard.sh $1  (raw: tail -F $LOG_DIR/latest-$1.log)" >&2
+}
+
+# _run_latest_tmp_free — sets LATEST_TMP_WAS_FREE to 1 when nothing sits at
+# LATEST_TMP, empty otherwise. Status 0 either way.
+_run_latest_tmp_free() {
+  if [ -e "$LATEST_TMP" ] || [ -L "$LATEST_TMP" ]; then
+    LATEST_TMP_WAS_FREE=""
+  else
+    LATEST_TMP_WAS_FREE=1
+  fi
+}
+
+# run_remove_latest_tmp — best-effort; for the caller's run_cleanup_files.
+# Removes LATEST_TMP only when the name was free before this run's ln
+# (LATEST_TMP_WAS_FREE) and it is now a symbolic link whose text is
+# LATEST_TMP_TARGET; anything else there is left alone.
+run_remove_latest_tmp() {
+  local text
+  [ "${LATEST_TMP_WAS_FREE:-}" = 1 ] || return 0
+  [ -n "${LATEST_TMP:-}" ] && [ -L "$LATEST_TMP" ] || return 0
+  # -n and a sentinel: $( ) strips trailing newlines, so a link whose text is
+  # LATEST_TMP_TARGET plus a newline would otherwise compare equal.
+  text=$(readlink -n "$LATEST_TMP" 2>/dev/null && printf x) || return 0
+  text=${text%x}
+  [ "$text" = "${LATEST_TMP_TARGET:-}" ] || return 0
+  rm -f "$LATEST_TMP" 2>/dev/null || true
 }
 
 # run_attach_reader — predicate. Opens LOG for reading on fd 7 and confirms

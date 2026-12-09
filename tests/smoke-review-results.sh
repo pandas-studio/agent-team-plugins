@@ -1094,7 +1094,7 @@ STUB
   check "an env_command named $own258_name does not run the fallback" test ! -e "$TMP/own258/ran-fallback"
 done
 fixture 'SHIP — caller files kept'
-OWN258_NAMES='RESULT_TMP LATEST_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP OWN_RESULT_TMP OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT OWN_TRANSCRIPT_SNAP'
+OWN258_NAMES='RESULT_TMP LATEST_TMP TRANSCRIPT_TMP FROZEN_TRANSCRIPT TRANSCRIPT_SNAP OWN_RESULT_TMP OWN_DENIED_TMP LATEST_TMP_TARGET LATEST_TMP_WAS_FREE OWN_TRANSCRIPT_TMP OWN_FROZEN_TRANSCRIPT OWN_TRANSCRIPT_SNAP'
 own258_seed() {
   rm -rf "$TMP/own258/files"
   mkdir "$TMP/own258/files"
@@ -1438,6 +1438,187 @@ check 'a run that fails before the model call has one metadata file' \
 check 'a run that fails before the model call publishes no timing' json_is "$PREMODEL_RUN" \
   "$TIMING_NONE and .completion.reason==\"aborted\" and .completion.exit_code==$premodel_rc"
 
+# #352: the EXIT cleanup removes the staging link .latest-<channel>-<TS> only
+# when it is a link of this run's making. The shim plants an entry at that name
+# before the run's first ln, so ln fails there as it does when the name is
+# already taken; the entry must survive the run's cleanup.
+mkdir "$TMP/stage352"
+mkdir "$TMP/stage352/shim"
+cat > "$TMP/stage352/shim/ln" <<SHIM
+#!/bin/sh
+if [ "\$#" -eq 3 ] && [ "\$1" = -s ]; then
+  case "\$2" in
+    *.log)
+      old="\$TEST_STAGE352_DIR/.latest-\${2%.log}"
+      if [ "\$3" = "\$old" ] && [ ! -e "\$old" ] && [ ! -L "\$old" ]; then
+        case "\$TEST_STAGE352_KIND" in
+          file) printf 'planted\n' > "\$old" ;;
+          link) $(command -v ln) -s planted-elsewhere "\$old" ;;
+          newline)
+            text=\$(printf '%s\nx' "\$2")
+            $(command -v ln) -s "\${text%x}" "\$old"
+            ;;
+        esac
+      fi
+      ;;
+    *.final.md)
+      if [ "\$3" = "\$TEST_STAGE352_DIR/.latest-\${2%.final.md}" ] \
+         && [ "\$TEST_STAGE352_KIND" = fail-final ]; then
+        : > "\$TEST_STAGE352_DIR/../../failed-final"
+        exit 1
+      fi
+      ;;
+  esac
+fi
+$(command -v ln) "\$@"
+rc=\$?
+# Marks the run's first staging ln failing, for the setup checks.
+if [ "\$rc" -ne 0 ] && [ "\$#" -eq 3 ] && [ "\$1" = -s ] \
+   && [ "\$3" = "\$TEST_STAGE352_DIR/.latest-\${2%.log}" ]; then
+  : > "\$TEST_STAGE352_DIR/../../ln-failed"
+fi
+exit "\$rc"
+SHIM
+# The "same" kind plants a link with the run's own text before publishing
+# starts: when manifest_init makes its temporary, before run_publish_latest.
+cat > "$TMP/stage352/shim/mktemp" <<SHIM
+#!/bin/sh
+if [ "\$TEST_STAGE352_KIND" = same ]; then
+  for template do :; done
+  case "\$template" in
+    "\$TEST_STAGE352_DIR"/*.manifest.json.tmp.XXXXXX)
+      stem=\${template##*/}
+      stem=\${stem%.manifest.json.tmp.XXXXXX}
+      [ -e "\$TEST_STAGE352_DIR/.latest-\$stem" ] || [ -L "\$TEST_STAGE352_DIR/.latest-\$stem" ] \
+        || $(command -v ln) -s "\$stem.log" "\$TEST_STAGE352_DIR/.latest-\$stem"
+      ;;
+  esac
+fi
+exec $(command -v mktemp) "\$@"
+SHIM
+chmod +x "$TMP/stage352/shim/ln" "$TMP/stage352/shim/mktemp"
+fixture 'SHIP — staging names'
+# stage352_run WRAPPER KIND — runs WRAPPER once with the shim in its own log
+# directory; sets STAGE352_RC and STAGE352_DIR (the run's log directory).
+stage352_run() {
+  local base="$TMP/stage352/$1-$2"
+  STAGE352_DIR="$base/log/review-test"
+  STAGE352_RC=0
+  mkdir -p "$STAGE352_DIR"
+  set -- "$1" "$2" PATH="$TMP/stage352/shim:$PATH" DEV_TRIO_LOG_DIR="$base/log" \
+    TEST_STAGE352_DIR="$STAGE352_DIR" TEST_STAGE352_KIND="$2"
+  if [ "$1" = reviewer ]; then
+    invoke "${@:3}" > "$base/out" 2> "$TMP/wrapper.err" || STAGE352_RC=$?
+  else
+    env -u DEV_TRIO_RESEARCHER_MODEL -u RESEARCHER_CLI -u AGY_CLI -u MANIFEST_PARENT_TMP \
+      AGENT_TEAM=review-test TMUX='' AGY_CLI="$TMP/researcher" \
+      RESEARCH_ANSWER_FILE="$TMP/answer.md" "${@:3}" \
+      "$ROOT/dev-trio/bin/ask-researcher.sh" 'fixture question' \
+      < /dev/null > "$base/out" 2> "$TMP/wrapper.err" || STAGE352_RC=$?
+  fi
+}
+stage352_planted() {
+  local old
+  old=$(find "$STAGE352_DIR" -maxdepth 1 -name ".latest-$1-*" ! -name ".latest-$1-*.*" -print)
+  [ "$(printf '%s\n' "$old" | grep -c .)" -eq 1 ] || return 1
+  printf '%s\n' "$old"
+}
+for stage352_wrapper in reviewer researcher; do
+  stage352_run "$stage352_wrapper" file
+  check "#352 setup: a $stage352_wrapper run beside a file at the staging name stops at ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-file/ln-failed" ]'
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  check "#352 the file at the staging name survives a $stage352_wrapper run" \
+    eval '[ ! -L "$stage352_old" ] && grep -qx planted "$stage352_old"'
+
+  stage352_run "$stage352_wrapper" link
+  check "#352 setup: a $stage352_wrapper run beside a link at the staging name stops at ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-link/ln-failed" ]'
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  check "#352 the link at the staging name survives a $stage352_wrapper run" \
+    test "$(readlink "$stage352_old" 2>/dev/null)" = planted-elsewhere
+
+  # A link with exactly the run's own text, there before publishing starts: ln
+  # fails on it, so it is not the run's.
+  stage352_run "$stage352_wrapper" same
+  check "#352 setup: a $stage352_wrapper run beside a link with its own text stops at ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-same/ln-failed" ]'
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#352 a link with the run's own text, there before publishing, survives a $stage352_wrapper run" \
+    test -n "$stage352_log" -a "$(readlink "$stage352_old" 2>/dev/null)" = "${stage352_log##*/}"
+
+  # A link whose text is the run's own target plus a newline is not the run's.
+  stage352_run "$stage352_wrapper" newline
+  check "#352 setup: a $stage352_wrapper run beside a newline-ended link stops at ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-newline/ln-failed" ]'
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  stage352_text=$(readlink -n "$stage352_old" 2>/dev/null && printf x) || stage352_text=x
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#352 a link whose text only adds a newline survives a $stage352_wrapper run" \
+    test -n "$stage352_log" -a "$stage352_text" = "${stage352_log##*/}
+x"
+
+  # A failed second ln: the published log link stays, and nothing is left at
+  # the staging name.
+  stage352_run "$stage352_wrapper" fail-final
+  check "#352 a $stage352_wrapper run whose final.md link fails exits nonzero" test "$STAGE352_RC" -ne 0
+  check "#352 setup: the shim failed the $stage352_wrapper final.md link" \
+    test -e "$TMP/stage352/$stage352_wrapper-fail-final/failed-final"
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#352 setup: the failed $stage352_wrapper run made one log" \
+    test "$(printf '%s\n' "$stage352_log" | grep -c .)" -eq 1
+  check "#352 latest-$stage352_wrapper.log still names that run" \
+    test "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.log")" = "${stage352_log##*/}"
+  check "#352 no staging entry is left after a failed $stage352_wrapper link" \
+    test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
+
+  # A caller's umask that takes the owner's search bit (0100) still publishes
+  # both links (a staging directory of the run's own did not, PR #358).
+  # The directories exist before the mask applies, as a caller's log dir would.
+  mkdir -p "$TMP/stage352/$stage352_wrapper-umask/log/review-test"
+  stage352_rc=0
+  ( umask 0100; stage352_run "$stage352_wrapper" umask; exit "$STAGE352_RC" ) || stage352_rc=$?
+  STAGE352_DIR="$TMP/stage352/$stage352_wrapper-umask/log/review-test"
+  check "#352 a $stage352_wrapper run under umask 0100 succeeds (rc $stage352_rc)" test "$stage352_rc" -eq 0
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#352 latest-$stage352_wrapper.log names the umask 0100 run" \
+    test -n "$stage352_log" -a "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.log" 2>/dev/null)" = "${stage352_log##*/}"
+  check "#352 latest-$stage352_wrapper.final.md names the umask 0100 run" \
+    test -n "$stage352_log" -a "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.final.md" 2>/dev/null)" = "$(basename "${stage352_log%.log}").final.md"
+  check "#352 no staging entry is left after a umask 0100 $stage352_wrapper run" \
+    test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
+done
+
+# #352: the result temporary's denial companion is the run's own. A name
+# planted at <result temporary>.denied survives a run that fails to publish
+# its result (the EXIT cleanup used to remove that name whenever the result
+# temporary existed).
+mkdir -p "$TMP/denied352/plant" "$TMP/denied352/nopublish"
+cat > "$TMP/denied352/plant/mktemp" <<SHIM
+#!/bin/sh
+out=\$($(command -v mktemp) "\$@") || exit \$?
+case "\$*" in *.review.json.tmp.XXXXXX) printf 'planted\n' > "\$out.denied" ;; esac
+printf '%s\n' "\$out"
+SHIM
+cat > "$TMP/denied352/nopublish/mv" <<SHIM
+#!/bin/sh
+if [ "\$#" -eq 2 ]; then
+  case "\$2" in *.review.json) case "\$1" in "\$2".tmp.??????) exit 1 ;; esac ;; esac
+fi
+exec $(command -v mv) "\$@"
+SHIM
+chmod +x "$TMP/denied352/plant/mktemp" "$TMP/denied352/nopublish/mv"
+fixture 'SHIP — result not published'
+denied352_rc=0
+invoke PATH="$TMP/denied352/plant:$TMP/denied352/nopublish:$PATH" DEV_TRIO_LOG_DIR="$TMP/denied352/log" \
+  > "$TMP/denied352/out" 2> "$TMP/wrapper.err" || denied352_rc=$?
+check '#352 setup: the result publish fails' test "$denied352_rc" -ne 0
+check '#352 setup: it fails publishing the result' grep -q 'publish result' "$TMP/wrapper.err"
+denied352_file=$(find "$TMP/denied352/log" -name '*.review.json.tmp.*.denied' -print)
+check '#352 a name planted at the result temporary .denied survives' \
+  eval '[ "$(printf "%s\n" "$denied352_file" | grep -c .)" -eq 1 ] && grep -qx planted "$denied352_file"'
+
 # A BASH_ENV that unsets SECONDS changes nothing: it is not the clock.
 printf 'unset SECONDS\n' > "$TMP/unset-seconds.sh"
 help_without_seconds() { env BASH_ENV="$TMP/unset-seconds.sh" "$ROOT/dev-trio/bin/$1" --help > /dev/null; }
@@ -1742,6 +1923,15 @@ check 'a summarized denial has no final text' json_is "$TMP/wrapper.out" \
   '.exit_code==3 and .model=="agy" and .result.status=="permission-denied" and .final_text==null and .final_truncated==false and .error==null'
 check 'a summarized denial still names the denial on stderr' \
   grep -Fxq '[ask-reviewer] agy denied: command(lsof -p $$ || pwd)' "$TMP/wrapper.err"
+# #352: the denial replacement is written under a name of its own, never
+# through an entry planted at <result temporary>.denied.
+agy_review 3 TEST_AGY_ID="$AGY_ID" TEST_AGY_NOTICE=1 PATH="$TMP/denied352/plant:$PATH"
+check '#352 a denial beside a planted .denied is still reported' json_is "$RESULT" \
+  ".status==\"permission-denied\" and .denied==$AGY_DENIED and .conversation_ids==[\"$AGY_ID\"]"
+denied352_file=$(find "$TMP/log/review-test" -name "${RESULT##*/}.tmp.*.denied" -print)
+check '#352 the planted .denied beside a denial is left as it was' \
+  eval '[ "$(printf "%s\n" "$denied352_file" | grep -c .)" -eq 1 ] && grep -qx planted "$denied352_file"'
+[ -z "$denied352_file" ] || rm -f "$denied352_file"
 
 # agy 1.4+ print-mode soft-denials close the stream before writing a status:ERROR
 # step to transcript_full.jsonl, leaving only the preceding PLANNER_RESPONSE
