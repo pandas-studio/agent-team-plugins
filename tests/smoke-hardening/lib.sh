@@ -10,6 +10,10 @@ unset DEV_TRIO_BIN DEBATE_CONDUCTOR_BIN
 # agy's home is pinned to a directory that does not exist, so agy roles get
 # --add-dir but never --log-file, whatever this machine has installed (#103).
 export DEV_TRIO_AGY_HOME=/nonexistent/dev-trio-test-agy-home
+# Fixtures make their directories with the process umask. Under 002 they would
+# build the group-writable log ancestors the wrappers refuse (#397); a case that
+# exercises another umask sets it in its own subshell.
+umask 022
 PASS=0
 
 # Each assertion records where it was called before it runs. errexit stops a

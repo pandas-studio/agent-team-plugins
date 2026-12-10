@@ -5,6 +5,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The drivers take DEV_TRIO_BIN / DEBATE_CONDUCTOR_BIN over PATH; an exported
 # override would route these smokes past their stubs.
 unset DEV_TRIO_BIN DEBATE_CONDUCTOR_BIN
+# Fixtures make their directories with the process umask. Under 002 they would
+# build the group-writable log ancestors the wrappers refuse (#397).
+umask 022
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1

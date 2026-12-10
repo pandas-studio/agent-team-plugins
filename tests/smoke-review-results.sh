@@ -5,6 +5,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../dev-trio/lib/review-result.sh
 . "$ROOT/dev-trio/lib/review-result.sh"
+# Fixtures make their directories with the process umask. Under 002 they would
+# build the group-writable log ancestors the wrappers refuse (#397); a case that
+# exercises another umask sets it in its own subshell.
+umask 022
 TMP=$(mktemp -d)
 TMP=$(cd "$TMP" && pwd -P)
 # agy's home is pinned to a directory that does not exist, so agy roles get
