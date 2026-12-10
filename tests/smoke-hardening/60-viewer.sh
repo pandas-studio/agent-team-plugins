@@ -681,7 +681,15 @@ PYWAIT
 #     installing its TERM-ignore trap, so once the marker appears it cannot be
 #     stopped before the trap exists and fail this for the wrong reason (the
 #     readiness wait gives up after ~10 s).
-assert_eq "$(wait57 ignore)" "bounded=1"
+#     Its output goes to a file, not through $(...) (#390): if wait57.sh dies
+#     between stop_attempt's STOP and CONT, the stopped child and its sleep keep
+#     whatever they inherited open and run no loop, so a capture pipe would never
+#     see EOF and this line would hang. A redirect waits for wait57.sh alone, and
+#     such a run fails here with its exit status. Known and left: on that path
+#     the two stopped processes stay behind.
+IGNORE_RC=0
+/bin/bash "$TMP/wait57.sh" "$TMP/wait57-funcs.sh" ignore > "$TMP/ignore-out.txt" 2>&1 || IGNORE_RC=$?
+assert_eq "$(cat "$TMP/ignore-out.txt") rc=$IGNORE_RC" "bounded=1 rc=0"
 
 # 4. Model text cannot draw a banner or move text: a quoted marker is dropped,
 #    \x1e is removed, and an answer without a final newline does not swallow the
