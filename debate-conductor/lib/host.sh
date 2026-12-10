@@ -87,7 +87,8 @@ debate_conductor_check_cli() {
   local model="$1" bin host out rc=0 seen
   host="$(debate_conductor_host)" || return $?
   if [ "$#" -ge 2 ]; then bin="$2"; else bin="$(registry_resolve_command "$model")" || return $?; fi
-  if ! command -v "$bin" >/dev/null 2>&1; then
+  # An executable file on PATH, not a shell function of that name (#370).
+  if ! registry_command_path "$bin" >/dev/null; then
     echo "debate-conductor: CLI not found: $bin (model=$model)" >&2
     return 2
   fi
@@ -96,7 +97,7 @@ debate_conductor_check_cli() {
     claude:*|claude-write:*|*:claude|*:claude.exe) ;;
     *) return 0 ;;
   esac
-  out="$("$bin" auth status --json 2>/dev/null)" || rc=$?
+  out="$(command -- "$bin" auth status --json 2>/dev/null)" || rc=$?
   if [ "$rc" -eq 0 ] && printf '%s' "$out" |
        jq -se 'length == 1 and (.[0] | type) == "object" and .[0].loggedIn == true' >/dev/null 2>&1; then
     return 0

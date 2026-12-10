@@ -192,7 +192,8 @@ else
     binary="$(REGISTRY_CMD_OVERRIDE="$override" registry_resolve_command "$model")" || {
       fail "$role binary resolution failed"; continue;
     }
-    if command -v "$binary" >/dev/null 2>&1; then
+    # An executable file on PATH, not a shell function of that name (#370).
+    if registry_command_path "$binary" >/dev/null; then
       ok "$role -> $model ($binary); PM=$PM_HOST"
       if ! REGISTRY_CMD_OVERRIDE="$override" dev_trio_check_cli "$model"; then
         fail "$role CLI/login check failed"
