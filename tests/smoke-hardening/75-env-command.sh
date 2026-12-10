@@ -488,7 +488,10 @@ jq -n --arg b "$H/b/claude" --arg c "$H/c/claude" --arg d "$H/d/claude" --arg a 
     m353m:{command:$a, prompt_via:"stdin", args:[]},
     "m353 sp":{command:$a, prompt_via:"stdin", args:["--m353-sp"]},
     m353n:{command:$a, prompt_via:"stdin", args:[]},
-    M353N:{command:$d, prompt_via:"stdin", args:[]}},
+    M353N:{command:$d, prompt_via:"stdin", args:[]},
+    "-n":{command:$a, prompt_via:"stdin", args:["--m371-n"]},
+    "-e":{command:$b, prompt_via:"stdin", args:["--m371-e"]},
+    "m371\\c":{command:$a, prompt_via:"stdin", args:["--m371-c"]}},
   roles:{}}' > "$H/models.json"
 printf 'round-one context\n' > "$H/context.md"
 # h353_run [VAR=value]... -- <command> [args...]: run in a clean environment with
@@ -537,6 +540,74 @@ assert_eq "$(jq -r '.models.m353m.command' "$H/run-models.json")" "$H/b/claude"
 h353_case 'H: model id with a space' "a probe
 a probe
 a run $R0 args=--m353-sp" -- "$DEBATE" -n 1 "--primary-gen=m353 sp" --primary-crit=m353c topic
+# --- #371: a model id that echo would read as an option (-n, -e) or, under
+# xpg_echo, as an escape (\c) is dispatched as written. Each case is run and
+# recorded first, then all are compared, so code without the fix shows every
+# case that fails. Model -n is stub a and -e stub b, so each probe names which
+# model was checked; the run's arguments name which model's template ran.
+M371_LABEL=()
+M371_GOT=()
+M371_WANT=()
+m371_case() { # <label> <want calls> [h353_run args...]: record exit status and calls
+  local label="$1" want="$2" rc
+  shift 2
+  : > "$H/calls"
+  rc=$(h353_run "$@")
+  M371_LABEL+=("$label")
+  M371_GOT+=("rc=$rc
+$(cat "$H/calls")")
+  M371_WANT+=("rc=0
+$want")
+}
+# J: not rotated, both arms of the non-rotated branch.
+m371_case 'J: models -n and -e' "a probe
+b probe
+a probe
+a run $R0 args=--m371-n
+b probe
+b run $R0 args=--m371-e" -- "$DEBATE" -n 2 --primary-gen=-n --primary-crit=-e topic
+# K: rotated, all four arms. Preflight order: gen×gen, crit×crit, gen×crit, crit×gen.
+m371_case 'K: models -n and -e, rotation' "a probe
+b probe
+b probe
+a probe
+a probe
+a run $R0 args=--m371-n
+b probe
+b run $R0 args=--m371-e
+b probe
+b run $R0 args=--m371-e
+a probe
+a run $R0 args=--m371-n" -- "$DEBATE" -n 4 --rotate --primary-gen=-n --primary-crit=-e topic
+# L: xpg_echo, which a caller's exported BASHOPTS turns on in bash 4.1 and later
+# (3.2 has no BASHOPTS, so there this case passes without the fix too). The
+# rotated transcript keeps the full id in its name and holds round 1's answer:
+# debate.sh creates every round file empty before dispatch, so existing is not
+# enough.
+m371_case 'L: model m371\c, xpg_echo' "a probe
+c probe
+a probe
+a run $R0 args=--m371-c
+c probe
+c run $R0" BASHOPTS=xpg_echo -- \
+  "$DEBATE" -n 2 --rotate '--primary-gen=m371\c' --primary-crit=m353c topic
+M371_LABEL+=('L: round 1 transcript')
+# `|| :`: a missing transcript is recorded as sed's message, not an errexit
+# before the comparison below reports J, K and L.
+M371_GOT+=("$(sed -n 1p "$H/dlog/h353/latest-debate/round-1-gen-m371\\c.md" 2>&1 || :)")
+M371_WANT+=('<!-- debate-round: 1 gen m371\c -->')
+i=0
+FAILED=0
+while [ "$i" -lt "${#M371_LABEL[@]}" ]; do
+  if [ "${M371_GOT[i]}" = "${M371_WANT[i]}" ]; then
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL: %s:\n--- expected\n%s\n--- got\n%s\n' "${M371_LABEL[i]}" "${M371_WANT[i]}" "${M371_GOT[i]}" >&2
+    FAILED=$((FAILED + 1))
+  fi
+  i=$((i + 1))
+done
+assert_eq "$FAILED" 0
 # I: ids that differ only in case stay two models under nocasematch, which a
 # caller's exported BASHOPTS turns on in bash 4.1 and later (3.2 has no BASHOPTS).
 h353_case 'I: case-only pair, nocasematch' "a probe
