@@ -26,6 +26,9 @@ unset DEV_TRIO_REVIEWER_MODEL DEV_TRIO_RESEARCHER_MODEL REVIEWER_CLI RESEARCHER_
 export DEV_TRIO_AGY_HOME=/nonexistent/spec-trio-test-agy-home
 # Fixture repos must not pick up the contributor's git setup (signing, hooks).
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# Fixtures make their directories with the process umask. Under 002 they would
+# build the group-writable log ancestors the wrappers refuse (#397).
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
