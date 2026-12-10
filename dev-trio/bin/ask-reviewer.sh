@@ -966,7 +966,8 @@ reviewer_dispatch() {
   if [ -n "$_REGISTRY_STDBUF" ]; then
     "$_REGISTRY_STDBUF" -oL "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
   else
-    "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+    # As registry.sh does: not a shell function of that name (#370).
+    command -- "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
   fi
   rc=$?
   AGENT_TEAM_MODELS_CONFIG=/dev/null/built-in-models-only
