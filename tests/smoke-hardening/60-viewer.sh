@@ -535,27 +535,35 @@ case "$2" in
   cleanup)  trap 'stop_attempt; exit 143' TERM
             ( sleep 30 ) <&0 &
             wait_attempt "$!" ;;
-  ignore)   rm -f "$1.ready" "$1.done"; : > "$1.hold"
+  ignore)   rm -f "$1.ready" "$1.done" "$1.ping" "$1.pong"; : > "$1.hold"
             # The child lives while .hold exists, not for a count of sleeps that
             # load stretches (#361); 60 s of wall clock ends it if nothing does.
-            # .done is its last act, so it marks an exit of its own.
+            # .done is its last act, so it marks an exit of its own. Each turn of
+            # its loop answers a .ping with a .pong.
             ( trap '' TERM; : > "$1.ready"
               end=$((SECONDS + 60))
-              while [ -f "$1.hold" ] && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
+              while [ -f "$1.hold" ] && [ "$SECONDS" -lt "$end" ]; do
+                if [ -f "$1.ping" ]; then : > "$1.pong"; fi
+                sleep 0.1
+              done
               : > "$1.done" ) <&0 &
             pid=$!
             i=0
             while [ ! -f "$1.ready" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
             stop_attempt
-            # Alive means no exit of its own and still a running job in this
-            # shell's table, which a reaped and reused PID cannot answer for.
-            if [ ! -f "$1.done" ] && attempt_running "$pid"; then echo "bounded=1"; else echo "bounded=0"; fi
+            # Alive means it answers a question asked only now, after the return
+            # (#395): a killed child cannot, though until it is reaped kill -0
+            # still finds its zombie, and `jobs` can still list it as running.
+            : > "$1.ping"
+            i=0
+            while [ ! -f "$1.pong" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+            if [ -f "$1.pong" ] && [ ! -f "$1.done" ]; then echo "bounded=1"; else echo "bounded=0"; fi
             # Reap it here, stderr closed: left to exit, bash may report the
             # killed job ("Killed: 9") into wait57's captured output (#169).
             # By job spec, and before .hold goes, so no PID is signalled after
             # the child could have exited and been reaped.
             { kill -9 %1 && wait "$pid"; } 2>/dev/null || true
-            rm -f "$1.hold" "$1.ready" "$1.done" ;;
+            rm -f "$1.hold" "$1.ready" "$1.done" "$1.ping" "$1.pong" ;;
 esac
 WAIT57
 wait57() { /bin/bash "$TMP/wait57.sh" "$TMP/wait57-funcs.sh" "$1" 2>&1; }
@@ -681,6 +689,12 @@ PYWAIT
 #     installing its TERM-ignore trap, so once the marker appears it cannot be
 #     stopped before the trap exists and fail this for the wrong reason (the
 #     readiness wait gives up after ~10 s).
+#     "Still running" is a positive sign (#395): after stop_attempt returns, the
+#     case writes a ping and the root must answer it within ~10 s. Asking the
+#     shell is not enough: a stop_attempt that sent the root SIGKILL and returned
+#     without reaping it passed `kill -0`, which finds the unreaped zombie, and
+#     `jobs -rp`, which bash had not yet updated. A root that is dead, or that
+#     exited after reaching its cap, cannot answer a ping written after the return.
 #     Its output goes to a file, not through $(...) (#390): if wait57.sh dies
 #     between stop_attempt's STOP and CONT, the stopped child and its sleep keep
 #     whatever they inherited open and run no loop, so a capture pipe would never
