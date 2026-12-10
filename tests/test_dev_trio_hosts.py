@@ -45,6 +45,12 @@ def range_pin(cwd, spec):
 class HostTests(unittest.TestCase):
     def setUp(self):
         git_isolation.isolate(self)
+        # Fixtures create their directories with the process umask: under a
+        # umask of 002 (an ordinary Ubuntu user) they would build
+        # group-writable log ancestors that the wrappers refuse (#386).
+        # Tests that exercise a permissive umask set it in their own child
+        # process.
+        self.addCleanup(os.umask, os.umask(0o022))
         temporary = tempfile.TemporaryDirectory(prefix="dev trio ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
