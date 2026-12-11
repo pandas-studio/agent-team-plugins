@@ -597,6 +597,108 @@ M371_LABEL+=('L: round 1 transcript')
 # before the comparison below reports J, K and L.
 M371_GOT+=("$(sed -n 1p "$H/dlog/h353/latest-debate/round-1-gen-m371\\c.md" 2>&1 || :)")
 M371_WANT+=('<!-- debate-round: 1 gen m371\c -->')
+# --- #392: the rotation banner, the role wrappers' progress lines, the role-log
+# header and the unknown-model diagnostics print a model id whole under xpg_echo
+# (bash 4.1 and later; 3.2 has no BASHOPTS, so there these rows pass without the
+# fix too). h353_run starts from env -i, so every run sets BASHOPTS itself. A
+# captured value ends in `x`, so a line that lost its newline shows. Each capture
+# that can find nothing is guarded with `|| :`: it is recorded, not an errexit.
+D392="$H/dlog392/h353"
+# M: rotated over four rounds, so the generator (round 1) and the critic (round 4)
+# both run model m371\c, each in a role log of its own under a fresh log dir.
+m371_case 'M: model m371\c, xpg_echo, rotation, 4 rounds' "a probe
+c probe
+c probe
+a probe
+a probe
+a run $R0 args=--m371-c
+c probe
+c run $R0
+c probe
+c run $R0
+a probe
+a run $R0 args=--m371-c" BASHOPTS=xpg_echo DEBATE_LOG_DIR="$H/dlog392" -- \
+  "$DEBATE" -n 4 --rotate '--primary-gen=m371\c' --primary-crit=m353c topic
+M371_LABEL+=('M: rotation banner')
+M371_GOT+=("$(grep '^Rotation:' "$H/out" || :; printf x)")
+M371_WANT+=('Rotation: ON  ·  primary-gen=m371\c  primary-crit=m353c
+x')
+M371_LABEL+=('M: role wrappers running lines')
+M371_GOT+=("$({ grep -E '^\[ask-(generator|critic)\] running \(' "$H/out" || :; } | LC_ALL=C sort; printf x)")
+M371_WANT+=("$(printf '%s\n' \
+  "[ask-critic] running (m353c) — monitor: tail -F $D392/latest-crit.log" \
+  "[ask-critic] running (m371\\c) — monitor: tail -F $D392/latest-crit.log" \
+  "[ask-generator] running (m353c) — monitor: tail -F $D392/latest-gen.log" \
+  "[ask-generator] running (m371\\c) — monitor: tail -F $D392/latest-gen.log"; printf x)")
+# The closing line names the role log it wrote: that path must be one of this
+# run's role logs before the rest of the line is compared. Known limit: what
+# debate.sh prints next starts with a newline, so a closing line that lost its
+# own would still read as a line of its own here. The line after it is not
+# checked: it reaches the file through the stdout pipeline, which can deliver
+# the answer's tail after the wrapper's stderr line.
+m392_closing_lines() {
+  local line path kind
+  { grep '^(log: ' "$H/out" || :; } | while IFS= read -r line; do
+    path="${line#(log: }"
+    path="${path%, rc=*}"
+    case "$path" in
+      "$D392"/gen-*.log) kind=gen ;;
+      "$D392"/crit-*.log) kind=crit ;;
+      *) kind="" ;;
+    esac
+    if [ -n "$kind" ] && [ -f "$path" ]; then
+      printf '%s %s\n' "$kind" "${line##*, rc=}"
+    else
+      printf 'not a role log of this run: %s\n' "$line"
+    fi
+  done | LC_ALL=C sort
+}
+M371_LABEL+=('M: role wrappers closing lines')
+M371_GOT+=("$(m392_closing_lines; printf x)")
+M371_WANT+=("$(printf '%s\n' 'crit 0, model=m353c)' 'crit 0, model=m371\c)' \
+  'gen 0, model=m353c)' 'gen 0, model=m371\c)'; printf x)")
+for kind in gen crit; do
+  M371_LABEL+=("M: $kind role-log headers")
+  M371_GOT+=("$({ grep -h '^=== MODEL: ' "$D392"/"$kind"-*.log || :; } | LC_ALL=C sort; printf x)")
+  M371_WANT+=("$(printf '%s\n' '=== MODEL: m353c ===' '=== MODEL: m371\c ==='; printf x)")
+done
+# N: not rotated, the other banner.
+m371_case 'N: model m371\c, xpg_echo, no rotation' "a probe
+a probe
+a run $R0 args=--m371-c" BASHOPTS=xpg_echo -- \
+  "$DEBATE" -n 1 '--primary-gen=m371\c' --primary-crit=m353c topic
+M371_LABEL+=('N: rotation banner')
+M371_GOT+=("$(grep '^Rotation:' "$H/out" || :; printf x)")
+M371_WANT+=('Rotation: OFF (gen=m371\c, crit=m353c)
+x')
+# E1-E5: refused before anything starts; the whole output is the one diagnostic.
+m392_refused() { # <label> <want line> [h353_run args...]
+  local label="$1" want="$2" rc
+  shift 2
+  : > "$H/calls"
+  rc=$(h353_run "$@")
+  M371_LABEL+=("$label")
+  M371_GOT+=("rc=$rc
+$({ cat "$H/calls" "$H/out" 2>&1 || :; }; printf x)")
+  M371_WANT+=("rc=2
+$want
+x")
+}
+m392_refused 'E1: unknown generator x392\c' \
+  "primary-gen: unknown model 'x392\\c' (run: agent-team-models list)" \
+  BASHOPTS=xpg_echo -- "$DEBATE" -n 1 '--primary-gen=x392\c' --primary-crit=m353c topic
+m392_refused 'E2: unknown critic x392\c' \
+  "primary-crit: unknown model 'x392\\c' (run: agent-team-models list)" \
+  BASHOPTS=xpg_echo -- "$DEBATE" -n 1 --primary-gen=m353c '--primary-crit=x392\c' topic
+m392_refused 'E3: one model m371\c for both roles' \
+  'primary-gen and primary-crit must differ (both = m371\c)' \
+  BASHOPTS=xpg_echo -- "$DEBATE" -n 1 '--primary-gen=m371\c' '--primary-crit=m371\c' topic
+m392_refused 'E4: ask-generator.sh, unknown model x392\c' \
+  "ask-generator: unknown model 'x392\\c' (run: agent-team-models list)" \
+  BASHOPTS=xpg_echo -- "$ROOT/debate-conductor/lib/ask-generator.sh" --model 'x392\c' question
+m392_refused 'E5: ask-critic.sh, unknown model x392\c' \
+  "ask-critic: unknown model 'x392\\c' (run: agent-team-models list)" \
+  BASHOPTS=xpg_echo -- "$ROOT/debate-conductor/lib/ask-critic.sh" --model 'x392\c' focus
 i=0
 FAILED=0
 while [ "$i" -lt "${#M371_LABEL[@]}" ]; do
