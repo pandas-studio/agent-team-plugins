@@ -174,6 +174,7 @@ class StageOverrideTests(unittest.TestCase):
         (repo / "spec.md").write_text("# Spec\n\nThe work file changes.\n")
         return repo
 
+    @unittest.skipUnless(shutil.which("jq"), "the drivers need jq")
     def test_a_bare_override_named_like_a_function_starts_the_executable(self):
         for index, shell in enumerate(SHELLS):
             for label, argv, overrides, colliding in STAGE_CASES:
