@@ -472,7 +472,8 @@ if [ "\${1-}" = auth ]; then
   printf '{"loggedIn":true}\n'
   exit 0
 fi
-cat > /dev/null
+# The prompt (every model here takes it on stdin) is kept for #391's cases.
+cat > "$H/stdin-$stub"
 printf '%s run R=%s G=%s C=%s%s\n' $stub "\${REGISTRY_CMD_OVERRIDE-unset}" \
   "\${GENERATOR_CLI-unset}" "\${CRITIC_CLI-unset}" "\${*:+ args=\$*}" >> "$H/calls"
 printf '## Verdict\nVerdict: RECONSIDER\n'
@@ -603,6 +604,73 @@ while [ "$i" -lt "${#M371_LABEL[@]}" ]; do
     PASS=$((PASS + 1))
   else
     printf 'FAIL: %s:\n--- expected\n%s\n--- got\n%s\n' "${M371_LABEL[i]}" "${M371_WANT[i]}" "${M371_GOT[i]}" >&2
+    FAILED=$((FAILED + 1))
+  fi
+  i=$((i + 1))
+done
+assert_eq "$FAILED" 0
+# --- #391: the round-1 context reaches the generator, and the role logs record
+# the query, context and focus, as written, not as echo prints them. Recorded
+# first, compared after, as for #371. Generator m353m is stub a, critic m353c
+# stub c; each stub keeps the prompt it read on stdin.
+M391_LABEL=()
+M391_GOT=()
+M391_WANT=()
+m391_record() { # <label> <want> <got>
+  M391_LABEL+=("$1")
+  M391_WANT+=("$2")
+  M391_GOT+=("$3")
+}
+# m391_between <first line> <end> <file>: the lines after the first line equal to
+# <first line>, up to the next line that is <end> (or, for an <end> ending in a
+# space, starts with it), then `<end>` — only when that line was found, so a
+# block cut short does not compare equal, and blank lines before it count. A
+# missing file is recorded as awk's message (`|| :`, as for #371's transcript).
+M391_END='
+<end>'
+m391_between() {
+  awk -v a="$1" -v b="$2" '
+    on && ($0 == b || (b ~ / $/ && index($0, b) == 1)) { print "<end>"; exit }
+    on { print }
+    $0 == a { on = 1 }' "$3" 2>&1 || :
+}
+# M: xpg_echo, which a caller's exported BASHOPTS turns on in bash 4.1 and later
+# (3.2 has no BASHOPTS, so there this case passes without the fix too). Under it
+# echo rewrites \n and \t and stops at \c.
+M391_CTX='see C:\new\c and more
+next\tline'
+M391_TOPIC='t391 \c tail'
+printf '%s\n' "$M391_CTX" > "$H/context-391m.md"
+: > "$H/stdin-a"
+: > "$H/stdin-c"
+rc=$(h353_run BASHOPTS=xpg_echo -- "$DEBATE" -n 2 --context="$H/context-391m.md" \
+  --primary-gen=m353m --primary-crit=m353c "$M391_TOPIC")
+m391_record 'M: rc' 'rc=0' "rc=$rc"
+m391_record 'M: generator prompt context' "$M391_CTX$M391_END" \
+  "$(m391_between '<user_context>' '</user_context>' "$H/stdin-a")"
+m391_record 'M: generator log query' "Topic: $M391_TOPIC. Produce an initial substantive draft.$M391_END" \
+  "$(m391_between '=== QUERY ===' '=== STDIN CONTEXT ===' "$H/dlog/h353/latest-gen.log")"
+m391_record 'M: generator log context' "$M391_CTX$M391_END" \
+  "$(m391_between '=== STDIN CONTEXT ===' '=== RESPONSE ===' "$H/dlog/h353/latest-gen.log")"
+m391_record 'M: critic log focus' \
+  "Topic: $M391_TOPIC. Critique the latest Generator draft adversarially. Focus on weaknesses, missed cases, and better alternatives.$M391_END" \
+  "$(m391_between '=== FOCUS ===' '=== RESEARCH FILE: ' "$H/dlog/h353/latest-crit.log")"
+# N: a context that is only option letters, which echo reads as options and
+# prints nothing for, in every bash.
+printf '%s\n' -n > "$H/context-391n.md"
+: > "$H/stdin-a"
+rc=$(h353_run -- "$DEBATE" -n 1 --context="$H/context-391n.md" \
+  --primary-gen=m353m --primary-crit=m353c t391n)
+m391_record 'N: rc' 'rc=0' "rc=$rc"
+m391_record 'N: generator prompt context' "-n$M391_END" \
+  "$(m391_between '<user_context>' '</user_context>' "$H/stdin-a")"
+i=0
+FAILED=0
+while [ "$i" -lt "${#M391_LABEL[@]}" ]; do
+  if [ "${M391_GOT[i]}" = "${M391_WANT[i]}" ]; then
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL: %s:\n--- expected\n%s\n--- got\n%s\n' "${M391_LABEL[i]}" "${M391_WANT[i]}" "${M391_GOT[i]}" >&2
     FAILED=$((FAILED + 1))
   fi
   i=$((i + 1))
