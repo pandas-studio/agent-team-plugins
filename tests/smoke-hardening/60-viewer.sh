@@ -550,14 +550,21 @@ case "$2" in
             pid=$!
             i=0
             while [ ! -f "$1.ready" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
-            stop_attempt
-            # Alive means it answers a question asked only now, after the return
-            # (#395): a killed child cannot, though until it is reaped kill -0
-            # still finds its zombie, and `jobs` can still list it as running.
-            : > "$1.ping"
-            i=0
-            while [ ! -f "$1.pong" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
-            if [ -f "$1.pong" ] && [ ! -f "$1.done" ]; then echo "bounded=1"; else echo "bounded=0"; fi
+            # A child that never said it was ready may not ignore TERM yet, so
+            # stop_attempt would end it and this would read as a regression of
+            # stop_attempt (#400). Say so instead, and only reap it below.
+            if [ ! -f "$1.ready" ]; then
+              echo "ready=0"
+            else
+              stop_attempt
+              # Alive means it answers a question asked only now, after the
+              # return (#395): a killed child cannot, though until it is reaped
+              # kill -0 still finds its zombie, and `jobs` can still list it.
+              : > "$1.ping"
+              i=0
+              while [ ! -f "$1.pong" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+              if [ -f "$1.pong" ] && [ ! -f "$1.done" ]; then echo "bounded=1"; else echo "bounded=0"; fi
+            fi
             # Reap it here, stderr closed: left to exit, bash may report the
             # killed job ("Killed: 9") into wait57's captured output (#169).
             # By job spec, and before .hold goes, so no PID is signalled after
@@ -687,8 +694,11 @@ PYWAIT
 #     fallback; a stop_attempt that reaches it fails this, as the #66 regression
 #     (waiting for the root) does. The child publishes readiness after
 #     installing its TERM-ignore trap, so once the marker appears it cannot be
-#     stopped before the trap exists and fail this for the wrong reason (the
-#     readiness wait gives up after ~10 s).
+#     stopped before the trap exists and fail this for the wrong reason. If the
+#     marker has not appeared after ~10 s, stop_attempt is not called and the
+#     case prints `ready=0` (#400), so a slow start fails this as itself rather
+#     than as `bounded=0`. `ready=0` means the marker was absent at that last
+#     check, even if the child writes it a moment later.
 #     "Still running" is a positive sign (#395): after stop_attempt returns, the
 #     case writes a ping and the root must answer it within ~10 s. Asking the
 #     shell is not enough: a stop_attempt that sent the root SIGKILL and returned
