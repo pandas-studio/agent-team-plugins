@@ -76,27 +76,50 @@ check the existing client first using the same saved opener context.
 A native Automation denial is distinct
 from sandbox denial: no retry/alternate-app permission cascade for TCC denial.
 A sandbox-denied opener may get one narrow host-approved retry. GUI failure
-is advisory when the tmux view is ready, including in strict tmux mode.
+is advisory when the opener verified the view (`view_verified: true`),
+including in strict tmux mode.
+
+**After the opener.** Once `open-view.sh` returned a result for a context,
+its `user_message` is the viewing instruction for that context. An attach or switch
+command is given only as that message gives it: never copy `attach_command` or
+`switch_command` from the opener's JSON or from preparation's result. After a
+view the opener could not verify (`view_verified: false`) the message gives no
+attach command, and none is shown. The raw `attach_command` and
+`switch_command` are for `ready-detached` when no opener returned a result.
+
+- Strict `--view=tmux`: dispatch a context the opener ran for only after an
+  opener result with `view_verified: true` for that same `context_file`. With
+  `view_verified: false`, send the opener's message verbatim; with no opener
+  result (host timeout, no JSON), say that the opener gave no result. Either
+  way do not call `run-debate.sh`; the user can prepare again. A fresh context (another invocation, an authentication retry) is
+  judged by its own preparation and opener result, never by an earlier one.
+- `auto` with `view_verified: false`: send the opener's message verbatim, then,
+  in a separate paragraph, both `tail_commands` from the opener result as the
+  manual fallback; dispatch may follow. `auto` with no usable opener result:
+  check for an attached client as above; the view was not found unverified, so
+  preparation's message still applies.
 
 **Send a chat message BEFORE starting the long-running dispatch tool call:**
 Copy the actual commands below into assistant text. Tool output alone is not
 the viewing instruction, and `--view=none` does not waive this step.
-The most recent helper supplies a ready-to-send `user_message` (use the opener's
-message if opening was requested): **send that text verbatim as your assistant
+The most recent helper supplies a ready-to-send `user_message` (the opener's
+message once the opener returned a result; with none, as "After the opener"
+says): **send that text verbatim as your assistant
 reply after setup/optional opening and before the dispatch tool call**.
 
 - `present`: verified Generator/Critic viewers are in this tmux window.
 - `ready-detached`: a background view is prepared, **no terminal is visible
-  yet**. Show the exact `attach_command` and say to use another terminal
-  tab/window on the **same machine and user**. If opening confirmed an attached
-  client, report that fact. `launch-requested` is not verified attachment.
+  yet**. With no opener, show the exact `attach_command` and say to use another
+  terminal tab/window on the **same machine and user**. After the opener, its
+  message decides (above). If opening confirmed an attached client, report that
+  fact. `launch-requested` is not verified attachment.
 - `manual`: show both `tail_commands` and the actual fallback reason.
 
 Do not wait for a recurring preference question: the default immediately
 continues. Offer “뷰 열어줘” as a later action. Mid-command handling may wait
 until the host yields; `--open-view` is for watching from the beginning.
-`switch_command` is only for a terminal inside the **same tmux server/socket**;
-otherwise open a tab outside that tmux and use `attach_command`.
+With no opener, `switch_command` is only for a terminal inside the **same tmux
+server/socket**; otherwise open a tab outside that tmux and use `attach_command`.
 
 Default tmux keys: `Ctrl-b d` detaches, `Ctrl-b [` scrolls; `space` pauses one
 viewer and `q` stops it. Neither stops the debate in its separate PM. A later

@@ -61,11 +61,12 @@ controls are consumed. A `--` that ends the controls is dropped with them.
 
 Prepare a fresh context, optionally open, and **show viewing instructions in
 chat before dispatch** in a separate tool call. Use the returned context file.
-Copy the actual attach command or both manual tail commands into that visible
-reply; tool output does not count, including for `--view=none`. Only `present`
-permits confirming current-window viewers. Do not dispatch before this reply.
-Send the latest helper's `user_message` verbatim before dispatch: use the opener's
-message if opening was requested, otherwise preparation's, even for `--view=none`.
+**Required visible reply between setup and dispatch:** what it says follows
+§3 of the shared contract as written — which helper's `user_message` to send
+verbatim, which attach, switch or tail commands go with it, and when strict
+`--view=tmux` does not dispatch. Send it as your chat reply before the dispatch
+tool call: tool output alone does not count, and `--view=none` or a short run
+does not waive it. Only `present` permits saying the current panes are ready.
 It reuses the debate directory's saved model pair and any saved rotation unless
 this invocation passes explicit model flags/env vars. Start a fresh debate to
 change model pairs inside rotation or to change whether rotation is enabled.
@@ -77,9 +78,7 @@ run-debate.sh --host=claude --context '<context_file>' --continue-from '<absolut
 The topic and every other substituted value is one single-quoted word, and a
 `'` inside it is written `'\''`; never double quotes.
 
-Only say the current panes are ready for `present`; detached/manual states
-need their actual connection/tail instructions. Use a host timeout or
-background/poll mechanism sufficient for the long run.
+Use a host timeout or background/poll mechanism sufficient for the long run.
 
 ## 5 · Summarise after completion
 

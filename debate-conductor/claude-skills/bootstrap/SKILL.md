@@ -20,11 +20,13 @@ legacy window remains intact; a separate detached view is prepared instead.
 Outside tmux it prepares two viewers with the same team/log directory the
 debate uses. No terminal automatically appears from preparation alone.
 
-With `--open-view`, call `open-view.sh --context '<exact context_file>'` and
-the selected `--terminal` value. Report the helper's actual connection state;
-window launch alone is not confirmed tmux attachment. Without opening, show
-the exact attach command for another terminal tab/window on this machine/user.
-For manual fallback, show both tail commands and the actual reason.
+With `--open-view` and a `ready-detached` preparation, call
+`open-view.sh --context '<exact context_file>'` and the selected `--terminal`
+value.
+
+Always end with the viewing instructions §3 of the shared contract gives for
+the latest result, as written — with or without opening, `manual` included;
+its dispatch rules do not apply here.
 
 Preserve the context path for later requests. Never unset tmux options, kill
 user panes, implicitly change another window, or change permission settings.

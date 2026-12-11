@@ -716,7 +716,9 @@ sys.exit({rc!r})
         ctx = self.prepare()
         result = self.cli("open-view.sh", "--context", ctx["context_file"])
         self.assertEqual(result.returncode, 2)
-        self.assertEqual(json.loads(result.stdout)["reason_code"], "no-view")
+        out = json.loads(result.stdout)
+        self.assertEqual(out["reason_code"], "no-view")
+        self.assertIs(out["view_verified"], False)
 
     def test_existing_client_is_reused_without_window(self):
         ctx = self.prepare("--view=tmux")
@@ -726,7 +728,9 @@ sys.exit({rc!r})
         self.tool("osascript", 'exit 99\n')
         result = self.cli("open-view.sh", "--context", ctx["context_file"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["status"], "attached")
+        out = json.loads(result.stdout)
+        self.assertEqual(out["status"], "attached")
+        self.assertIs(out["view_verified"], True)
 
     def test_jq_failing_after_geometry_output_is_a_changed_view(self):
         ctx = self.prepare("--view=tmux")
@@ -737,7 +741,9 @@ sys.exit({rc!r})
         self.jq_failing_after_geometry_output()
         result = self.cli("open-view.sh", "--context", ctx["context_file"])
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout)["reason_code"], "changed-view")
+        out = json.loads(result.stdout)
+        self.assertEqual(out["reason_code"], "changed-view")
+        self.assertIs(out["view_verified"], False)
 
     def test_jq_failing_after_context_cwd_output_is_rejected(self):
         ctx = self.prepare("--view=tmux")
@@ -773,6 +779,7 @@ sys.exit({rc!r})
                 self.assertEqual(out["reason_code"], code)
                 self.assertTrue(out["reason"])
                 self.assertEqual(out["user_message"], self.unverified_message(out["reason"]))
+                self.assertIs(out["view_verified"], False)
 
     @staticmethod
     def unverified_message(reason):
@@ -831,6 +838,7 @@ sys.exit({rc!r})
                 self.assertEqual((out["status"], out["reason_code"], out["reason"]),
                                  ("open-failed", code, reason))
                 self.assertEqual(out["user_message"], self.unverified_message(reason))
+                self.assertIs(out["view_verified"], False)
 
     def test_jq_failing_after_launch_cwd_output_does_not_launch(self):
         ctx = self.prepare('--view=tmux')
@@ -845,6 +853,8 @@ sys.exit({rc!r})
         out = json.loads(result.stdout)
         self.assertEqual(out['reason_code'], 'setup-failed')
         self.assertTrue(out['reason'])
+        # The same reason_code as the unverified setup failures, after verification (#385).
+        self.assertIs(out['view_verified'], True)
         self.assertFalse(launches.exists())
 
     def test_silent_launcher_failure_has_its_own_reason(self):
@@ -980,6 +990,7 @@ sys.exit(1)
                 self.assertEqual(calls(), 1)
                 out = json.loads(result.stdout)
                 self.assertEqual((out['status'], out['reason_code']), (status, code))
+                self.assertIs(out['view_verified'], True)
 
     def test_remote_environment_only_returns_instructions(self):
         ctx = self.prepare("--view=tmux")
@@ -987,6 +998,7 @@ sys.exit(1)
         self.assertEqual(result.returncode, 2)
         out = json.loads(result.stdout)
         self.assertEqual(out["reason_code"], "unsupported-host")
+        self.assertIs(out["view_verified"], True)
         # The view was verified before the host check, so it is still offered (#378).
         self.assertEqual(out["user_message"], "Automatic window opening was not completed: "
                          + out["reason"] + "\nThe background view remains ready. In another "
@@ -1028,7 +1040,9 @@ sys.exit(1)
         ctx = self.prepare('--view=tmux')
         result = self.cli('open-view.sh', '--context', ctx['context_file'], '--terminal=terminal')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'launch-requested')
+        out = json.loads(result.stdout)
+        self.assertEqual(out['status'], 'launch-requested')
+        self.assertIs(out['view_verified'], True)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS terminal availability')
     def test_sandbox_denial_keeps_ready_view_and_reports_attach(self):
@@ -1040,6 +1054,7 @@ sys.exit(1)
         self.assertEqual(data['status'], 'open-failed')
         self.assertEqual(data['reason_code'], 'sandbox-denied')
         self.assertEqual(data['attach_command'], ctx['attach_command'])
+        self.assertIs(data['view_verified'], True)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS terminal availability')
     def test_native_event_timeout_is_pending_not_failed_or_duplicate(self):
