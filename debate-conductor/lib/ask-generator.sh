@@ -212,10 +212,10 @@ fi
   echo "=== ask-generator.sh @ $TS ==="
   echo "=== MODEL: $MODEL ==="
   echo "=== QUERY ==="
-  echo "$QUERY"
+  printf '%s\n' "$QUERY"
   if [ -n "$STDIN_CONTEXT" ]; then
     echo "=== STDIN CONTEXT ==="
-    echo "$STDIN_CONTEXT"
+    printf '%s\n' "$STDIN_CONTEXT"
   fi
   echo "=== RESPONSE ==="
 } >>/dev/fd/8

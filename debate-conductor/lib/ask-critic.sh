@@ -220,7 +220,7 @@ fi
   echo "=== ask-critic.sh @ $TS ==="
   echo "=== MODEL: $MODEL ==="
   echo "=== FOCUS ==="
-  echo "$FOCUS"
+  printf '%s\n' "$FOCUS"
   if [ -n "$RESEARCH_FILE" ]; then
     echo "=== RESEARCH FILE: $RESEARCH_FILE ==="
   fi

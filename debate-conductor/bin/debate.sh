@@ -1346,7 +1346,7 @@ for r in $(round_range "$START_ROUND" "$END_ROUND"); do
         (
           {
             print_marker "$r" gen "$GEN_MODEL"
-            echo "$CONTEXT_BLOCK" | "$SCRIPT_DIR/../lib/ask-generator.sh" --model "$GEN_MODEL" --checked-cli "$ROUND_CLI" "Topic: $TOPIC. Produce an initial substantive draft."
+            printf '%s\n' "$CONTEXT_BLOCK" | "$SCRIPT_DIR/../lib/ask-generator.sh" --model "$GEN_MODEL" --checked-cli "$ROUND_CLI" "Topic: $TOPIC. Produce an initial substantive draft."
           } | strip_stream_controls | tee "$OUT" | tee -a "$DEBATE_DIR/stream-gen.log"
         ) </dev/null &
       else
