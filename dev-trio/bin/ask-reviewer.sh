@@ -801,7 +801,7 @@ esac
 run_open_log
 run_header_body() {
   echo "=== FOCUS ==="
-  echo "$FOCUS"
+  printf '%s\n' "$FOCUS"
   if [ -n "$RESUME_SESSION" ]; then
     echo "=== RESUME SESSION: $RESUME_SESSION ==="
   fi
