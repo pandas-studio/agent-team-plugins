@@ -165,12 +165,13 @@ class StageOverrideTests(unittest.TestCase):
         git = ["git", "-C", str(repo)]
         subprocess.run([*git, "init", "-q"], check=True, env=self.env)
         (repo / "seed.txt").write_text("seed\n")
-        subprocess.run([*git, "add", "seed.txt"], check=True, env=self.env)
+        # Committed: spec-trio's scope gate counts an untracked file as a change.
+        (repo / "PROMPT.md").write_text("Change the work file.\n")
+        subprocess.run([*git, "add", "seed.txt", "PROMPT.md"], check=True, env=self.env)
         subprocess.run([*git, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
                         "commit", "-qm", "ralph iter 1: seed"], check=True, env=self.env)
         (repo / "BACKLOG.md").write_text("- [ ] change the work file\n")
         (repo / "spec.md").write_text("# Spec\n\nThe work file changes.\n")
-        (repo / "PROMPT.md").write_text("Change the work file.\n")
         return repo
 
     def test_a_bare_override_named_like_a_function_starts_the_executable(self):
@@ -193,11 +194,12 @@ class StageOverrideTests(unittest.TestCase):
                     expected = [f"EXECUTABLE {(self.path_bin if var == colliding else self.abs_bin) / stub} -p"
                                 for var, stub in overrides.items()]
                     self.assertEqual(trace, expected, result.stdout[-2000:] + result.stderr[-2000:])
+                    self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
 
-    # The fix-pass coder sites run only after a review asks for a fix, which the
-    # runs above never reach. Every line that names an override, comments included,
-    # is listed here verbatim: a new, moved or reworded use fails until it is read
-    # and added.
+    # The second coder launch (CODE2_LOG) runs only after a review asks for
+    # research (## NEED RESEARCH), which the runs above never reach. Every line
+    # that names an override, comments included, is listed here verbatim: a
+    # new, moved or reworded use fails until it is read and added.
     OVERRIDE_LINES = {
         "ralph-trio/bin/ralph-solo.sh": [
             '[ -n "${WORKER_CLI:-}" ] || trio_check_model "$WORKER_MODEL" || exit 2',
