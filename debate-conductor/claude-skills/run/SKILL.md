@@ -72,15 +72,12 @@ before dispatch**, then run `run-debate.sh`. These scripts are on the plugin
 PATH. Preserve the exact returned `context_file`. Bootstrap is optional.
 Use a host timeout or background/poll mechanism for a 3–10 minute run.
 
-**Required visible reply between setup and dispatch:** copy the actual attach
-command (`ready-detached`) or **both actual tail commands** (`manual`, including
-`--view=none`) into your chat reply, with the state. Tool output alone does not
-count. Do not issue the dispatch Bash call before this reply. For `present`,
-explicitly confirm the verified current-window viewers.
-The helper's `user_message` is already formatted: if opening was requested,
-call the opener first and send its message; otherwise send preparation's message
-immediately. Never dispatch before that reply, even with `--view=none` or a
-short run.
+**Required visible reply between setup and dispatch:** what it says follows
+§3 of the shared contract as written — which helper's `user_message` to send
+verbatim, which attach, switch or tail commands go with it, and when strict
+`--view=tmux` does not dispatch. Send it as your chat reply before the dispatch
+tool call: tool output alone does not count, and `--view=none` or a short run
+does not waive it. Only `present` permits saying the current panes are ready.
 
 For a **topics/ reference**:
 ```
@@ -95,10 +92,8 @@ run-debate.sh --host=claude --context '<context_file>' -- -n '<ROUNDS>' [model/m
 Pass the topic as one argument: one single-quoted word, with a `'` inside it
 written `'\''`; so is every other substituted value (`context_file`, model ids,
 the round count, a context file). Never double quotes: inside `"..."` the
-shell still runs `$(...)` and backticks and expands `$VAR`. Only `present` permits saying the current
-panes are ready. `ready-detached` needs the emitted attach command in another
-terminal; a background session alone is not visible. `manual` needs both tail
-commands. Do not paste full transcripts into chat.
+shell still runs `$(...)` and backticks and expands `$VAR`. Do not paste full
+transcripts into chat.
 
 For role rotation experiments, add `--rotate` (model alternates each pair of rounds). For non-default model assignments, pass `--primary-gen='<model>'` (`--gen='<model>'`) and/or `--primary-crit='<model>'` (`--crit='<model>'`).
 

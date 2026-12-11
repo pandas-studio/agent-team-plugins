@@ -25,7 +25,7 @@ emit() {
   jq -cn --arg status "$1" --arg reason "$2" --arg code "$3" --arg terminal "$TERMINAL" \
     --arg handle "$HANDLE" --arg view_ok "$VIEW_OK" --argjson context "$DATA" '{status:$status,reason:$reason,reason_code:$code,
       terminal:$terminal,context_file:$context.context_file,attach_command:$context.attach_command,
-      terminal_handle:$handle,tail_commands:$context.tail_commands,
+      terminal_handle:$handle,tail_commands:$context.tail_commands,view_verified:($view_ok == "1"),
       user_message:(if $status == "attached" then "Live view is attached. " + $reason
         elif $status == "launch-requested" then $reason
         elif $context.status == "ready-detached" and $view_ok == "1" then

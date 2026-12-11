@@ -16,13 +16,13 @@ paths for all helpers, never assume bin is on PATH. Prepare in one tool call,
 optionally open in another, **show the viewing instructions in chat before
 dispatch**, then pass the topic as one single-quoted argument:
 
-Copy the actual attach command (`ready-detached`) or **both tail commands**
-(`manual`, even for `--view=none`) into your visible reply before the dispatch
-tool call. Tool output alone does not count. For `present`, confirm the verified
-current-window viewers. Do not skip this reply to save a message.
-Send the latest helper's `user_message` verbatim before dispatch: call the opener
-first if opening was requested; otherwise send preparation's message immediately.
-This includes short runs and `--view=none`.
+**Required visible reply between setup and dispatch:** what it says follows
+§3 of the shared contract as written — which helper's `user_message` to send
+verbatim, which attach, switch or tail commands go with it, and when strict
+`--view=tmux` does not dispatch. Send it as your chat reply before the dispatch
+tool call: tool output alone does not count, and `--view=none` or a short run
+does not waive it. Only `present` permits saying the current panes are ready.
+Do not skip this reply to save a message.
 
 ```bash
 '<plugin-root>/bin/run-debate.sh' --host=agy --context '<exact context_file>' -- -n '<rounds>' [flags] '<topic>' ['<context-file.md>']
