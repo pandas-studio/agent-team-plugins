@@ -26,8 +26,12 @@ emit() {
     --arg handle "$HANDLE" --arg view_ok "$VIEW_OK" --argjson context "$DATA" '{status:$status,reason:$reason,reason_code:$code,
       terminal:$terminal,context_file:$context.context_file,attach_command:$context.attach_command,
       terminal_handle:$handle,tail_commands:$context.tail_commands,view_verified:($view_ok == "1"),
-      user_message:(if $status == "attached" then "Live view is attached. " + $reason
-        elif $status == "launch-requested" then $reason
+      user_message:(if $status == "attached" and $view_ok == "1" then "Live view is attached. " + $reason
+        elif $status == "attached" then
+          "A terminal client attached, but the prepared view could no longer be verified after the launch; prepare the view again."
+        elif $status == "launch-requested" and $view_ok == "1" then $reason
+        elif $status == "launch-requested" then
+          $reason + "\nThe prepared view could no longer be verified after the launch, so no attach command is given; prepare the view again."
         elif $context.status == "ready-detached" and $view_ok == "1" then
           "Automatic window opening was not completed: " + $reason +
           "\nThe background view remains ready. In another terminal on the same machine/user, run:\n" + $context.attach_command
@@ -73,8 +77,33 @@ CMD="/usr/bin/env -u TMUX -u TMUX_PANE $(view_quote "$VIEW_TMUX") -S $(view_quot
 # Ghostty's macOS .shell launcher already prepends `exec -l` (v1.3.1
 # src/termio/Exec.zig). It needs an executable, not another exec builtin.
 [ "$TERMINAL" = ghostty ] || CMD="exec $CMD"
+# After the launch the view is checked again before each result: the tmux server, the
+# session or a viewer may be gone by then, or the session replaced by another view.
+still_verified() {
+  local now rtype owner gen crit nonce
+  now=$(view_record "$TARGET:") && [ "$now" = "$record" ] &&
+    view_record_matches "$now" "$team" "$log_dir" &&
+    rtype=$(printf '%s' "$now" | jq -r .type) && [ "$rtype" = detached ] &&
+    view_complete "$TARGET:" "$now" && view_geometry_matches "$TARGET:" "$now" &&
+    owner=$(view_tmux show-options -qv -t "$TARGET:" @debate-view-owner) &&
+    case "$owner" in debate-conductor-v1:*) ;; *) false ;; esac &&
+    gen=$(printf '%s' "$now" | jq -r .gen) && crit=$(printf '%s' "$now" | jq -r .crit) &&
+    nonce=$(printf '%s' "$now" | jq -r .nonce) &&
+    view_pane_ready "$gen" gen "$nonce" "$team" "$log_dir" &&
+    view_pane_ready "$crit" crit "$nonce" "$team" "$log_dir"
+}
+# A last client probe that failed leaves the view uninspected, as before the launch.
+post_launch_check() { { [ "$probe_ok" = 1 ] && still_verified 2>/dev/null; } || VIEW_OK=""; }
+# Each probe records whether list-clients answered; a failure still reads as no client.
+probe_clients() {
+  if clients=$(view_tmux list-clients -t "$TARGET" -F '#{client_name}' 2>/dev/null); then
+    probe_ok=1
+  else
+    probe_ok="" clients=""
+  fi
+}
 umask 077
-ERR="" OUT="" pid=""
+ERR="" OUT="" pid="" probe_ok=""
 # set -e applies inside the trap: without `|| :` a failed kill or rm would replace
 # the exit status (2 after fail) with 1. One rm, so one refused file skips no other.
 trap '{ [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :; }; [ -z "$ERR" ] || rm -f "$ERR" ${OUT:+"$OUT"} || :' EXIT
@@ -104,17 +133,18 @@ if [ "$rc" != 0 ]; then
   # failed launcher may have opened a window whose client attaches now or a
   # moment later; a native Apple Event timeout may still complete later.
   # Inspect now, then poll as after a success, before reporting failure.
-  clients=$(view_tmux list-clients -t "$TARGET" -F '#{client_name}' 2>/dev/null) || clients=""
-  if [ -n "$clients" ]; then emit attached 'Terminal client attachment verified.' ''; exit 0; fi
+  probe_clients
+  if [ -n "$clients" ]; then post_launch_check; emit attached 'Terminal client attachment verified.' ''; exit 0; fi
 fi
 # About five seconds: SECONDS counts whole seconds.
 deadline=$((SECONDS + 5))
 while [ "$SECONDS" -lt "$deadline" ]; do
-  clients=$(view_tmux list-clients -t "$TARGET" -F '#{client_name}' 2>/dev/null) || clients=""
-  if [ -n "$clients" ]; then emit attached 'Terminal client attachment verified.' ''; exit 0; fi
+  probe_clients
+  if [ -n "$clients" ]; then post_launch_check; emit attached 'Terminal client attachment verified.' ''; exit 0; fi
   # A failed sleep must not end the script under set -e without its JSON.
   sleep 0.1 || break
 done
+post_launch_check
 case "$code" in
   '') emit launch-requested 'Window launch requested; tmux attachment is unconfirmed. Check the new window before attempting another attachment.' attachment-unconfirmed ;;
   automation-timeout) emit launch-requested 'Automation consent may still be pending; the window may appear later. Check the new window/client before attempting another attachment.' automation-timeout ;;
