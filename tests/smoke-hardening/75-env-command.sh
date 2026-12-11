@@ -642,7 +642,6 @@ next\tline'
 M391_TOPIC='t391 \c tail'
 printf '%s\n' "$M391_CTX" > "$H/context-391m.md"
 : > "$H/stdin-a"
-: > "$H/stdin-c"
 rc=$(h353_run BASHOPTS=xpg_echo -- "$DEBATE" -n 2 --context="$H/context-391m.md" \
   --primary-gen=m353m --primary-crit=m353c "$M391_TOPIC")
 m391_record 'M: rc' 'rc=0' "rc=$rc"
@@ -656,7 +655,8 @@ m391_record 'M: critic log focus' \
   "Topic: $M391_TOPIC. Critique the latest Generator draft adversarially. Focus on weaknesses, missed cases, and better alternatives.$M391_END" \
   "$(m391_between '=== FOCUS ===' '=== RESEARCH FILE: ' "$H/dlog/h353/latest-crit.log")"
 # N: a context that is only option letters, which echo reads as options and
-# prints nothing for, in every bash.
+# prints nothing for, in every bash — so on bash 3.2 too this case sees both the
+# context debate.sh hands over and the copy the generator's role log keeps.
 printf '%s\n' -n > "$H/context-391n.md"
 : > "$H/stdin-a"
 rc=$(h353_run -- "$DEBATE" -n 1 --context="$H/context-391n.md" \
@@ -664,6 +664,8 @@ rc=$(h353_run -- "$DEBATE" -n 1 --context="$H/context-391n.md" \
 m391_record 'N: rc' 'rc=0' "rc=$rc"
 m391_record 'N: generator prompt context' "-n$M391_END" \
   "$(m391_between '<user_context>' '</user_context>' "$H/stdin-a")"
+m391_record 'N: generator log context' "-n$M391_END" \
+  "$(m391_between '=== STDIN CONTEXT ===' '=== RESPONSE ===' "$H/dlog/h353/latest-gen.log")"
 i=0
 FAILED=0
 while [ "$i" -lt "${#M391_LABEL[@]}" ]; do
