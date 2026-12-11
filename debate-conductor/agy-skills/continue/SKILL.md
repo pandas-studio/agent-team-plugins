@@ -19,10 +19,13 @@ Prepare with explicit `--team`/`--log-base` derived from the chosen directory
 (nonstandard parent: manual `--log-dir`). Use absolute plugin helper paths.
 Prepare, optionally open, **show viewing instructions in chat before dispatch**,
 then dispatch in a separate long-running tool call:
-Copy the actual attach command or both manual tail commands into the visible
-reply first (even for `--view=none`); tool output alone does not count.
-Send the latest helper's `user_message` verbatim before dispatch, after the
-optional opener step if requested.
+
+**Required visible reply between setup and dispatch:** what it says follows
+§3 of the shared contract as written — which helper's `user_message` to send
+verbatim, which attach, switch or tail commands go with it, and when strict
+`--view=tmux` does not dispatch. Send it as your chat reply before the dispatch
+tool call: tool output alone does not count, and `--view=none` or a short run
+does not waive it. Only `present` permits saying the current panes are ready.
 
 Read `<debate-dir>/topic.txt` and run:
 
