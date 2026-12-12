@@ -238,9 +238,10 @@ passed; a verdict, counts or a NEED section come only from a successful one.
   `- 없음.` empty markers allow trailing whitespace and are already excluded.
 - `status: "permission-denied"` (exit 3): headless agy auto-denied a tool and
   wrote no review. Report each `denied` entry (a target agy recorded as
-  denied; agy 1.2.9 ignores `unsandboxed(...)` rules; empty means agy
-  recorded none) and `conversation_ids`, and point to the
-  README section "Resolve a confirmed agy permission denial". A
+  denied; agy ignored `unsandboxed(...)` rules (observed on 1.2.9, 2026-09),
+  so do not suggest one as a fix; empty means agy recorded none) and
+  `conversation_ids`, and point to the README section "Resolve a confirmed
+  agy permission denial". A
   `read_file(<path>)` entry is a path to check (outside the workspace? does it
   exist?), not a rule to add. If a denied
   `command(git ...)` target contains backticks (`` ` ``), `$()`, or shell
@@ -250,7 +251,7 @@ passed; a verdict, counts or a NEED section come only from a successful one.
 - `status: "parse-failed"` (exit 3) or `"invocation-failed"`: report the
   failure, its `error`, and the artifact paths. There is no verdict. A
   `parse-failed` result with `invocation_rc: 0` is a finished review that broke
-  the output format (#125): repeat it once with the same focus, every original
+  the output format: repeat it once with the same focus, every original
   flag (including `--summary` and `--model`) and the same attachments, and report both runs' artifact paths. If the
   reviewed code changed in between, that is a new review, not a retry; if the
   retry fails to parse too, stop and report both. Never read a verdict or
