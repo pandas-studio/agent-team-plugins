@@ -413,10 +413,10 @@ manifest_add_input kind=question value="$QUERY"
 run_open_log
 run_header_body() {
   echo "=== QUERY ==="
-  echo "$QUERY"
+  printf '%s\n' "$QUERY"
   if [ -n "$STDIN_CONTEXT" ]; then
     echo "=== STDIN CONTEXT ==="
-    echo "$STDIN_CONTEXT"
+    printf '%s\n' "$STDIN_CONTEXT"
   fi
 }
 run_write_header "$RESEARCHER_MODEL"

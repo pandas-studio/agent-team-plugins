@@ -80,4 +80,79 @@ printf '%s\n' '{"models":{"codex-no-memories":{"command":"codex","env_command":"
   > "$TMP/shadow-models.json"
 assert_refused AGENT_TEAM_MODELS_CONFIG="$TMP/shadow-models.json"
 
+# --- #402: the role logs record the focus, the query and the stdin context as
+# written, not as echo prints them. Recorded first, compared after, as for #371.
+# The researcher runs the built-in codex model on the same stub: its default,
+# agy, would add an AGY LOG header under this fixture's agy home. RESEARCHER_CLI
+# outranks --model (it is the registry override), so it is cleared as
+# run_ask_codex clears REVIEWER_CLI.
+run_ask_researcher() { # <stdin context> [VAR=value]...; ASK_ARGS as for run_ask_codex
+  local ctx="$1"
+  shift
+  (cd "$TMP/repo" && printf '%s\n' "$ctx" | env -u RESEARCHER_CLI -u DEV_TRIO_RESEARCHER_MODEL \
+    -u DEV_TRIO_PM_HOST -u MANIFEST_PARENT_TMP CODEX_CLI="$STUB_CLI" STUB_ARGV="$TMP/argv" \
+    AGENT_TEAM=smoke TMUX="" DEV_TRIO_LOG_DIR="$TMP/log" \
+    AGENT_TEAM_MODELS_CONFIG="$TMP/no-models.json" \
+    "$@" "$ROOT/dev-trio/bin/ask-researcher.sh" --model codex "${ASK_ARGS[@]}" >/dev/null 2>&1)
+}
+# p402_block <first line> <end> <file>: the lines after the first line equal to
+# <first line>, up to the next line that is <end> (or, for an <end> ending in a
+# space, starts with it), then `<end>` — only when that line was found, so a
+# block cut short does not compare equal. A missing file is recorded as awk's
+# message (`|| :`: a failing capture must not exit before the comparison).
+P402_END='
+<end>'
+p402_block() {
+  awk -v a="$1" -v b="$2" '
+    on && ($0 == b || (b ~ / $/ && index($0, b) == 1)) { print "<end>"; exit }
+    on { print }
+    $0 == a { on = 1 }' "$3" 2>&1 || :
+}
+P402_LABEL=()
+P402_GOT=()
+P402_WANT=()
+p402_record() { # <label> <want> <got>
+  P402_LABEL+=("$1")
+  P402_WANT+=("$2")
+  P402_GOT+=("$3")
+}
+p402_case() { # <label> <focus/query> <stdin context> [VAR=value]...
+  local label="$1" text="$2" ctx="$3" rc
+  shift 3
+  # An empty BASH_ENV: a caller's startup file could turn xpg_echo back off.
+  set -- BASH_ENV= "$@"
+  ASK_ARGS=(-- "$text")
+  rc=0
+  run_ask_codex "$@" || rc=$?
+  p402_record "$label: reviewer rc" 0 "$rc"
+  p402_record "$label: reviewer focus" "$text$P402_END" \
+    "$(p402_block '=== FOCUS ===' '=== PM HOST: ' "$TMP/log/smoke/latest-reviewer.log")"
+  rc=0
+  run_ask_researcher "$ctx" "$@" || rc=$?
+  p402_record "$label: researcher rc" 0 "$rc"
+  p402_record "$label: researcher query" "$text$P402_END" \
+    "$(p402_block '=== QUERY ===' '=== STDIN CONTEXT ===' "$TMP/log/smoke/latest-researcher.log")"
+  p402_record "$label: researcher context" "$ctx$P402_END" \
+    "$(p402_block '=== STDIN CONTEXT ===' '=== PM HOST: ' "$TMP/log/smoke/latest-researcher.log")"
+}
+# P: values that are only option letters, which echo prints as nothing in every bash.
+p402_case P -n -e
+# X: xpg_echo, which a caller's exported BASHOPTS turns on in bash 4.1 and later
+# (3.2 has no BASHOPTS, so there this case passes without the fix too). Under it
+# echo rewrites \n and \t and stops at \c.
+p402_case X 'see a\tb C:\new\c tail' 'ctx a\tb C:\new\c tail
+next\tline' BASHOPTS=xpg_echo
+i=0
+FAILED=0
+while [ "$i" -lt "${#P402_LABEL[@]}" ]; do
+  if [ "${P402_GOT[i]}" = "${P402_WANT[i]}" ]; then
+    PASS=$((PASS + 1))
+  else
+    printf 'FAIL: %s:\n--- expected\n%s\n--- got\n%s\n' "${P402_LABEL[i]}" "${P402_WANT[i]}" "${P402_GOT[i]}" >&2
+    FAILED=$((FAILED + 1))
+  fi
+  i=$((i + 1))
+done
+assert_eq "$FAILED" 0
+
 smoke_done 20-dev-reviewer
