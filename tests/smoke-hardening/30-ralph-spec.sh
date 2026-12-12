@@ -164,6 +164,50 @@ printf 'META-STDIN-SENTINEL\n' > "$TMP/meta.stdin"
   "$ROOT/ralph-trio/bin/ralph-meta.sh" --since "1 hour ago" >/dev/null 2>&1 <"$TMP/meta.stdin") || true
 assert_eq "$(wc -c < "$TMP/meta-reviewer.stdin" | tr -d ' ')" "0"
 
+# #415: --rewrite-backlog logs the number of retry items it wrote, counted as
+# they are written. The reviewer writes the items; one holds `\c`, which echo
+# under xpg_echo (a caller's exported BASHOPTS, bash 4.1 and later) stops at.
+# On bash 3.2 there is no BASHOPTS, so the xpg_echo case passes without the fix.
+cat > "$TMP/meta-retry.final.md" <<'REVIEW'
+## Verdict
+retry three
+
+## Retry-with-context
+- fix C:\cache path — add context
+- second task — more context
+- third task — more context
+REVIEW
+cat > "$TMP/meta-bin/ask-reviewer.sh" <<REVIEWER
+#!/usr/bin/env bash
+printf '(log: %s, final: %s, rc=0)\n' "$TMP/meta-retry.log" "$TMP/meta-retry.final.md" >&2
+REVIEWER
+: > "$TMP/meta-retry.log"
+run_meta_rewrite() { # <backlog> <stderr file> [VAR=value]...
+  local backlog="$1" err="$2"
+  shift 2
+  # A caller's exported BASHOPTS is dropped: only a case that names one runs under it.
+  (cd "$DRV" && env -u BASHOPTS PATH="$TMP/meta-bin:$PATH" AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/meta-ws" \
+    BASH_ENV= "$@" "$ROOT/ralph-trio/bin/ralph-meta.sh" --since "1 hour ago" --rewrite-backlog "$backlog" \
+    >/dev/null 2>"$err" </dev/null) || true
+}
+: > "$TMP/meta-backlog-xpg.md"
+run_meta_rewrite "$TMP/meta-backlog-xpg.md" "$TMP/meta-xpg.err" BASHOPTS=xpg_echo
+assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-xpg.err")" "3"
+assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-xpg.md")" "3"
+assert_eq "$(grep -m1 '^- \[ \] ' "$TMP/meta-backlog-xpg.md")" '- [ ] fix C:\cache path — add context'
+# A backlog it cannot write: nothing is counted as appended, and the failures are named.
+if [ "$(id -u)" != 0 ]; then
+  : > "$TMP/meta-backlog-ro.md"
+  chmod 444 "$TMP/meta-backlog-ro.md"
+  run_meta_rewrite "$TMP/meta-backlog-ro.md" "$TMP/meta-ro.err"
+  assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-ro.err")" "0"
+  assert_eq "$(sed -n 's/.*  failed to append \([0-9]*\) items$/\1/p' "$TMP/meta-ro.err")" "3"
+  assert_eq "$(wc -c < "$TMP/meta-backlog-ro.md" | tr -d ' ')" "0"
+  chmod 644 "$TMP/meta-backlog-ro.md"
+else
+  echo "skip: #415 read-only backlog case (root writes a 0444 file)" >&2
+fi
+
 # stop-hook: Claude Code hands a blocking Stop hook's `reason` to Claude and
 # ignores a top-level `additionalContext`, so PROMPT.md must travel in `reason`.
 HOOK="$TMP/stop-hook"
