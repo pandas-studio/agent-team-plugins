@@ -68,4 +68,4 @@ If the user is in the same Claude session that installed it, note that the polic
 - **Idempotent.** Re-running must not duplicate the block. Always look for the marker pair before deciding insert vs replace.
 - **Do not modify content outside the markers.** The user may have unrelated `CLAUDE.md` content (project conventions, other plugins' policies — e.g. dev-trio's or ralph-trio's own block); leave it alone.
 - **Do not install into a parent dir's `CLAUDE.md`.** The target is `$PWD/CLAUDE.md` (workspace root), regardless of where `git rev-parse --show-toplevel` points or where `pm.md` lives.
-- **Do not run if `spec-trio` plugin is not loaded.** The `command -v spec-trio.sh` check is load-bearing — without it you can't resolve the plugin root reliably.
+- **Do not run if `spec-trio` plugin is not loaded.** Resolve the bundled policy from `CLAUDE_PLUGIN_ROOT` as described in step 1.
