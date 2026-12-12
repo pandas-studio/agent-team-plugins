@@ -309,11 +309,19 @@ if [ -n "$REWRITE_BACKLOG" ]; then
       ralph_log "  no retry-with-context items found in audit"
     else
       printf '\n## meta-audit retries (added %s by ralph-meta)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$REWRITE_BACKLOG"
+      # Count each item as it is written: RETRIES is model-written text, which
+      # echo can cut short (xpg_echo stops at `\c`).
+      appended=0 failed=0
       while IFS= read -r line; do
         text="${line#- }"
-        append_to_backlog "$REWRITE_BACKLOG" "$text"
+        if append_to_backlog "$REWRITE_BACKLOG" "$text"; then
+          appended=$((appended + 1))
+        else
+          failed=$((failed + 1))
+        fi
       done <<< "$RETRIES"
-      ralph_log "  appended $(echo "$RETRIES" | wc -l | tr -d ' ') items"
+      ralph_log "  appended $appended items"
+      [ "$failed" -eq 0 ] || ralph_log "  failed to append $failed items"
     fi
   fi
 fi
