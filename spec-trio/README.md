@@ -25,6 +25,8 @@ PLANNER_CLI=...                  # override planner only
 CODER_CLI=...                    # override coder only
 ```
 
+When `PLANNER_CLI` or `CODER_CLI` is set (non-empty), bash resolves its value when the stage starts: a builtin of that name (`true`, `:`) runs as the builtin, a shell function of that name is skipped (#396), and otherwise the executable it names runs (a path as given, a bare name from `PATH`). Nothing checks the value before then; a command that cannot be found fails its stage with rc 127.
+
 `ask-reviewer.sh` also honors `CODEX_CLI` / `REVIEWER_CLI` (set inside dev-trio) for stubbing the reviewer.
 
 ### Sibling plugins outside a Claude Code session

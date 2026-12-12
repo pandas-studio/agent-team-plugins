@@ -310,7 +310,7 @@ $FP_EXCERPT
     fi
 
     if [ -n "${WORKER_CLI:-}" ]; then
-      ( cd "$WORK_DIR" && printf '%s' "$PROMPT_BODY" | "$WORKER_CLI" -p 2>&1 ) | tee -a "$ITER_LOG" || RC=$?
+      ( cd "$WORK_DIR" && printf '%s' "$PROMPT_BODY" | command -- "$WORKER_CLI" -p 2>&1 ) | tee -a "$ITER_LOG" || RC=$?
     else
       ( cd "$WORK_DIR" && registry_run "$WORKER_MODEL" "$PROMPT_BODY" 2>&1 ) | tee -a "$ITER_LOG" || RC=$?
     fi
