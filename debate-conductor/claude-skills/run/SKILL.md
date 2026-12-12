@@ -67,8 +67,8 @@ Strip any explicit CLI flags or natural-language role/model assignments from the
 ## 3 · Run the debate
 
 Use separate stages from the shared contract: prepare with `team-3pane.sh`,
-optionally open with `open-view.sh`, **show the viewing instructions in chat
-before dispatch**, then run `run-debate.sh`. These scripts are on the plugin
+optionally open with `open-view.sh`, send the viewing reply (below), then run
+`run-debate.sh`. These scripts are on the plugin
 PATH. Preserve the exact returned `context_file`. Bootstrap is optional.
 Use a host timeout or background/poll mechanism for a 3–10 minute run.
 
@@ -76,8 +76,9 @@ Use a host timeout or background/poll mechanism for a 3–10 minute run.
 §3 of the shared contract as written — which helper's `user_message` to send
 verbatim, which attach, switch or tail commands go with it, and when strict
 `--view=tmux` does not dispatch. Send it as your chat reply before the dispatch
-tool call: tool output alone does not count, and `--view=none` or a short run
-does not waive it. Only `present` permits saying the current panes are ready.
+tool call, so the user has it before the next round starts: tool output alone
+does not count, and `--view=none` or a short run does not waive it. Only
+`present` permits saying the current panes are ready.
 
 For a **topics/ reference**:
 ```
@@ -113,7 +114,7 @@ Use only its validated `debate_dir`, including custom log roots; missing or
 invalid receipt means incomplete. Use `Glob`/`Read` there, then report:
 
 - **Verdict** — the canonical 3-token line at the bottom of the last *completed* critic round: `Verdict: STRENGTHEN`, `Verdict: RECONSIDER`, or `Verdict: OVERTURN` (note: `kimi-code` may prefix lines with `• ` or two spaces; strip the margin when quoting the canonical `Verdict: <TOKEN>`). Quote it verbatim. A critic round counts as completed only when `index.jsonl` contains an `end` record with `"rc":0` and `"role":"crit"` for it. Read the ledger, choose the highest such round, and read the transcript named by its `"file"` field. Ignore malformed lines and duplicate records. If no critic round completed, say so. Never infer completion from `.done` sidecars or transcript filenames; if the completed round has no unambiguous recorded filename, report that the verdict cannot be determined.
-- **Move-by-move** — one bullet per round using the actual model recorded in the round marker / `index.jsonl`: `R1 (Gen, <model>): <opening claim in 1 line>` → `R2 (Crit, <model>): <main attack>` → `R3 (Gen, <model>): <accept/reject/modify of each Blocker/Major>`. Keep each line under 25 words.
+- **Move-by-move** — one bullet per round using the actual model recorded in the round marker / `index.jsonl`: `R1 (Gen, <model>): <opening claim in 1 line>` → `R2 (Crit, <model>): <main attack>` → `R3 (Gen, <model>): <accept/reject/modify of each Blocker/Major>`. One line per round.
 - **Two follow-up questions** worth asking next, e.g. "what if the Critic's Blocker #2 had been about X instead?" — concrete, not generic.
 
 ## 5 · Stay in the conversation
