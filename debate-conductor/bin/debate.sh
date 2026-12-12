@@ -718,7 +718,7 @@ else
   PRIMARY_GEN="$(debate_conductor_resolve_role generator "$PRIMARY_GEN_OPT")"
   [ "$GEN_INVOCATION_MODEL" = "1" ] && PRIMARY_GEN_SOURCE="invocation" || PRIMARY_GEN_SOURCE="current-resolution"
 fi
-registry_model_exists "$PRIMARY_GEN" || { echo "primary-gen: unknown model '$PRIMARY_GEN' ($(debate_conductor_unknown_model_hint "$PRIMARY_GEN"))" >&2; exit 2; }
+registry_model_exists "$PRIMARY_GEN" || { printf "primary-gen: unknown model '%s' (%s)\n" "$PRIMARY_GEN" "$(debate_conductor_unknown_model_hint "$PRIMARY_GEN")" >&2; exit 2; }
 
 # Critic model: flag > DEBATE_CRITIC_MODEL > persisted continue metadata
 #               > config role binding > host default.
@@ -733,8 +733,8 @@ else
   PRIMARY_CRIT="$(debate_conductor_resolve_role critic "$PRIMARY_CRIT_OPT" "$PRIMARY_GEN")"
   [ "$CRIT_INVOCATION_MODEL" = "1" ] && PRIMARY_CRIT_SOURCE="invocation" || PRIMARY_CRIT_SOURCE="current-resolution"
 fi
-registry_model_exists "$PRIMARY_CRIT" || { echo "primary-crit: unknown model '$PRIMARY_CRIT' ($(debate_conductor_unknown_model_hint "$PRIMARY_CRIT"))" >&2; exit 2; }
-[ "$PRIMARY_GEN" = "$PRIMARY_CRIT" ] && { echo "primary-gen and primary-crit must differ (both = $PRIMARY_GEN)" >&2; exit 2; }
+registry_model_exists "$PRIMARY_CRIT" || { printf "primary-crit: unknown model '%s' (%s)\n" "$PRIMARY_CRIT" "$(debate_conductor_unknown_model_hint "$PRIMARY_CRIT")" >&2; exit 2; }
+[ "$PRIMARY_GEN" = "$PRIMARY_CRIT" ] && { printf 'primary-gen and primary-crit must differ (both = %s)\n' "$PRIMARY_GEN" >&2; exit 2; }
 if [ -n "$CONTINUE_FROM" ] && [ "$ROTATE" = "1" ] \
    && { { [ -n "$PERSISTED_GEN" ] && [ "$PRIMARY_GEN" != "$PERSISTED_GEN" ]; } \
         || { [ -n "$PERSISTED_CRIT" ] && [ "$PRIMARY_CRIT" != "$PERSISTED_CRIT" ]; }; }; then
@@ -953,9 +953,9 @@ else
   echo "Rounds: $ROUNDS  ·  Team: $TEAM"
 fi
 if [ "$ROTATE" = "1" ]; then
-  echo "Rotation: ON  ·  primary-gen=$PRIMARY_GEN  primary-crit=$PRIMARY_CRIT"
+  printf 'Rotation: ON  ·  primary-gen=%s  primary-crit=%s\n' "$PRIMARY_GEN" "$PRIMARY_CRIT"
 else
-  echo "Rotation: OFF (gen=$PRIMARY_GEN, crit=$PRIMARY_CRIT)"
+  printf 'Rotation: OFF (gen=%s, crit=%s)\n' "$PRIMARY_GEN" "$PRIMARY_CRIT"
 fi
 [ "$PM_HOST" = "codex" ] && echo "PM host: Codex"
 [ "$PM_HOST" = "agy" ] && echo "PM host: Antigravity"

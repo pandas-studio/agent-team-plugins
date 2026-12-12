@@ -149,7 +149,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 MODEL="$(debate_conductor_resolve_role critic "$MODEL_OPT")" || exit $?
-registry_model_exists "$MODEL" || { echo "ask-critic: unknown model '$MODEL' ($(debate_conductor_unknown_model_hint "$MODEL"))" >&2; exit 2; }
+registry_model_exists "$MODEL" || { printf "ask-critic: unknown model '%s' (%s)\n" "$MODEL" "$(debate_conductor_unknown_model_hint "$MODEL")" >&2; exit 2; }
 
 FOCUS="${1:-Review the full working-tree state in this repo (see role instructions for the inspection checklist — start with \`git status --short\`, then cover both tracked diffs AND untracked files).}"
 FOCUS="${FOCUS//<\/review_target>/[STRIPPED-CLOSING-TAG]}"
@@ -218,7 +218,7 @@ fi
 
 {
   echo "=== ask-critic.sh @ $TS ==="
-  echo "=== MODEL: $MODEL ==="
+  printf '=== MODEL: %s ===\n' "$MODEL"
   echo "=== FOCUS ==="
   printf '%s\n' "$FOCUS"
   if [ -n "$RESEARCH_FILE" ]; then
@@ -227,7 +227,7 @@ fi
   echo "=== RESPONSE ==="
 } >>/dev/fd/8
 
-echo "[ask-critic] running ($MODEL) — monitor: tail -F $MONITOR" >&2
+printf '[ask-critic] running (%s) — monitor: tail -F %s\n' "$MODEL" "$MONITOR" >&2
 # Only answer bytes go to stdout and the ordinary role log. Every write to
 # the log appends through /dev/fd/8 — a dup of fd 8 on Darwin, the same open
 # file reached through /proc on Linux — so the order holds on both; the
@@ -248,5 +248,5 @@ if [ "$RC" -eq 0 ] && [ "${STATUSES[1]}" -ne 0 ]; then RC=6; fi
 if ! printf '\n=== END (rc=%d) ===\n' "$RC" >>/dev/fd/8; then
   [ "$RC" -ne 0 ] || RC=6
 fi
-echo "(log: $LOG, rc=$RC, model=$MODEL)" >&2
+printf '(log: %s, rc=%s, model=%s)\n' "$LOG" "$RC" "$MODEL" >&2
 exit "$RC"

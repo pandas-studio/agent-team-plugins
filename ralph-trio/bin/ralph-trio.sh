@@ -468,7 +468,7 @@ while :; do
     PLAN_RC=0
     STAGE_PROMPT=$PLAN_PROMPT
     if [ -n "${PLANNER_CLI:-}" ]; then
-      stage_run planner "$WORK_DIR" "$PLAN_LOG" "$PLANNER_CLI" -p || PLAN_RC=$?
+      stage_run planner "$WORK_DIR" "$PLAN_LOG" command -- "$PLANNER_CLI" -p || PLAN_RC=$?
     else
       stage_run planner "$WORK_DIR" "$PLAN_LOG" trio_stage_model "$PLANNER_MODEL" "${PLAN_LOG%.log}.final.md" || PLAN_RC=$?
     fi
@@ -576,7 +576,7 @@ while :; do
       CODE_PROMPT=$(build_coder_prompt "$TASK" "$PLAN" "$PROMPT_CONTEXT" "$PRE_RESEARCH" "$FP_EXCERPT")
       STAGE_PROMPT=$CODE_PROMPT
       if [ -n "${CODER_CLI:-}" ]; then
-        stage_run coder "$WORK_DIR" "$CODE_LOG" "$CODER_CLI" -p || CODE_RC=$?
+        stage_run coder "$WORK_DIR" "$CODE_LOG" command -- "$CODER_CLI" -p || CODE_RC=$?
       else
         stage_run coder "$WORK_DIR" "$CODE_LOG" trio_stage_model "$CODER_MODEL" "${CODE_LOG%.log}.final.md" || CODE_RC=$?
       fi
@@ -750,7 +750,7 @@ $RESEARCH"
         CODE_RC=0
         STAGE_PROMPT=$CODE_PROMPT2
         if [ -n "${CODER_CLI:-}" ]; then
-          stage_run coder "$WORK_DIR" "$CODE2_LOG" "$CODER_CLI" -p || CODE_RC=$?
+          stage_run coder "$WORK_DIR" "$CODE2_LOG" command -- "$CODER_CLI" -p || CODE_RC=$?
         else
           stage_run coder "$WORK_DIR" "$CODE2_LOG" trio_stage_model "$CODER_MODEL" "${CODE2_LOG%.log}.final.md" || CODE_RC=$?
         fi
