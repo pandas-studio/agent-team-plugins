@@ -647,7 +647,7 @@ while :; do
     PLAN_RC=0
     STAGE_PROMPT=$PLAN_PROMPT
     if [ -n "${PLANNER_CLI:-}" ]; then
-      spec_capture_stage planner "$PLAN_LOG" "$PLANNER_CLI" -p || PLAN_RC=$?
+      spec_capture_stage planner "$PLAN_LOG" command -- "$PLANNER_CLI" -p || PLAN_RC=$?
     else
       spec_capture_stage planner "$PLAN_LOG" trio_stage_model "$PLANNER_MODEL" "${PLAN_LOG%.log}.final.md" || PLAN_RC=$?
     fi
@@ -805,7 +805,7 @@ while :; do
       CODE_PROMPT=$(build_coder_prompt "$TASK" "$SPEC_BODY" "$PLAN" "$PROMPT_CONTEXT" "$PRE_RESEARCH" "$FP_EXCERPT")
       STAGE_PROMPT=$CODE_PROMPT
       if [ -n "${CODER_CLI:-}" ]; then
-        spec_capture_stage coder "$CODE_LOG" "$CODER_CLI" -p || CODE_RC=$?
+        spec_capture_stage coder "$CODE_LOG" command -- "$CODER_CLI" -p || CODE_RC=$?
       else
         spec_capture_stage coder "$CODE_LOG" trio_stage_model "$CODER_MODEL" "${CODE_LOG%.log}.final.md" || CODE_RC=$?
       fi
@@ -1005,7 +1005,7 @@ $RESEARCH"
           manifest_add_role worker "$CODER_MODEL" "$ROLES_DIR/worker.md" || exit 1
           STAGE_PROMPT=$CODE_PROMPT2
           if [ -n "${CODER_CLI:-}" ]; then
-            spec_capture_stage coder "$CODE2_LOG" "$CODER_CLI" -p || CODE_RC=$?
+            spec_capture_stage coder "$CODE2_LOG" command -- "$CODER_CLI" -p || CODE_RC=$?
           else
             spec_capture_stage coder "$CODE2_LOG" trio_stage_model "$CODER_MODEL" "${CODE2_LOG%.log}.final.md" || CODE_RC=$?
           fi
