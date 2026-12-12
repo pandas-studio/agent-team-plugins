@@ -87,8 +87,7 @@ view the opener could not verify (`view_verified: false`) the message gives no
 attach command, and none is shown. The raw `attach_command` and
 `switch_command` (from preparation's result) apply to `ready-detached` only when
 `--open-view` was not requested, or in `auto` when the opener gave no usable
-result. A strict `--view=tmux` run whose opener gave no usable result — a host
-timeout, no JSON, or a tool denial before the launch — stops instead (below).
+result.
 
 - Strict `--view=tmux`: dispatch a context this run called the opener for only after an
   opener result with `view_verified: true` for that same `context_file`. With
