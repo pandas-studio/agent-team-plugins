@@ -136,7 +136,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 MODEL="$(debate_conductor_resolve_role generator "$MODEL_OPT")" || exit $?
-registry_model_exists "$MODEL" || { echo "ask-generator: unknown model '$MODEL' ($(debate_conductor_unknown_model_hint "$MODEL"))" >&2; exit 2; }
+registry_model_exists "$MODEL" || { printf "ask-generator: unknown model '%s' (%s)\n" "$MODEL" "$(debate_conductor_unknown_model_hint "$MODEL")" >&2; exit 2; }
 
 if [ "$#" -lt 1 ]; then
   echo "usage: $0 [-m|--model <id>] \"research question\"  [stdin = optional context]" >&2
@@ -210,7 +210,7 @@ fi
 
 {
   echo "=== ask-generator.sh @ $TS ==="
-  echo "=== MODEL: $MODEL ==="
+  printf '=== MODEL: %s ===\n' "$MODEL"
   echo "=== QUERY ==="
   printf '%s\n' "$QUERY"
   if [ -n "$STDIN_CONTEXT" ]; then
@@ -220,7 +220,7 @@ fi
   echo "=== RESPONSE ==="
 } >>/dev/fd/8
 
-echo "[ask-generator] running ($MODEL) — monitor: tail -F $MONITOR" >&2
+printf '[ask-generator] running (%s) — monitor: tail -F %s\n' "$MODEL" "$MONITOR" >&2
 # Only answer bytes go to stdout and the ordinary role log. Every write to
 # the log appends through /dev/fd/8 — a dup of fd 8 on Darwin, the same open
 # file reached through /proc on Linux — so the order holds on both; the
@@ -241,5 +241,5 @@ if [ "$RC" -eq 0 ] && [ "${STATUSES[1]}" -ne 0 ]; then RC=6; fi
 if ! printf '\n=== END (rc=%d) ===\n' "$RC" >>/dev/fd/8; then
   [ "$RC" -ne 0 ] || RC=6
 fi
-echo "(log: $LOG, rc=$RC, model=$MODEL)" >&2
+printf '(log: %s, rc=%s, model=%s)\n' "$LOG" "$RC" "$MODEL" >&2
 exit "$RC"
