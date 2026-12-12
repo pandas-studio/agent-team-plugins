@@ -179,12 +179,14 @@ run_cleanup() {
 # run_install_traps — aborting. RUNSTATE_LOG, and every variable the caller's
 # run_cleanup_files reads, must be set first: one not yet set holds whatever the
 # caller's environment had under that name, and the cleanup would remove it.
-# INT, TERM and HUP are all trapped: Bash runs a trap only once the foreground
-# command returns. A HUP left at its default and sent to the wrapper alone ran
-# the EXIT cleanup at once, while the foreground command could still be
-# creating what the cleanup removes (#382, measured on Bash 3.2, 4.4, 5.2 and
-# 5.3). A signal ignored on entry (nohup) stays ignored: a non-interactive Bash
-# does not let a trap replace it.
+# INT, TERM and HUP are all trapped: while Bash waits for a foreground external
+# command (or a command substitution), it runs a trap only once that command
+# returns; inside a shell function it can run one between the function's own
+# commands. A HUP left at its default and sent to the wrapper alone ran the
+# EXIT cleanup at once, while the foreground command could still be creating
+# what the cleanup removes (#382, measured on Bash 3.2, 4.4, 5.2 and 5.3). A
+# signal ignored on entry (nohup) stays ignored: a non-interactive Bash does not
+# let a trap replace it.
 run_install_traps() {
   trap run_cleanup EXIT
   trap 'exit 130' INT
