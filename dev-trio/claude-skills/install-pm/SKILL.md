@@ -23,11 +23,10 @@ The block is guarded by:
 
 so re-running the skill replaces the block in place (no duplication). The rest of `CLAUDE.md` is untouched.
 
-**Re-run after every plugin upgrade that changes the policy.** The block is a
-copy, so upgrading dev-trio does not update it. dev-trio 0.7.0 renamed the
-wrappers (`ask-codex.sh` → `ask-reviewer.sh`, `ask-agy.sh` → `ask-researcher.sh`)
-with no shim: a stale block dispatches command names that no longer exist. After
-re-running, start a fresh session so the new block is in context.
+**Re-run after every plugin upgrade that changes the policy.** The installed
+block is a copy, so upgrading dev-trio does not update it; a stale block keeps
+dispatching outdated commands or rules. After re-running, start a fresh session
+so the new block is in context.
 
 ## Steps
 
