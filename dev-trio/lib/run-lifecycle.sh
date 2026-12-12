@@ -57,18 +57,12 @@ run_paths() {
 # assignment, the only value run_cleanup needs to remove it: a signal handled
 # after that assignment cleans it up, and one during the allocation is handled
 # by the helper's own traps. Which helper produced the log marks the fallback,
-# never its path: a TMPDIR inside agy home is still a fallback.
-# run_install_traps leaves SIGHUP at its default, which would end the wrapper
-# before the directory is handed over; it is caught for the allocation only,
-# then put back as it was. A signal ignored on entry stays ignored: a
-# non-interactive Bash does not let a trap replace it.
+# never its path: a TMPDIR inside agy home is still a fallback. A signal sent
+# to the wrapper alone waits for the handover, because run_install_traps traps
+# INT, TERM and HUP.
 run_agy_log_fallback() {
-  local hup
   [ -n "${AGY_CLI_LOG_TAG:-}" ] || return 0
-  hup=$(trap -p HUP) || hup=""
-  trap 'exit 129' HUP
   AGY_CLI_LOG_TMPDIR="$(dev_trio_agy_cli_log_private "$AGY_CLI_LOG_TAG")" || AGY_CLI_LOG_TMPDIR=""
-  if [ -n "$hup" ]; then eval "$hup"; else trap - HUP; fi
   [ -n "$AGY_CLI_LOG_TMPDIR" ] || return 0
   AGY_CLI_LOG="$AGY_CLI_LOG_TMPDIR/cli-dev-trio-$AGY_CLI_LOG_TAG.log"
   printf "[%s] could not create agy's per-run log under %s/log; using a private temporary file, removed when this run ends. If agy cannot write its home, its denial records are missing too.\n" \
@@ -185,10 +179,19 @@ run_cleanup() {
 # run_install_traps — aborting. RUNSTATE_LOG, and every variable the caller's
 # run_cleanup_files reads, must be set first: one not yet set holds whatever the
 # caller's environment had under that name, and the cleanup would remove it.
+# INT, TERM and HUP are all trapped: while Bash waits for a foreground external
+# command (or a command substitution), it runs a trap only once that command
+# returns; inside a shell function it can run one between the function's own
+# commands. A HUP left at its default and sent to the wrapper alone ran the
+# EXIT cleanup at once, while the foreground command could still be creating
+# what the cleanup removes (#382, measured on Bash 3.2, 4.4, 5.2 and 5.3). A
+# signal ignored on entry (nohup) stays ignored: a non-interactive Bash does not
+# let a trap replace it.
 run_install_traps() {
   trap run_cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  trap 'exit 129' HUP
 }
 
 # run_open_log — aborting; exits 2 on refusal. Opens LOG on fd 8 as a new

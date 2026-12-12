@@ -999,11 +999,14 @@ meta_response_body() {
   awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$1" 2>/dev/null
 }
 fixture 'SHIP — interrupted'
-for interrupt_signal in TERM INT; do
+for interrupt_signal in TERM INT HUP; do
   interrupt_review "$interrupt_signal"
   check "the stub was running when signalled ($interrupt_signal)" test "$interrupted_ready" -eq 1
-  expected_rc=143
-  [ "$interrupt_signal" != INT ] || expected_rc=130
+  case "$interrupt_signal" in
+    INT) expected_rc=130 ;;
+    HUP) expected_rc=129 ;;
+    *)   expected_rc=143 ;;
+  esac
   check "an interrupted run keeps the signal's status ($interrupt_signal)" \
     test "$interrupted_rc" -eq "$expected_rc"
   check "an interrupted run records an aborted completion ($interrupt_signal)" \
