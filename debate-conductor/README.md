@@ -112,11 +112,12 @@ the long debate starts**. A detached session alone does not open a window: witho
 `--open-view`, copy the emitted socket-qualified attach command into another tab/window on the same
 machine/user. Once `--open-view` ran, its message decides: a view it could not
 verify gets no attach command (prepare it again). A strict `--view=tmux` run
-then does not start the debate, nor when the opener gave no result; `auto`
+then does not start the debate, nor when the opener gave no usable result; `auto`
 adds both manual tail commands after an unverified view and keeps the
-preparation's instructions when the opener gave no result. Names include team and a log-directory checksum, so projects do
+preparation's instructions when the opener gave no usable result. Names include team and a log-directory checksum, so projects do
 not fight over a global `debate-view`. Repeated preparation reuses two panes.
-Without `--open-view`, `switch-client` applies only to the same server/socket;
+Without `--open-view`, or in `auto` when the opener gave no usable result,
+`switch-client` applies only to the same server/socket;
 otherwise use a tab outside the current tmux and the attach command.
 Claude run/continue also display the latest viewing instructions as a host
 notice immediately before dispatch, including hosts that render progress as
