@@ -976,6 +976,127 @@ sys.exit(1)
         self.assertEqual(len(calls.read_text().splitlines()), 1)
         self.assertEqual(self.read_state()['clients_queue'], [])
 
+    LOST = ('\nThe prepared view could no longer be verified after the launch, '
+            'so no attach command is given; prepare the view again.')
+
+    def damaging_launcher(self, ctx, damage, rc, error):
+        """An osascript stub that changes the view the way `damage` names, then exits.
+
+        The state change is made under fake tmux's own lock, so no tmux call sees half of it."""
+        fake = f'{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / "tests/fake_tmux.py"))} "$@"'
+        run_fake = f'exec {fake}\n'
+        answered = shlex.quote(str(self.root / 'list-clients-answered'))
+        # Compare each argument whole, so the socket path in `-S <path>` cannot match.
+        shims = {
+            'server gone': 'exit 1\n',
+            'list-clients fails': 'for a in "$@"; do [ "$a" = list-clients ] && exit 1; done\n' + run_fake,
+            # The first list-clients after the launch answers (empty), every later one fails.
+            # The marker is written only once fake tmux has answered with status 0.
+            'answers once, then fails': f'for a in "$@"; do [ "$a" = list-clients ] && '
+                                        f'{{ [ -e {answered} ] && exit 1; {fake}; rc=$?; '
+                                        f'[ "$rc" = 0 ] && : > {answered}; exit "$rc"; }}; done\n' + run_fake,
+        }
+        (self.root / 'list-clients-answered').unlink(missing_ok=True)
+        stub = self.tools / 'osascript'
+        stub.write_text(f'#!{sys.executable}\n' + f'''
+import fcntl,json,os,pathlib,sys
+damage,session,tools={damage!r},{ctx['session']!r},pathlib.Path({str(self.tools)!r})
+shim={shims.get(damage)!r}
+if shim is not None:(tools/'tmux').write_text('#!/bin/sh\\n'+shim)
+path=os.environ['FAKE_TMUX_STATE']
+with open(path+'.lock','w') as lock:
+ fcntl.flock(lock,fcntl.LOCK_EX)
+ with open(path) as f:state=json.load(f)
+ wid,win=next((k,v) for k,v in state['windows'].items() if v.get('session')==session)
+ record=json.loads(win['options']['@debate-view'])
+ if damage=='session gone':del state['windows'][wid]
+ if damage in('re-prepared','replaced with a client'):
+  record['nonce']='replacement-nonce'
+  win['options']['@debate-view']=json.dumps(record)
+  win['options']['@debate-view-complete']='replacement-nonce'
+  for pane in(record['gen'],record['crit']):
+   options=state['pane_options'][pane]
+   ready=json.loads(options['@debate-view-ready']);ready['nonce']='replacement-nonce'
+   options['@debate-view-ready']=json.dumps(ready)
+ if damage=='replaced with a client':state['clients']='new-client\\n'
+ if damage=='viewer died':state.setdefault('dead',{{}})[record['gen']]=1
+ if damage=='one failed probe':
+  state['fail']={{'list-clients':state.get('counts',{{}}).get('list-clients',0)+1}}
+  state['clients']='late-client\\n'
+ with open(path+'.launch','w') as f:json.dump(state,f)
+ os.replace(path+'.launch',path)
+print('test-owned-window')
+print({error!r},file=sys.stderr)
+sys.exit({rc!r})
+''')
+        stub.chmod(0o755)
+
+    def test_view_lost_during_the_launch_is_not_reported_verified(self):
+        # VIEW_OK is set before the launch; every result after it must check the view
+        # again, or a view gone by then is reported verified and strict tmux dispatches (#407).
+        self.tool('uname', 'echo Darwin\n')
+        with (self.plugin / 'lib/view.sh').open('a') as f:
+            f.write('\nview_ghostty_supported() { return 0; }\n')
+        fake = shlex.quote(str(ROOT / 'tests/fake_tmux.py'))
+        python = shlex.quote(sys.executable)
+        pending = ('Window launch requested; tmux attachment is unconfirmed. Check the new '
+                   'window before attempting another attachment.')
+        consent = ('Automation consent may still be pending; the window may appear later. '
+                   'Check the new window/client before attempting another attachment.')
+        ok, boom, timeout = (0, ''), (1, 'launcher boom'), (1, 'AppleEvent timed out. (-1712)')
+        # (launcher, damage, exit code, status, reason_code, view_verified)
+        cases = (
+            (ok, 'none', 0, 'launch-requested', 'attachment-unconfirmed', True),
+            (boom, 'none', 2, 'open-failed', 'open-failed', True),
+            (timeout, 'none', 0, 'launch-requested', 'automation-timeout', True),
+            (ok, 'server gone', 0, 'launch-requested', 'attachment-unconfirmed', False),
+            (boom, 'server gone', 2, 'open-failed', 'open-failed', False),
+            (timeout, 'server gone', 0, 'launch-requested', 'automation-timeout', False),
+            (ok, 'session gone', 0, 'launch-requested', 'attachment-unconfirmed', False),
+            (ok, 're-prepared', 0, 'launch-requested', 'attachment-unconfirmed', False),
+            (ok, 'viewer died', 0, 'launch-requested', 'attachment-unconfirmed', False),
+            (ok, 'replaced with a client', 0, 'attached', '', False),
+            (boom, 'replaced with a client', 0, 'attached', '', False),
+            (ok, 'list-clients fails', 0, 'launch-requested', 'attachment-unconfirmed', False),
+            (ok, 'answers once, then fails', 0, 'launch-requested', 'attachment-unconfirmed', False),
+            (ok, 'one failed probe', 0, 'attached', '', True),
+        )
+        initial = self.state.read_text()
+        for (rc, error), damage, code, status, reason_code, verified in cases:
+            with self.subTest(launcher=error or 'ok', damage=damage):
+                self.tool('tmux', f'exec {python} {fake} "$@"\n')
+                self.state.write_text(initial)
+                ctx = self.prepare('--view=tmux')
+                self.damaging_launcher(ctx, damage, rc, error)
+                result = self.ghostty_open(ctx)
+                out = json.loads(result.stdout)
+                self.assertEqual((result.returncode, out['status'], out['reason_code']),
+                                 (code, status, reason_code), result.stdout + result.stderr)
+                self.assertIs(out['view_verified'], verified)
+                # The probe-sequence rows must have gone through their transition.
+                if damage == 'answers once, then fails':
+                    # The marker exists only once a post-launch list-clients answered with status 0.
+                    self.assertTrue((self.root / 'list-clients-answered').exists())
+                if damage == 'one failed probe':
+                    state = self.read_state()
+                    self.assertGreater(state['counts']['list-clients'], state['fail']['list-clients'])
+                attach = ctx['attach_command']
+                if status == 'attached':
+                    want = ('Live view is attached. Terminal client attachment verified.' if verified
+                            else 'A terminal client attached, but the prepared view could no '
+                            'longer be verified after the launch; prepare the view again.')
+                elif status == 'open-failed':
+                    want = ('Automatic window opening was not completed: ' + error
+                            + '\nThe background view remains ready. In another terminal on the '
+                            'same machine/user, run:\n' + attach) if verified \
+                        else self.unverified_message(error)
+                else:
+                    want = (pending if reason_code == 'attachment-unconfirmed' else consent) \
+                        + ('' if verified else self.LOST)
+                self.assertEqual(out['user_message'], want)
+                if not verified:
+                    self.assertNotIn(attach, out['user_message'])
+
     def test_launch_cwd_is_read_after_the_client_and_host_checks(self):
         for env, status, code in (({}, 'attached', ''), ({'SSH_CONNECTION': 'remote'}, 'open-failed', 'unsupported-host')):
             with self.subTest(env=env):
