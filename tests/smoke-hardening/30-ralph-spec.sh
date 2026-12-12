@@ -193,6 +193,7 @@ run_meta_rewrite() { # <backlog> <stderr file> [VAR=value]...
 : > "$TMP/meta-backlog-xpg.md"
 run_meta_rewrite "$TMP/meta-backlog-xpg.md" "$TMP/meta-xpg.err" BASHOPTS=xpg_echo
 assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-xpg.err")" "3"
+assert_eq "$(grep -c 'failed to append' "$TMP/meta-xpg.err" || :)" "0"
 assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-xpg.md")" "3"
 assert_eq "$(grep -m1 '^- \[ \] ' "$TMP/meta-backlog-xpg.md")" '- [ ] fix C:\cache path — add context'
 # A backlog it cannot write: nothing is counted as appended, and the failures are named.
