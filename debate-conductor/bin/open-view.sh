@@ -79,11 +79,11 @@ CMD="/usr/bin/env -u TMUX -u TMUX_PANE $(view_quote "$VIEW_TMUX") -S $(view_quot
 [ "$TERMINAL" = ghostty ] || CMD="exec $CMD"
 # After the launch the view is checked again before each result: the tmux server, the
 # session or a viewer may be gone by then, or the session replaced by another view.
+# The record must equal the one verified before the launch, which already passed
+# view_record_matches and the detached-type check; the live state is checked again.
 still_verified() {
-  local now rtype owner gen crit nonce
+  local now owner gen crit nonce
   now=$(view_record "$TARGET:") && [ "$now" = "$record" ] &&
-    view_record_matches "$now" "$team" "$log_dir" &&
-    rtype=$(printf '%s' "$now" | jq -r .type) && [ "$rtype" = detached ] &&
     view_complete "$TARGET:" "$now" && view_geometry_matches "$TARGET:" "$now" &&
     owner=$(view_tmux show-options -qv -t "$TARGET:" @debate-view-owner) &&
     case "$owner" in debate-conductor-v1:*) ;; *) false ;; esac &&
