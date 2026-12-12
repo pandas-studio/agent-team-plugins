@@ -983,15 +983,18 @@ sys.exit(1)
         """An osascript stub that changes the view the way `damage` names, then exits.
 
         The state change is made under fake tmux's own lock, so no tmux call sees half of it."""
-        run_fake = f'exec {shlex.quote(sys.executable)} {shlex.quote(str(ROOT / "tests/fake_tmux.py"))} "$@"\n'
+        fake = f'{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / "tests/fake_tmux.py"))} "$@"'
+        run_fake = f'exec {fake}\n'
         answered = shlex.quote(str(self.root / 'list-clients-answered'))
         # Compare each argument whole, so the socket path in `-S <path>` cannot match.
         shims = {
             'server gone': 'exit 1\n',
             'list-clients fails': 'for a in "$@"; do [ "$a" = list-clients ] && exit 1; done\n' + run_fake,
             # The first list-clients after the launch answers (empty), every later one fails.
+            # The marker is written only once fake tmux has answered with status 0.
             'answers once, then fails': f'for a in "$@"; do [ "$a" = list-clients ] && '
-                                        f'{{ [ -e {answered} ] && exit 1; : > {answered}; }}; done\n' + run_fake,
+                                        f'{{ [ -e {answered} ] && exit 1; {fake}; rc=$?; '
+                                        f'[ "$rc" = 0 ] && : > {answered}; exit "$rc"; }}; done\n' + run_fake,
         }
         (self.root / 'list-clients-answered').unlink(missing_ok=True)
         stub = self.tools / 'osascript'
@@ -1072,7 +1075,7 @@ sys.exit({rc!r})
                 self.assertIs(out['view_verified'], verified)
                 # The probe-sequence rows must have gone through their transition.
                 if damage == 'answers once, then fails':
-                    # The marker exists only once a post-launch list-clients answered.
+                    # The marker exists only once a post-launch list-clients answered with status 0.
                     self.assertTrue((self.root / 'list-clients-answered').exists())
                 if damage == 'one failed probe':
                     state = self.read_state()
