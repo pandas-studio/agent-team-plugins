@@ -108,12 +108,16 @@ controls and `--view=none --open-view` stop before inference. These are skill
 controls, not new raw `debate.sh` flags; Ralph/direct callers are unchanged.
 
 The PM prepares in a separate tool call and **shows viewing instructions before
-the long debate starts**. A detached session alone does not open a window: copy
-the emitted socket-qualified attach command into another tab/window on the same
-machine/user. Names include team and a log-directory checksum, so projects do
+the long debate starts**. A detached session alone does not open a window: without
+`--open-view`, copy the emitted socket-qualified attach command into another tab/window on the same
+machine/user. Once `--open-view` ran, its message decides: a view it could not
+verify gets no attach command (prepare it again). A strict `--view=tmux` run
+then does not start the debate, nor when the opener gave no result; `auto`
+adds both manual tail commands after an unverified view and keeps the
+preparation's instructions when the opener gave no result. Names include team and a log-directory checksum, so projects do
 not fight over a global `debate-view`. Repeated preparation reuses two panes.
-`switch-client` applies only to the same server/socket; otherwise use a tab
-outside the current tmux and the attach command.
+Without `--open-view`, `switch-client` applies only to the same server/socket;
+otherwise use a tab outside the current tmux and the attach command.
 Claude run/continue also display the latest viewing instructions as a host
 notice immediately before dispatch, including hosts that render progress as
 narration. The skill hook grants no permissions and changes no global settings.
@@ -123,12 +127,12 @@ block the debate; the PM's ordinary viewing reply still applies.
 `--open-view` supports identified Ghostty >=1.3 or Terminal.app. An attached
 client avoids duplicate windows. Window launch and confirmed tmux attachment
 are reported separately. Denied Automation, SSH/unsupported hosts and opening
-failures leave manual instructions. GUI failure is advisory if a strict tmux
-view itself is ready. No permission settings are changed.
+failures leave manual instructions. GUI failure is advisory if the opener
+verified the view itself (`view_verified: true`). No permission settings are changed.
 Terminal.app receives a new-window command without targeting existing tabs;
 macOS may separately restore windows when launching the app cold. Native
 Automation consent can delay opening, so an unconfirmed launch is reported
-as pending and retains the attach command.
+as pending: check the new window before attempting another attachment.
 
 Later say **“뷰 열어줘”**: the PM directly opens the saved view without running
 another debate or implicitly invoking bootstrap. Handling can wait for a

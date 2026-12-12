@@ -21,10 +21,13 @@ Inside tmux a verified layout is reused or a guarded one-pane window is split.
 Other/legacy unverified windows stay intact and use a detached two-role view.
 Outside tmux preparation creates a background view, **not a visible terminal**.
 
-For `--open-view`, call `'<plugin-root>/bin/open-view.sh' --context '<context_file>'`
-with the selected terminal. Report confirmed attachment versus an unconfirmed
-launch honestly. Otherwise show the exact attach command for another local
-terminal tab/window; a manual fallback needs both tail commands and its reason.
+For `--open-view` after a `ready-detached` preparation, call
+`'<plugin-root>/bin/open-view.sh' --context '<context_file>'` with the selected
+terminal.
+
+Always end with the viewing instructions §3 of the shared contract gives for
+the latest result, as written — with or without opening, `manual` included;
+its dispatch rules do not apply here.
 Follow the shared socket/Automation permission rules without changing settings.
 
 Never dispatch `run-debate.sh`, `debate.sh`, or any model from this skill.
