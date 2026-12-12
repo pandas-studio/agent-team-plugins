@@ -115,6 +115,10 @@ report_dep DEV_TRIO_BIN dev-trio ask-researcher.sh "Antigravity researcher; requ
 # The stub smokes below put their stubs first on PATH. An exported override
 # would win over them and route a smoke to the real scripts, so drop it here.
 unset DEV_TRIO_BIN DEBATE_CONDUCTOR_BIN
+# Fixture repos in the stub smokes below must not read the user's git config
+# (signing, hooks, templates). Each fixture commit also passes -c overrides for
+# git older than 2.32, which ignores GIT_CONFIG_GLOBAL.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 echo
 echo "5. Stub smoke (spec-trio --dry-run --max-iter 1 → 3 manifests)"
@@ -135,7 +139,12 @@ EOF
   printf -- '- [ ] (§5.1) doctor smoke task\n' > "$TMPDIR_SMOKE/BACKLOG.md"
 
   pushd "$TMPDIR_SMOKE" >/dev/null
-  ( cd "$TMPDIR_SMOKE" && git init -q && git -c user.email=d@test -c user.name=doctor commit --allow-empty -qm seed )
+  if ! git -C "$TMPDIR_SMOKE" init -q; then
+    fail "fixture git init failed in $TMPDIR_SMOKE"
+  elif ! git -C "$TMPDIR_SMOKE" -c user.email=d@test -c user.name=doctor \
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null commit --allow-empty -qm seed >/dev/null 2>&1; then
+    fail "fixture seed commit failed in $TMPDIR_SMOKE"
+  fi
   AGENT_TEAM="doctor-smoke" \
   SPEC_TRIO_WORKSPACE="$TMPDIR_SMOKE/.spec-trio" \
   TMUX="" \

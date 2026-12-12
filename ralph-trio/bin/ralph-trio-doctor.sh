@@ -113,6 +113,10 @@ report_dep DEBATE_CONDUCTOR_BIN debate-conductor debate.sh "needed for ralph-deb
 # The stub smokes below put their stubs first on PATH. An exported override
 # would win over them and route a smoke to the real scripts, so drop it here.
 unset DEV_TRIO_BIN DEBATE_CONDUCTOR_BIN
+# Fixture repos in the stub smokes below must not read the user's git config
+# (signing, hooks, templates). Each fixture commit also passes -c overrides for
+# git older than 2.32, which ignores GIT_CONFIG_GLOBAL.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 echo
 echo "5. Stub-CLI smoke (ralph-solo --max-iter 1 --dry-run → manifest)"
@@ -408,7 +412,8 @@ STUB
   git -C "$CWD7" init -q
   git -C "$CWD7" config user.email doctor@example.invalid
   git -C "$CWD7" config user.name doctor
-  git -C "$CWD7" commit -q --allow-empty -m seed >/dev/null 2>&1
+  git -C "$CWD7" -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m seed >/dev/null 2>&1 \
+    || fail "fixture seed commit failed in $CWD7"
   printf -- '- [ ] task that needs research\n' > "$CWD7/BACKLOG.md"
   (
     cd "$CWD7" && \
@@ -449,7 +454,8 @@ STUB
   git -C "$CWD7B" init -q
   git -C "$CWD7B" config user.email doctor@example.invalid
   git -C "$CWD7B" config user.name doctor
-  git -C "$CWD7B" commit -q --allow-empty -m seed >/dev/null 2>&1
+  git -C "$CWD7B" -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m seed >/dev/null 2>&1 \
+    || fail "fixture seed commit failed in $CWD7B"
   printf -- '- [ ] task that needs research\n' > "$CWD7B/BACKLOG.md"
   (
     cd "$CWD7B" && \
