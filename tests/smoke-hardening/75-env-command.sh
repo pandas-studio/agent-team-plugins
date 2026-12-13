@@ -212,7 +212,8 @@ jq -n --arg stub "$S/stub336" '{version:1, roles:{}, models:{
     m336:    {command:"fallback-cmd", env_command:"CUSTOM_CLI", prompt_via:"stdin", args:[]},
     m336id:  {command:"fallback-cmd", env_command:"id", prompt_via:"stdin", args:[]},
     m336u:   {command:"fallback-cmd", env_command:"_", prompt_via:"stdin", args:[]},
-    m336tmp: {command:$stub, env_command:"tmp", prompt_via:"stdin", args:[]}}}' > "$S/models-336.json"
+    m336tmp: {command:$stub, env_command:"tmp", prompt_via:"stdin", args:[]},
+    m336run: {command:$stub, env_command:"CUSTOM_CLI", prompt_via:"stdin", args:[]}}}' > "$S/models-336.json"
 e336() { # <registry.sh> <script> [VAR=value]... — runs the script after sourcing the copy
   # A nonzero exit adds a line `rc=<status>`, so no case passes on output alone.
   local reg="$1" script="$2"
@@ -260,6 +261,19 @@ for copy in dev-trio debate-conductor ralph-trio spec-trio; do
   if [ "$(bash -c 'echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))')" -ge 403 ]; then
     assert_eq "$(e336 "$R" 'target=hidden-cmd; declare -nx CUSTOM_CLI=target; registry_resolve_command m336')" target
   fi
+  # A read that fails is not "unset" (#438): no CLI starts, neither the override
+  # nor the model's command (the stub), and no partial output is used. No real
+  # system makes printenv fail on demand, so the lookup is replaced after
+  # sourcing.
+  E438=$'registry: cannot read the environment variable CUSTOM_CLI: printenv exited %s\nregistry: cannot read the env_command value of model \'m336run\'; nothing was started\n\nrc=3'
+  assert_eq "$(e336 "$R" '_registry_printenv() { return 127; }; registry_run m336run hello' CUSTOM_CLI=live-cmd)" \
+    "$(printf "$E438" 127)"
+  assert_eq "$(e336 "$R" '_registry_printenv() { printf partial-cmd; return 2; }; registry_run m336run hello' CUSTOM_CLI=live-cmd)" \
+    "$(printf "$E438" 2)"
+  assert_eq "$(e336 "$R" '_registry_printenv() { printf out; return 1; }; registry_run m336run hello' CUSTOM_CLI=live-cmd)" \
+    "$(printf "$E438" 1)"
+  assert_eq "$(e336 "$R" '_registry_printenv() { return 126; }; v="$(registry_env_value CUSTOM_CLI && printf x)"' CUSTOM_CLI=live-cmd)" \
+    "$(printf 'registry: cannot read the environment variable CUSTOM_CLI: printenv exited 126\n\nrc=3')"
   # Known limit (README): under set -a the registry's local `id` is exported too.
   assert_eq "$(e336 "$R" 'set -a; registry_resolve_command m336id')" m336id
 done

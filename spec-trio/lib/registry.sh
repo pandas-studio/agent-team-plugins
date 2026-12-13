@@ -532,28 +532,28 @@ _registry_env_snapshot_taken() {
 # registry_env_value <name> — print the caller's value of an environment
 # variable: the entry snapshot's when there is one (see the precedence notes at
 # the top), otherwise what a child process started now would get (#336). Unset
-# prints nothing. Capture it with a sentinel
-# (`v="$(registry_env_value N; printf x)"; v="${v%x}"`) to keep trailing
-# newlines.
+# prints nothing, rc 0. rc 3, with nothing printed, when the value cannot be
+# read (#438): the caller must not fall back as if the name were unset, or an
+# override the user exported would be lost without a word. Capture it with a
+# sentinel (`v="$(registry_env_value N && printf x)" || …; v="${v%x}"`) to
+# keep trailing newlines and the status.
 #
-# Without a snapshot the value comes from printenv, not ${!name}: indirect
-# expansion also sees a variable that is not exported (the caller's, or a local
-# of this file such as `id`), an array, and a nameref's target, none of which a
-# child receives. `trap`, `hash` and `command` are called through `builtin`, so
-# a function of one of those names cannot answer instead (a function named
-# `command` printed its own text). `command -p` skips a shell function named
-# printenv and uses the default PATH; the hash table is cleared first, in the
-# subshell, so a cached path (`hash -p`) cannot answer instead. An unset name
-# makes printenv exit 1, handled inside the substitution; the subshell also
+# Without a snapshot the value comes from printenv (_registry_printenv), not
+# ${!name}: indirect expansion also sees a variable that is not exported (the
+# caller's, or a local of this file such as `id`), an array, and a nameref's
+# target, none of which a child receives. printenv exits 0 with the value, 1
+# for an unset name; any other status (126/127: it could not run), or output
+# with status 1, is a failed read, and no partial output is used. The subshell
 # drops an inherited ERR trap, because bash 3.2 runs it for a failing
 # `command -p printenv` even on the left of `||` (measured 3.2.57; 4.4, 5.2 and
-# 5.3 do not). `_` is skipped, as the snapshot skips it: in the child it holds
-# printenv's own path. A name that is not a variable name reads as unset and
-# never reaches printenv: `printenv --` prints the whole environment. The
-# characters are listed, not given as ranges, because a range such as [A-Z]
+# 5.3 do not); `trap` is called through `builtin` so a function of that name
+# cannot answer instead. `_` is skipped, as the snapshot skips it: in the child
+# it holds printenv's own path. A name that is not a variable name reads as
+# unset and never reaches printenv: `printenv --` prints the whole environment.
+# The characters are listed, not given as ranges, because a range such as [A-Z]
 # also takes letters like `é` in a UTF-8 locale. printenv ends the value with
-# one newline, which is removed. No local: the positional parameter holds the
-# result.
+# one newline, which is removed. No local: the positional parameters hold the
+# name and the result.
 registry_env_value() {
   if _registry_env_snapshot_taken; then
     local i=0
@@ -570,9 +570,31 @@ registry_env_value() {
     _|''|[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_]*) return 0 ;;
     *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*) return 0 ;;
   esac
-  set -- "$(builtin trap - ERR; { builtin hash -r 2>/dev/null || :; }; builtin command -p printenv "$1" || :; printf x)"
-  set -- "${1%x}"
-  printf '%s' "${1%$'\n'}"
+  # The substitution ends in x after a value, or in u and printenv's status:
+  # `u1` alone is unset, anything else a failed read.
+  set -- "$1" "$(builtin trap - ERR
+    if _registry_printenv "$1"; then printf x; else printf 'u%s' "$?"; fi)"
+  case "$2" in
+    *x) set -- "${2%x}"; printf '%s' "${1%$'\n'}" ;;
+    u1) ;;
+    *)
+      printf "registry: cannot read the environment variable %s: printenv exited %s\n" "$1" "${2##*u}" >&2
+      return 3
+      ;;
+  esac
+}
+
+# _registry_printenv <name> — the environment's value of <name>, as printenv
+# prints it, and printenv's status. The printenv of the default PATH
+# (`command -p`), so neither a shell function of that name nor the caller's
+# PATH can answer; the hash table is cleared first, so a cached path
+# (`hash -p`) cannot either. `hash` and `command` are called through `builtin`,
+# so functions of those names cannot answer instead (a function named
+# `command` printed its own text). A function of its own so that a test can
+# make the read fail, which no real system reproduces on demand.
+_registry_printenv() {
+  { builtin hash -r 2>/dev/null || :; }
+  builtin command -p printenv "$1"
 }
 
 # registry_command_path <command>
@@ -628,7 +650,12 @@ registry_resolve_command() {
         return 3
       fi
     fi
-    val="$(registry_env_value "$envvar"; printf x)"
+    # A failed read is not "unset": the override it names would be lost, and
+    # the model's command would run in its place (#438).
+    val="$(registry_env_value "$envvar" && printf x)" || {
+      printf "registry: cannot read the env_command value of model '%s'; nothing was started\n" "$id" >&2
+      return 3
+    }
     val="${val%x}"
     if [ -n "$val" ]; then
       printf '%s\n' "$val"
