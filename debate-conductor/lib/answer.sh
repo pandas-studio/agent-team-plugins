@@ -52,7 +52,7 @@ debate_run_answer() (
     if [ "$rc" -eq 0 ]; then
       if [ ! -e "$final" ] && [ ! -L "$final" ]; then
         rc=5
-        echo "debate-answer: model '$model' exited 0 but wrote no final-answer file; check CLI native-capture support and ensure *_CLI wrappers forward all arguments" >&2
+        printf "debate-answer: model '%s' exited 0 but wrote no final-answer file; check CLI native-capture support and ensure *_CLI wrappers forward all arguments\n" "$model" >&2
       elif [ ! -f "$final" ] || [ ! -r "$final" ]; then
         # Reject FIFOs/devices/directories before grep can block or disclose
         # an internal capture path. A dangling symlink is malformed, not absent.
@@ -84,7 +84,7 @@ debate_run_answer() (
   if [ "$rc" -ne 0 ]; then
     # The registry's own reason goes to the raw diagnostics, so name rc 3 here:
     # an argv model given a prompt one Linux argument cannot hold is one (#102).
-    echo "debate-answer: model '$model' failed (rc=$rc; 3=not started: unknown model, bad or unreadable template, or a prompt too large for one argument; 5=no answer; 6=capture failure)" >&2
+    printf "debate-answer: model '%s' failed (rc=%s; 3=not started: unknown model, bad or unreadable template, or a prompt too large for one argument; 5=no answer; 6=capture failure)\n" "$model" "$rc" >&2
     if [ -n "$raw_log" ]; then
       echo "debate-answer: raw diagnostics: $raw_log" >&2
     else
