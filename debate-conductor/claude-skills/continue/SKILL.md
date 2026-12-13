@@ -59,14 +59,15 @@ controls are consumed. A `--` that ends the controls is dropped with them.
 
 ## 4 · Run the extension
 
-Prepare a fresh context, optionally open, and **show viewing instructions in
-chat before dispatch** in a separate tool call. Use the returned context file.
+Prepare a fresh context and optionally open it, each in its own tool call,
+then send the viewing reply below. Use the returned context file.
 **Required visible reply between setup and dispatch:** what it says follows
 §3 of the shared contract as written — which helper's `user_message` to send
 verbatim, which attach, switch or tail commands go with it, and when strict
 `--view=tmux` does not dispatch. Send it as your chat reply before the dispatch
-tool call: tool output alone does not count, and `--view=none` or a short run
-does not waive it. Only `present` permits saying the current panes are ready.
+tool call, so the user has it before the next round starts: tool output alone
+does not count, and `--view=none` or a short run does not waive it. Only
+`present` permits saying the current panes are ready.
 It reuses the debate directory's saved model pair and any saved rotation unless
 this invocation passes explicit model flags/env vars. Start a fresh debate to
 change model pairs inside rotation or to change whether rotation is enabled.
@@ -87,7 +88,7 @@ Missing/invalid receipt is incomplete. Use its validated `debate_dir` and
 enumerate all `round-*.md` files there (not just new ones), then report:
 
 - **Latest verdict** — the canonical 3-token line (`Verdict: STRENGTHEN | RECONSIDER | OVERTURN`) at the bottom of the most recent *completed* critic round. Quote it verbatim. A critic round counts as completed only when `index.jsonl` contains an `end` record with `"rc":0` and `"role":"crit"` for it. Read the ledger, choose the highest such round, and read the transcript named by its `"file"` field. Ignore malformed lines and duplicate records. If no critic round completed, say so. Never infer completion from `.done` sidecars or transcript filenames; if the completed round has no unambiguous recorded filename, report that the verdict cannot be determined.
-- **What changed** between the new rounds and the prior set: did Generator's stance evolve? Did Critic discover new lines of attack? One bullet per shift, ≤25 words each.
+- **What changed** between the new rounds and the prior set: did Generator's stance evolve? Did Critic discover new lines of attack? Summarise each shift in a single-line bullet.
 - **Two follow-up questions** worth asking next — concrete, not generic.
 
 ## Constraints
