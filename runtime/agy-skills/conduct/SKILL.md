@@ -24,12 +24,9 @@ run from the same directory as `run`. The wrappers keep the current directory.
 ## One-time setup
 
 Requires `uv`. The environment lives in the plugin install directory, so re-run
-this after a plugin update (before 0.1.17 this step was a `uv sync` line; it
-runs the same `uv sync`). Finish (approve or reject) any run parked at
+this after a plugin update. Finish (approve or reject) any run parked at
 approval before updating: a newer version may compute the change digest
 differently, and the parked run then stops as `needs-human` — start a new run.
-Runs started before 0.1.7 have no filesystem baseline: resuming, approving or
-rejecting one records `needs-human` without calling a role.
 
 ```bash
 '<plugin-root>/bin/langgraph-conduct-setup'
@@ -115,15 +112,13 @@ recovery; inspect the files and any surviving processes, then start a new run. S
 processes escaping into a separate session cannot be cleaned up reliably.
 On non-strict gate replay, a previously published gate artifact keeps its original informational
 ignored-path listing while all attested fields are revalidated. Strict mode rejects ignored-file drift.
-Terminal checkpoints from any version remain readable. A run started on 0.1.6 or earlier cannot be
-continued: at approval or publish it records `needs-human`, even if it already recorded a decision
-or wrote a receipt before crashing (that receipt is not valid). A legacy checkpoint interrupted in
-an external-call node has no receipt: resume returns 4 with recovery guidance and preserves it.
-Never infer that adding a new graph node will run it before an already saved pending node.
-Python callers must supply an operator-validated canonical `artifact_root` (resolve trusted
-OS aliases such as macOS `/tmp` first), own the thread lock and use `resume_graph(graph, config)`
-for recovery. Ordinary `graph.invoke` does not authorize receipt replay; replay authority is
-invocation context and is never checkpointed.
+Terminal checkpoints from any version remain readable. A run started before filesystem
+attestation has no filesystem baseline and cannot be continued: resuming, approving, rejecting,
+or publishing one records `needs-human` without calling a role, even if it already recorded a
+decision or wrote a receipt before crashing (that receipt is not valid). Start a new run. A
+legacy checkpoint interrupted in an external-call node has no receipt: resume returns 4 with
+recovery guidance and preserves it. Never infer that adding a new graph node will run it before
+an already saved pending node.
 
 ## Boundaries to preserve
 
