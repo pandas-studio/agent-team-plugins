@@ -1,6 +1,14 @@
-"""Fixtures that commit set git up without the developer's config (#315)."""
+"""Fixtures that commit set git up without the developer's config (#315, #372)."""
 
+import json
 import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -10,7 +18,123 @@ import test_registry_jq_status as jq_status
 import test_review_ledger as ledger
 import test_trio_models as trio_models
 
+ROOT = Path(__file__).resolve().parents[1]
 ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+DOCTORS = (
+    ("ralph-trio", ROOT / "ralph-trio" / "bin" / "ralph-trio-doctor.sh", 2),
+    ("spec-trio", ROOT / "spec-trio" / "bin" / "spec-trio-doctor.sh", 1),
+)
+
+GIT_SHIM_HELPER = r"""
+import json
+import os
+import sys
+
+log_path = sys.argv[1]
+args = sys.argv[2:]
+
+VALUE_OPTS = {
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace",
+    "--super-prefix", "--config-env",
+}
+c_options = []
+repo_dir = None
+subcmd = None
+commit_args = []
+i = 0
+while i < len(args):
+    arg = args[i]
+    if subcmd is None:
+        if arg in VALUE_OPTS and i + 1 < len(args):
+            val = args[i + 1]
+            if arg == "-C":
+                repo_dir = val
+            elif arg == "-c":
+                c_options.append(val)
+            i += 2
+            continue
+        if arg.startswith("-C") and len(arg) > 2:
+            repo_dir = arg[2:]
+            i += 1
+            continue
+        if arg.startswith("-c") and len(arg) > 2:
+            c_options.append(arg[2:])
+            i += 1
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        subcmd = arg
+        commit_args = args[i + 1:]
+        break
+    i += 1
+
+allow_empty = False
+for a in commit_args:
+    if a == "--":
+        break
+    if a == "--allow-empty":
+        allow_empty = True
+
+record = {
+    "argv": args,
+    "c_options": c_options,
+    "repo_dir": repo_dir if repo_dir is not None else os.getcwd(),
+    "allow_empty": allow_empty,
+    "git_config_global": os.environ.get("GIT_CONFIG_GLOBAL"),
+    "git_config_nosystem": os.environ.get("GIT_CONFIG_NOSYSTEM"),
+}
+with open(log_path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(record) + "\n")
+
+if os.environ.get("FAIL_ALLOW_EMPTY_COMMIT") == "1" and allow_empty:
+    sys.exit(99)
+"""
+
+GIT_SHIM_SH = """#!/bin/sh
+REAL_GIT={real_git}
+PYTHON={python}
+HELPER={helper}
+LOG={log}
+prev=""
+subcmd=""
+for arg in "$@"; do
+  if [ -n "$prev" ]; then
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)
+      prev="$arg"
+      ;;
+    -*)
+      ;;
+    *)
+      subcmd="$arg"
+      break
+      ;;
+  esac
+done
+if [ "$subcmd" = "commit" ]; then
+  rc=0
+  "$PYTHON" "$HELPER" "$LOG" "$@" || rc=$?
+  if [ "$rc" -eq 99 ]; then
+    exit 1
+  elif [ "$rc" -ne 0 ]; then
+    exit "$rc"
+  fi
+fi
+exec "$REAL_GIT" "$@"
+"""
+
+
+def _git_version():
+    out = subprocess.run(
+        ["git", "--version"],
+        capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
+    ).stdout
+    match = re.search(r"(\d+)\.(\d+)", out)
+    return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
 
 
 class GitIsolationTests(unittest.TestCase):
@@ -28,6 +152,203 @@ class GitIsolationTests(unittest.TestCase):
                 case.setUp()
                 for env in (os.environ, case.env):
                     self.assertEqual({name: env.get(name) for name in ISOLATED}, ISOLATED)
+
+
+@unittest.skipUnless(shutil.which("jq"), "doctors need jq")
+class DoctorGitIsolationTests(unittest.TestCase):
+    def _make_git_shim(self, root: Path, log_path: Path) -> Path:
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git, "git not found on PATH")
+        shim_dir = root / "shim-bin"
+        shim_dir.mkdir(exist_ok=True)
+        helper = root / "git_shim_helper.py"
+        helper.write_text(GIT_SHIM_HELPER, encoding="utf-8")
+        shim = shim_dir / "git"
+        shim.write_text(
+            GIT_SHIM_SH.format(
+                real_git=shlex.quote(real_git),
+                python=shlex.quote(sys.executable),
+                helper=shlex.quote(str(helper)),
+                log=shlex.quote(str(log_path)),
+            ),
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        return shim_dir
+
+    def _make_poison_config(self, root: Path, prefix: str):
+        hooks_dir = root / f"{prefix}-hooks"
+        hooks_dir.mkdir()
+        hook_log = root / f"{prefix}-hook.log"
+        for hook_name in ("pre-commit", "commit-msg", "post-commit"):
+            hook = hooks_dir / hook_name
+            hook.write_text(
+                f"#!/bin/sh\necho {shlex.quote(hook_name)} >> {shlex.quote(str(hook_log))}\nexit 1\n",
+                encoding="utf-8",
+            )
+            hook.chmod(0o755)
+
+        template_dir = root / f"{prefix}-template"
+        template_hooks = template_dir / "hooks"
+        template_hooks.mkdir(parents=True)
+        template_log = root / f"{prefix}-template-hook.log"
+        for hook_name in ("pre-commit", "commit-msg", "post-commit"):
+            hook = template_hooks / hook_name
+            hook.write_text(
+                f"#!/bin/sh\necho {shlex.quote(hook_name)} >> {shlex.quote(str(template_log))}\nexit 1\n",
+                encoding="utf-8",
+            )
+            hook.chmod(0o755)
+
+        gpg = root / f"{prefix}-gpg"
+        gpg_log = root / f"{prefix}-gpg.log"
+        gpg.write_text(
+            f"#!/bin/sh\necho gpg >> {shlex.quote(str(gpg_log))}\nexit 1\n",
+            encoding="utf-8",
+        )
+        gpg.chmod(0o755)
+
+        cfg = root / f"{prefix}.gitconfig"
+        cfg.write_text(
+            "[commit]\n"
+            "\tgpgSign = true\n"
+            "[tag]\n"
+            "\tgpgSign = true\n"
+            "[gpg]\n"
+            f"\tprogram = {gpg}\n"
+            "[core]\n"
+            f"\thooksPath = {hooks_dir}\n"
+            "[init]\n"
+            f"\ttemplateDir = {template_dir}\n",
+            encoding="utf-8",
+        )
+        return cfg, (hook_log, template_log, gpg_log)
+
+    def _base_env(self, home: Path, shim_dir: Path) -> dict:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["HOME"] = str(home)
+        env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
+        # Section 4 resolves sibling plugins immediately without running real claude under fake HOME.
+        env["DEV_TRIO_BIN"] = str(ROOT / "dev-trio" / "bin")
+        env["DEBATE_CONDUCTOR_BIN"] = str(ROOT / "debate-conductor" / "bin")
+        return env
+
+    def test_doctors_isolate_git_config_and_flag_every_commit(self):
+        supports_git_config_env = _git_version() >= (2, 32)
+        for name, script, expected_allow_empty in DOCTORS:
+            with self.subTest(doctor=name):
+                with tempfile.TemporaryDirectory(prefix=f"doctor-iso-{name}-") as td:
+                    root = Path(td)
+                    home = root / "home"
+                    home.mkdir()
+                    commit_log = root / "commits.jsonl"
+                    shim_dir = self._make_git_shim(root, commit_log)
+                    env = self._base_env(home, shim_dir)
+
+                    poison_logs = []
+                    if supports_git_config_env:
+                        global_cfg, g_logs = self._make_poison_config(root, "global")
+                        system_cfg, s_logs = self._make_poison_config(root, "system")
+                        (home / ".gitconfig").write_text(
+                            global_cfg.read_text(encoding="utf-8"), encoding="utf-8"
+                        )
+                        env["GIT_CONFIG_GLOBAL"] = str(global_cfg)
+                        env["GIT_CONFIG_SYSTEM"] = str(system_cfg)
+                        poison_logs.extend(g_logs)
+                        poison_logs.extend(s_logs)
+
+                    result = subprocess.run(
+                        ["bash", str(script)],
+                        env=env, capture_output=True, text=True, timeout=180,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    self.assertEqual(
+                        result.returncode, 0,
+                        f"{name} doctor failed (rc={result.returncode}):\n{result.stdout}\n{result.stderr}",
+                    )
+
+                    for plog in poison_logs:
+                        self.assertFalse(
+                            plog.exists() and plog.stat().st_size > 0,
+                            f"{name} doctor triggered {plog.name}: {plog.read_text() if plog.exists() else ''}",
+                        )
+
+                    self.assertTrue(commit_log.exists(), f"{name} doctor logged no git commits")
+                    records = [
+                        json.loads(line)
+                        for line in commit_log.read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    ]
+                    allow_empty_records = [r for r in records if r["allow_empty"]]
+                    self.assertEqual(
+                        len(allow_empty_records), expected_allow_empty,
+                        f"{name}: expected {expected_allow_empty} --allow-empty commits, got {len(allow_empty_records)}",
+                    )
+                    for rec in records:
+                        opts = {}
+                        for item in rec["c_options"]:
+                            k, _, v = item.partition("=")
+                            opts[k.lower()] = v
+                        self.assertEqual(
+                            opts.get("commit.gpgsign"), "false",
+                            f"{name} commit missing -c commit.gpgsign=false: {rec['argv']}",
+                        )
+                        self.assertEqual(
+                            opts.get("core.hookspath"), "/dev/null",
+                            f"{name} commit missing -c core.hooksPath=/dev/null: {rec['argv']}",
+                        )
+                        self.assertEqual(
+                            rec["git_config_global"], os.devnull,
+                            f"{name} commit missing GIT_CONFIG_GLOBAL=/dev/null: {rec}",
+                        )
+                        self.assertEqual(
+                            rec["git_config_nosystem"], "1",
+                            f"{name} commit missing GIT_CONFIG_NOSYSTEM=1: {rec}",
+                        )
+
+    def test_doctors_fail_when_seed_commits_fail(self):
+        for name, script, expected_allow_empty in DOCTORS:
+            with self.subTest(doctor=name):
+                with tempfile.TemporaryDirectory(prefix=f"doctor-seed-fail-{name}-") as td:
+                    root = Path(td)
+                    home = root / "home"
+                    home.mkdir()
+                    commit_log = root / "commits.jsonl"
+                    shim_dir = self._make_git_shim(root, commit_log)
+                    env = self._base_env(home, shim_dir)
+                    env["FAIL_ALLOW_EMPTY_COMMIT"] = "1"
+
+                    result = subprocess.run(
+                        ["bash", str(script)],
+                        env=env, capture_output=True, text=True, timeout=180,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    self.assertNotEqual(
+                        result.returncode, 0,
+                        f"{name} doctor exited 0 despite failed seed commit:\n{result.stdout}\n{result.stderr}",
+                    )
+                    self.assertTrue(commit_log.exists(), f"{name} doctor logged no git commits")
+                    records = [
+                        json.loads(line)
+                        for line in commit_log.read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    ]
+                    failed_dirs = {
+                        os.path.realpath(r["repo_dir"])
+                        for r in records if r["allow_empty"]
+                    }
+                    self.assertEqual(
+                        len(failed_dirs), expected_allow_empty,
+                        f"{name}: expected {expected_allow_empty} intercepted seed commits, got {failed_dirs}",
+                    )
+                    reported_dirs = {
+                        os.path.realpath(p.strip())
+                        for p in re.findall(r"fixture seed commit failed in (.+)", result.stdout)
+                    }
+                    self.assertEqual(
+                        reported_dirs, failed_dirs,
+                        f"{name}: expected failure lines for {failed_dirs}, got {reported_dirs}\n{result.stdout}",
+                    )
 
 
 if __name__ == "__main__":

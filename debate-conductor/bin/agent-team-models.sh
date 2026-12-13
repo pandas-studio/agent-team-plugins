@@ -102,7 +102,7 @@ unset _REGISTRY_LIB
 PROG="agent-team-models"
 CONFIG="$(registry_config_file)"
 
-die() { echo "$PROG: $*" >&2; exit 2; }
+die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 2; }
 
 usage() {
   cat <<EOF
@@ -231,7 +231,7 @@ cmd_show() {
   [ "$rc" != 3 ] || exit 3
   [ "$rc" = 0 ] || die "unknown model '$id' (run: $PROG list)"
   _registry_model_def "$id" | jq .
-  echo "resolved binary: $(registry_resolve_command "$id" 2>/dev/null || echo '?')"
+  printf 'resolved binary: %s\n' "$(registry_resolve_command "$id" 2>/dev/null || echo '?')"
 }
 
 cmd_doctor() {
@@ -263,17 +263,17 @@ cmd_doctor() {
     # The definition first: resolving the command checks it too, and would
     # hide the reason behind "no resolvable command".
     if ! why="$(registry_check_model "$id" 2>&1)"; then
-      echo "  [FAIL] $id: ${why#registry: }"; failed=1; continue
+      printf '  [FAIL] %s: %s\n' "$id" "${why#registry: }"; failed=1; continue
     fi
     cmd="$(registry_resolve_command "$id" 2>/dev/null || echo '')"
     if [ -z "$cmd" ]; then
-      echo "  [FAIL] $id has no resolvable command"; failed=1; continue
+      printf '  [FAIL] %s has no resolvable command\n' "$id"; failed=1; continue
     fi
     # An executable file on PATH, not a shell function of that name (#370).
     if path="$(registry_command_path "$cmd")"; then
-      echo "  [ok]   $id -> $cmd ($path)"
+      printf '  [ok]   %s -> %s (%s)\n' "$id" "$cmd" "$path"
     else
-      echo "  [warn] $id -> $cmd (not on PATH; set its env override or install it)"
+      printf '  [warn] %s -> %s (not on PATH; set its env override or install it)\n' "$id" "$cmd"
     fi
   done
 
@@ -289,9 +289,9 @@ cmd_doctor() {
       echo "  [FAIL] $key does not resolve to any model"; failed=1; continue
     fi
     if registry_model_exists "$resolved"; then
-      echo "  [ok]   $key -> $resolved ($src)"
+      printf '  [ok]   %s -> %s (%s)\n' "$key" "$resolved" "$src"
     else
-      echo "  [FAIL] $key -> $resolved ($src) — no such model"; failed=1
+      printf '  [FAIL] %s -> %s (%s) — no such model\n' "$key" "$resolved" "$src"; failed=1
     fi
   done < <(registry_known_roles)
 
@@ -379,7 +379,7 @@ cmd_add() {
      + ( if ($finals | length) > 0 then { final_args: $finals } else {} end )')"
   _check_def "$id" "$def"
   _registry_config_json | jq --arg id "$id" --argjson def "$def" '.models[$id] = $def' | _cfg_save
-  echo "model '$id' added"
+  printf "model '%s' added\n" "$id"
   echo "config: $CONFIG"
 }
 
@@ -433,7 +433,7 @@ cmd_edit() {
   fi
   _check_def "$id" "$def"
   _registry_config_json | jq --arg id "$id" --argjson def "$def" '.models[$id] = $def' | _cfg_save
-  echo "model '$id' updated"
+  printf "model '%s' updated\n" "$id"
   echo "config: $CONFIG"
 }
 
@@ -465,7 +465,7 @@ cmd_remove() {
   fi
   if [ "${#refs[@]}" -gt 0 ]; then
     if [ "$force" != "1" ]; then
-      echo "$PROG: '$id' is in use by role(s):" >&2
+      printf "%s: '%s' is in use by role(s):\n" "$PROG" "$id" >&2
       printf '  %s\n' "${refs[@]}" >&2
       die "refusing to remove a model in use — re-run with: $PROG remove $id --force --fallback <model-id>"
     fi
@@ -478,11 +478,11 @@ cmd_remove() {
           '.roles |= with_entries(if .value == $id then .value = $fb else . end)
            | del(.models[$id])' \
       | _cfg_save
-    echo "model '$id' removed; reassigned role(s) to '$fallback':"
+    printf "model '%s' removed; reassigned role(s) to '%s':\n" "$id" "$fallback"
     printf '  %s\n' "${refs[@]}"
   else
     _registry_config_json | jq --arg id "$id" 'del(.models[$id])' | _cfg_save
-    echo "model '$id' removed"
+    printf "model '%s' removed\n" "$id"
   fi
   echo "config: $CONFIG"
 }
@@ -493,7 +493,7 @@ cmd_set_role() {
   registry_role_is_known "$key" || die "unknown role '$key' (known: $(registry_known_roles | tr '\n' ' '))"
   registry_model_exists "$model" || die "unknown model '$model' (run: $PROG list)"
   _registry_config_json | jq --arg k "$key" --arg m "$model" '.roles[$k] = $m' | _cfg_save
-  echo "role '$key' -> '$model'"
+  printf "role '%s' -> '%s'\n" "$key" "$model"
   echo "config: $CONFIG"
 }
 
