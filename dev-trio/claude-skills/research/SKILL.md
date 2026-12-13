@@ -70,7 +70,7 @@ On success, use `cat` or `Read` on this invocation's sibling `.final.md`.
 - **Sources cited** — count of `https?://` URLs in the response; list up to 3.
 - **Log path** — link the absolute path so the user can scroll the full output if needed.
 
-Keep the chat-side summary under ~150 words. The full output is in the pane and on disk; don't paste it back.
+The full output is in the pane and on disk; don't paste it back.
 
 ### Recovery after a nonzero exit
 
