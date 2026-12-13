@@ -78,6 +78,7 @@ for a in commit_args:
 
 record = {
     "argv": args,
+    "subcmd": subcmd,
     "c_options": c_options,
     "repo_dir": repo_dir if repo_dir is not None else os.getcwd(),
     "allow_empty": allow_empty,
@@ -87,7 +88,7 @@ record = {
 with open(log_path, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(record) + "\n")
 
-if os.environ.get("FAIL_ALLOW_EMPTY_COMMIT") == "1" and allow_empty:
+if subcmd == "commit" and os.environ.get("FAIL_ALLOW_EMPTY_COMMIT") == "1" and allow_empty:
     sys.exit(99)
 """
 
@@ -115,7 +116,7 @@ for arg in "$@"; do
       ;;
   esac
 done
-if [ "$subcmd" = "commit" ]; then
+if [ "$subcmd" = "commit" ] || [ "$subcmd" = "init" ]; then
   rc=0
   "$PYTHON" "$HELPER" "$LOG" "$@" || rc=$?
   if [ "$rc" -eq 99 ]; then
@@ -241,8 +242,8 @@ class DoctorGitIsolationTests(unittest.TestCase):
                     root = Path(td)
                     home = root / "home"
                     home.mkdir()
-                    commit_log = root / "commits.jsonl"
-                    shim_dir = self._make_git_shim(root, commit_log)
+                    git_log = root / "git.jsonl"
+                    shim_dir = self._make_git_shim(root, git_log)
                     env = self._base_env(home, shim_dir)
 
                     poison_logs = []
@@ -273,18 +274,34 @@ class DoctorGitIsolationTests(unittest.TestCase):
                             f"{name} doctor triggered {plog.name}: {plog.read_text() if plog.exists() else ''}",
                         )
 
-                    self.assertTrue(commit_log.exists(), f"{name} doctor logged no git commits")
+                    self.assertTrue(git_log.exists(), f"{name} doctor logged no git commands")
                     records = [
                         json.loads(line)
-                        for line in commit_log.read_text(encoding="utf-8").splitlines()
+                        for line in git_log.read_text(encoding="utf-8").splitlines()
                         if line.strip()
                     ]
-                    allow_empty_records = [r for r in records if r["allow_empty"]]
+                    inits = [r for r in records if r["subcmd"] == "init"]
+                    commits = [r for r in records if r["subcmd"] == "commit"]
+                    self.assertTrue(inits, f"{name} doctor logged no git init")
+                    self.assertTrue(commits, f"{name} doctor logged no git commits")
+                    # A fixture init reads init.templateDir from the user's config
+                    # unless the environment is already set; the commit's
+                    # -c core.hooksPath=/dev/null would hide a template's hooks.
+                    for rec in inits:
+                        self.assertEqual(
+                            rec["git_config_global"], os.devnull,
+                            f"{name} init missing GIT_CONFIG_GLOBAL=/dev/null: {rec}",
+                        )
+                        self.assertEqual(
+                            rec["git_config_nosystem"], "1",
+                            f"{name} init missing GIT_CONFIG_NOSYSTEM=1: {rec}",
+                        )
+                    allow_empty_records = [r for r in commits if r["allow_empty"]]
                     self.assertEqual(
                         len(allow_empty_records), expected_allow_empty,
                         f"{name}: expected {expected_allow_empty} --allow-empty commits, got {len(allow_empty_records)}",
                     )
-                    for rec in records:
+                    for rec in commits:
                         opts = {}
                         for item in rec["c_options"]:
                             k, _, v = item.partition("=")
@@ -313,8 +330,8 @@ class DoctorGitIsolationTests(unittest.TestCase):
                     root = Path(td)
                     home = root / "home"
                     home.mkdir()
-                    commit_log = root / "commits.jsonl"
-                    shim_dir = self._make_git_shim(root, commit_log)
+                    git_log = root / "git.jsonl"
+                    shim_dir = self._make_git_shim(root, git_log)
                     env = self._base_env(home, shim_dir)
                     env["FAIL_ALLOW_EMPTY_COMMIT"] = "1"
 
@@ -327,15 +344,15 @@ class DoctorGitIsolationTests(unittest.TestCase):
                         result.returncode, 0,
                         f"{name} doctor exited 0 despite failed seed commit:\n{result.stdout}\n{result.stderr}",
                     )
-                    self.assertTrue(commit_log.exists(), f"{name} doctor logged no git commits")
+                    self.assertTrue(git_log.exists(), f"{name} doctor logged no git commands")
                     records = [
                         json.loads(line)
-                        for line in commit_log.read_text(encoding="utf-8").splitlines()
+                        for line in git_log.read_text(encoding="utf-8").splitlines()
                         if line.strip()
                     ]
                     failed_dirs = {
                         os.path.realpath(r["repo_dir"])
-                        for r in records if r["allow_empty"]
+                        for r in records if r["subcmd"] == "commit" and r["allow_empty"]
                     }
                     self.assertEqual(
                         len(failed_dirs), expected_allow_empty,
