@@ -182,16 +182,18 @@ cat > "$TMP/meta-bin/ask-reviewer.sh" <<REVIEWER
 printf '(log: %s, final: %s, rc=0)\n' "$TMP/meta-retry.log" "$TMP/meta-retry.final.md" >&2
 REVIEWER
 : > "$TMP/meta-retry.log"
-run_meta_rewrite() { # <backlog> <stderr file> [VAR=value]...
+run_meta_rewrite() { # <backlog> <stderr file> [VAR=value]...; sets META_RC
   local backlog="$1" err="$2"
   shift 2
+  META_RC=0
   # A caller's exported BASHOPTS is dropped: only a case that names one runs under it.
   (cd "$DRV" && env -u BASHOPTS PATH="$TMP/meta-bin:$PATH" AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/meta-ws" \
     BASH_ENV= "$@" "$ROOT/ralph-trio/bin/ralph-meta.sh" --since "1 hour ago" --rewrite-backlog "$backlog" \
-    >/dev/null 2>"$err" </dev/null) || true
+    >/dev/null 2>"$err" </dev/null) || META_RC=$?
 }
 : > "$TMP/meta-backlog-xpg.md"
 run_meta_rewrite "$TMP/meta-backlog-xpg.md" "$TMP/meta-xpg.err" BASHOPTS=xpg_echo
+assert_eq "$META_RC" "0"
 assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-xpg.err")" "3"
 assert_eq "$(grep -c 'failed to append' "$TMP/meta-xpg.err" || :)" "0"
 assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-xpg.md")" "3"
@@ -201,6 +203,8 @@ if [ "$(id -u)" != 0 ]; then
   : > "$TMP/meta-backlog-ro.md"
   chmod 444 "$TMP/meta-backlog-ro.md"
   run_meta_rewrite "$TMP/meta-backlog-ro.md" "$TMP/meta-ro.err"
+  # The exit status stays 0 here, as it was before #415.
+  assert_eq "$META_RC" "0"
   assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-ro.err")" "0"
   assert_eq "$(sed -n 's/.*  failed to append \([0-9]*\) items$/\1/p' "$TMP/meta-ro.err")" "3"
   assert_eq "$(wc -c < "$TMP/meta-backlog-ro.md" | tr -d ' ')" "0"
