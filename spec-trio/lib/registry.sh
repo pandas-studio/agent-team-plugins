@@ -76,8 +76,12 @@
 # or this file assigns can stand in for it, and an env_command naming the
 # snapshot's own arrays is refused (rc 3) unless REGISTRY_CMD_OVERRIDE wins
 # first. Names the snapshot skips read as
-# unset. Without a snapshot (a direct caller of this file) it is the live
-# variable, as it always was.
+# unset. Without a snapshot (a direct caller of this file) it is the value a
+# child process would get, read with printenv when the CLI is resolved (#336):
+# a variable that is not exported never stands in. One the caller exported
+# still can be shadowed by a local of this file of the same name, which bash
+# exports too, and under `set -a` every variable this file assigns is exported;
+# the entry snapshot avoids both.
 #
 # Dependency: jq (1.6+). Sourced into scripts that run `set -euo pipefail`, so
 # every helper is written to be safe under -e (guarded tests, explicit returns).
@@ -527,9 +531,29 @@ _registry_env_snapshot_taken() {
 
 # registry_env_value <name> — print the caller's value of an environment
 # variable: the entry snapshot's when there is one (see the precedence notes at
-# the top), otherwise the live variable. Unset prints nothing. Capture it with a
-# sentinel (`v="$(registry_env_value N; printf x)"; v="${v%x}"`) to keep
-# trailing newlines.
+# the top), otherwise what a child process started now would get (#336). Unset
+# prints nothing. Capture it with a sentinel
+# (`v="$(registry_env_value N; printf x)"; v="${v%x}"`) to keep trailing
+# newlines.
+#
+# Without a snapshot the value comes from printenv, not ${!name}: indirect
+# expansion also sees a variable that is not exported (the caller's, or a local
+# of this file such as `id`), an array, and a nameref's target, none of which a
+# child receives. `trap`, `hash` and `command` are called through `builtin`, so
+# a function of one of those names cannot answer instead (a function named
+# `command` printed its own text). `command -p` skips a shell function named
+# printenv and uses the default PATH; the hash table is cleared first, in the
+# subshell, so a cached path (`hash -p`) cannot answer instead. An unset name
+# makes printenv exit 1, handled inside the substitution; the subshell also
+# drops an inherited ERR trap, because bash 3.2 runs it for a failing
+# `command -p printenv` even on the left of `||` (measured 3.2.57; 4.4, 5.2 and
+# 5.3 do not). `_` is skipped, as the snapshot skips it: in the child it holds
+# printenv's own path. A name that is not a variable name reads as unset and
+# never reaches printenv: `printenv --` prints the whole environment. The
+# characters are listed, not given as ranges, because a range such as [A-Z]
+# also takes letters like `é` in a UTF-8 locale. printenv ends the value with
+# one newline, which is removed. No local: the positional parameter holds the
+# result.
 registry_env_value() {
   if _registry_env_snapshot_taken; then
     local i=0
@@ -542,7 +566,13 @@ registry_env_value() {
     done
     return 0
   fi
-  printf '%s' "${!1-}"
+  case "$1" in
+    _|''|[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_]*) return 0 ;;
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*) return 0 ;;
+  esac
+  set -- "$(builtin trap - ERR; { builtin hash -r 2>/dev/null || :; }; builtin command -p printenv "$1" || :; printf x)"
+  set -- "${1%x}"
+  printf '%s' "${1%$'\n'}"
 }
 
 # registry_command_path <command>
@@ -576,7 +606,8 @@ registry_resolve_command() {
     printf "registry: unknown model '%s'\n" "$id" >&2
     return 3
   fi
-  # Before ${!envvar}: a malformed env_command is the rule's to report (#133).
+  # Before the environment lookup: a malformed env_command is the rule's to
+  # report (#133).
   registry_check_def "$id" "$def" || return 3
   if [ -n "${REGISTRY_CMD_OVERRIDE:-}" ]; then
     printf '%s\n' "$REGISTRY_CMD_OVERRIDE"
@@ -588,19 +619,17 @@ registry_resolve_command() {
     return 3
   }
   if [ -n "$envvar" ]; then
-    # Read in place without a snapshot, so a caller that takes none reads
-    # exactly what it read before (#317).
+    # The entry snapshot's value, or without one the environment a child would
+    # get (registry_env_value, #317, #336).
     if _registry_env_snapshot_taken; then
       # Exact comparisons: nocasematch must not reserve `_registry_env_names`.
       if [ "$envvar" = _REGISTRY_ENV_NAMES ] || [ "$envvar" = _REGISTRY_ENV_VALUES ]; then
         printf "registry: model '%s' has env_command %s, a name the wrapper's entry snapshot of the environment reserves; name another variable\n" "$id" "$envvar" >&2
         return 3
       fi
-      val="$(registry_env_value "$envvar"; printf x)"
-      val="${val%x}"
-    else
-      val="${!envvar:-}"
     fi
+    val="$(registry_env_value "$envvar"; printf x)"
+    val="${val%x}"
     if [ -n "$val" ]; then
       printf '%s\n' "$val"
       return 0
@@ -711,9 +740,10 @@ registry_run_native() { _registry_run_as native "$@"; }
 
 # _registry_run_as <auto|native> <model-id> <prompt> [final-file]. The mode
 # stays in $1 rather than a local: for a caller without an entry snapshot
-# (#317), registry_resolve_command reads an env_command override with
-# ${!name}, so any variable that holds a value at that point is one a model's
-# env_command could resolve to.
+# (#317), registry_resolve_command reads an env_command override from the
+# environment a child would get (#336), and a local here named like a variable
+# the caller exported, or any local under `set -a`, is exported too, so its
+# value is one a model's env_command could resolve to.
 _registry_run_as() {
   local id="$2" prompt="$3" final_file="${4:-}"
   local workspace="${REGISTRY_WORKSPACE:-}" cli_log="${REGISTRY_CLI_LOG:-}"

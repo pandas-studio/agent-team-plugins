@@ -186,14 +186,83 @@ for name in QUERY env_name; do
   assert_ok absent -F " $name=" "$S/err"
 done
 
-# A caller that takes no snapshot reads the live variable, as before, even with
-# the array names planted as scalars; and a value of one newline is taken as
-# set in both modes.
+# A caller that takes no snapshot reads its exported environment as it is at
+# resolution (#336), even with the array names planted as scalars; and a value
+# of one newline is taken as set in both modes.
 jq -n '{version:1, models:{m317:{command:"fallback-cmd", env_command:"CUSTOM_CLI", prompt_via:"stdin", args:[]}}, roles:{}}' \
   > "$S/models.json"
 assert_eq "$(env AGENT_TEAM_MODELS_CONFIG="$S/models.json" CUSTOM_CLI=live-cmd \
   _REGISTRY_ENV_NAMES=CUSTOM_CLI _REGISTRY_ENV_VALUES=planted-cmd \
   bash -c '. "$1/dev-trio/lib/registry.sh"; registry_resolve_command m317' _ "$ROOT")" live-cmd
+
+# --- #336: without a snapshot, the env_command value is the environment a ---
+# child process would get (printenv), in every copy of registry.sh. A shell
+# variable that is not exported — the caller's, or one the registry assigns on
+# the way (`id`, `tmp`) — never stands in, nor does an array or a nameref's
+# target. Every case unsets CUSTOM_CLI, id, tmp, target and the legacy
+# REGISTRY_CMD_OVERRIDE (which would win over every model here) unless it sets
+# them itself.
+cat > "$S/stub336" <<'STUB'
+#!/usr/bin/env bash
+cat > /dev/null
+printf 'stub-ran\n'
+STUB
+chmod +x "$S/stub336"
+jq -n --arg stub "$S/stub336" '{version:1, roles:{}, models:{
+    m336:    {command:"fallback-cmd", env_command:"CUSTOM_CLI", prompt_via:"stdin", args:[]},
+    m336id:  {command:"fallback-cmd", env_command:"id", prompt_via:"stdin", args:[]},
+    m336u:   {command:"fallback-cmd", env_command:"_", prompt_via:"stdin", args:[]},
+    m336tmp: {command:$stub, env_command:"tmp", prompt_via:"stdin", args:[]}}}' > "$S/models-336.json"
+e336() { # <registry.sh> <script> [VAR=value]... — runs the script after sourcing the copy
+  # A nonzero exit adds a line `rc=<status>`, so no case passes on output alone.
+  local reg="$1" script="$2"
+  shift 2
+  env -u CUSTOM_CLI -u id -u tmp -u target -u REGISTRY_CMD_OVERRIDE AGENT_TEAM_MODELS_CONFIG="$S/models-336.json" "$@" \
+    bash -c "set -euo pipefail; . \"\$1\"; $script" _ "$reg" 2>&1 || printf '\nrc=%s\n' "$?"
+}
+for copy in dev-trio debate-conductor ralph-trio spec-trio; do
+  R="$ROOT/$copy/lib/registry.sh"
+  # Exported values still win, whatever bash does around the lookup.
+  assert_eq "$(e336 "$R" 'registry_resolve_command m336' CUSTOM_CLI=live-cmd)" live-cmd
+  # The x is printed only when registry_env_value returned 0.
+  assert_eq "$(e336 "$R" 'v="$(registry_env_value CUSTOM_CLI && printf x)"; printf "[%s]" "$v"' \
+    CUSTOM_CLI=$'v\n\n')" "$(printf '[v\n\nx]')"
+  assert_eq "$(e336 "$R" 'readonly CUSTOM_CLI; registry_resolve_command m336' CUSTOM_CLI=ro-cmd)" ro-cmd
+  # Functions named like each command the lookup runs, defined after sourcing
+  # (the type check proves they are in place); and an alias of `command` that
+  # was active while the file was sourced.
+  assert_eq "$(e336 "$R" 'printenv() { echo decoy; }; command() { echo decoy; }
+    hash() { echo decoy; }; trap() { echo decoy; }
+    printf "%s " "$(type -t printenv command hash trap)"; registry_resolve_command m336' \
+    CUSTOM_CLI=live-cmd)" "$(printf 'function\nfunction\nfunction\nfunction live-cmd')"
+  assert_eq "$(env -u CUSTOM_CLI -u id -u tmp -u target -u REGISTRY_CMD_OVERRIDE \
+    AGENT_TEAM_MODELS_CONFIG="$S/models-336.json" CUSTOM_CLI=live-cmd \
+    bash -c 'shopt -s expand_aliases; alias command="echo decoy"; set -euo pipefail; . "$1"
+      registry_resolve_command m336' _ "$R" 2>&1 || printf '\nrc=%s\n' "$?")" live-cmd
+  # A name that is not a variable name never reaches printenv: `printenv --`
+  # would print the whole environment.
+  assert_eq "$(e336 "$R" 'for n in -- -0 "" "A B" "é" "1X" "X-Y"; do
+      v="$(registry_env_value "$n" && printf x)"; printf "[%s]" "$v"; done' MARKER336=leak)" \
+    '[x][x][x][x][x][x][x]'
+  assert_eq "$(e336 "$R" 'hash -p /bin/echo printenv; registry_resolve_command m336' CUSTOM_CLI=live-cmd)" live-cmd
+  # Not exported: the model's command.
+  assert_eq "$(e336 "$R" 'CUSTOM_CLI=sh-cmd; registry_resolve_command m336')" fallback-cmd
+  assert_eq "$(e336 "$R" 'CUSTOM_CLI=(array-cmd); export CUSTOM_CLI; registry_resolve_command m336')" fallback-cmd
+  assert_eq "$(e336 "$R" 'CUSTOM_CLI=sh-cmd; v="$(registry_env_value CUSTOM_CLI && printf x)"; printf "[%s]" "$v"')" '[x]'
+  # The registry's own locals and temp file, and bash's `_` (printenv's own path).
+  assert_eq "$(e336 "$R" 'registry_resolve_command m336id')" fallback-cmd
+  assert_eq "$(e336 "$R" 'registry_resolve_command m336u')" fallback-cmd
+  assert_eq "$(e336 "$R" 'registry_run_answer m336tmp hello')" stub-ran
+  # An unset name under an inherited ERR trap: the failing lookup runs no trap.
+  assert_eq "$(e336 "$R" 'set -E; trap "echo TRAPPED" ERR; registry_resolve_command m336')" fallback-cmd
+  # A nameref (bash 4.3+ only, so no assertion is counted on older bash): the
+  # environment holds the reference's own value.
+  if [ "$(bash -c 'echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))')" -ge 403 ]; then
+    assert_eq "$(e336 "$R" 'target=hidden-cmd; declare -nx CUSTOM_CLI=target; registry_resolve_command m336')" target
+  fi
+  # Known limit (README): under set -a the registry's local `id` is exported too.
+  assert_eq "$(e336 "$R" 'set -a; registry_resolve_command m336id')" m336id
+done
 # Every entry point that resolves a model's CLI holds the same snapshot function,
 # called once (#331); the snapshot mode below runs it. A copy that is missing
 # compares as empty.

@@ -376,10 +376,10 @@ fi
 # The capture mode, decided once for this run (#299, #334): the run metadata
 # and registry_run_answer both take this decision, and neither reads the models
 # config for it again. It is kept as a function that prints `native` or
-# `stdout`, not a variable: the registry
-# reads an env_command override with ${!name}, so a variable set here is one a
-# model's env_command could resolve to. A definition the registry's rule refuses,
-# or a capture mode that cannot be read, starts nothing and leaves no log: exit 3,
+# `stdout`, not a variable, which no env_command can name (the registry reads
+# the override from the entry snapshot, #317). A definition the registry's rule
+# refuses, or a capture mode that cannot be read, starts nothing and leaves no
+# log: exit 3,
 # as registry_run_answer gives for the same failures.
 registry_check_model "$RESEARCHER_MODEL" || { research_failure_hint 3 || true; exit 3; }
 if registry_has_final "$RESEARCHER_MODEL"; then
