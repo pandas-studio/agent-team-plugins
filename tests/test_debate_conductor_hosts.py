@@ -709,6 +709,182 @@ class DebateHostTests(unittest.TestCase):
         finally:
             os.umask(old_umask)
 
+    # ── The DEBATE_RAW_LOG raw log is created like the role log (#374) ──────
+
+    RAW_ANSWER = "raw answer line\n"
+
+
+    def raw_model(self, command=None):
+        """Register a stdout-only model; return the wrapper arguments that select it."""
+        self.config.write_text(json.dumps({"models": {"raw-stdout": {
+            "command": str(command or self.stub), "args": ["{prompt}"]}}, "roles": {}}))
+        return ("--model", "raw-stdout")
+
+
+    def clear_role_home(self):
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True, exist_ok=True)
+        for entry in home.iterdir():
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+        return home
+
+
+    def test_existing_entry_at_the_raw_log_name_is_refused_and_left_alone(self):
+        outside = self.root / "raw outside"
+        outside.mkdir()
+        args = self.raw_model()
+
+
+        def regular(name):
+            name.write_text("somebody's raw log\n")
+
+
+        def empty(name):
+            name.touch(mode=0o600)
+
+
+        def link_to_file(name):
+            (outside / f"target-{name.name}").write_text("outside file\n")
+            os.symlink(outside / f"target-{name.name}", name)
+
+
+        def dangling(name):
+            os.symlink(outside / f"missing-{name.name}", name)
+
+
+        def directory(name):
+            name.mkdir()
+
+
+        def fifo(name):
+            os.mkfifo(name)
+
+        path = None
+        for kind, plant in (("regular", regular), ("empty", empty), ("link", link_to_file),
+                            ("dangling", dangling), ("directory", directory), ("fifo", fifo)):
+            for role, script in self.ROLE_WRAPPERS:
+                with self.subTest(kind=kind, role=role):
+                    home = self.clear_role_home()
+                    calls_before = len(self.recorded())
+                    record = self.root / f"planted raw {kind} {role}"
+
+
+                    def plant_and_record(name, plant=plant, record=record):
+                        raw = name.with_suffix(".raw.log")
+                        plant(raw)
+                        record.write_bytes(pickle.dumps((
+                            self.entry_state(raw),
+                            {p.name: self.entry_state(p) for p in outside.iterdir()})))
+
+                    name, result = self.run_role_wrapper(
+                        script, plant_and_record, path, timeout=10, args=args, DEBATE_RAW_LOG="1")
+                    path = self._role_path
+                    self.assertIsNotNone(result, f"{script} hung on a planted raw {kind}")
+                    self.assertEqual(result.returncode, 6, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    raw = name.with_suffix(".raw.log")
+                    physical = name.parent.resolve() / raw.name
+                    self.assertIn(f"debate: raw log path already exists: {physical}\n", result.stderr)
+                    self.assertIn(f"debate-answer: cannot create raw log: {physical}\n", result.stderr)
+                    entry_before, outside_before = pickle.loads(record.read_bytes())
+                    self.assertEqual(self.entry_state(raw), entry_before)
+                    self.assertEqual({p.name: self.entry_state(p) for p in outside.iterdir()},
+                                     outside_before)
+                    # The model never ran.
+                    self.assertEqual(
+                        [c for c in self.recorded()[calls_before:] if c != ["auth", "status", "--json"]],
+                        [])
+                    # The wrapper's own role log is created and closed as on any failure.
+                    self.assertTrue(name.is_file() and not name.is_symlink(), name)
+                    self.assertTrue(name.read_text().endswith("\n=== END (rc=6) ===\n"))
+                    self.assertEqual(os.readlink(home / f"latest-{role}.log"), name.name)
+
+
+    def test_raw_log_is_written_through_its_descriptor(self):
+        # A tee shim, on the tee that writes the answer into the raw log, moves
+        # the raw log aside and puts a file at its name: the answer still
+        # reaches the file the answer side created, and the replacement stays.
+        real_tee = shutil.which("tee", path=self.env.get("PATH", os.defpath))
+        self.assertIsNotNone(real_tee)
+        shim_dir = self.root / "raw tee shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "tee"
+        home = self.workspace / ".debate-conductor/log/host-test"
+        shim.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys\n"
+            f"home = pathlib.Path({str(home)!r})\n"
+            "args = sys.argv[1:]\n"
+            "if len(args) == 2 and args[0] == '-a' and (\n"
+            "        args[1] == '/dev/fd/9' or args[1].endswith('.raw.log')):\n"
+            "    for log in home.glob('*.raw.log'):\n"
+            "        if not log.is_symlink() and not log.name.startswith('moved-'):\n"
+            "            log.rename(home / ('moved-' + log.name))\n"
+            "            log.write_text('replacement\\n')\n"
+            f"os.execv({real_tee!r}, [{real_tee!r}] + args)\n")
+        shim.chmod(0o755)
+        self._role_path = self.date_shim(self.ROLE_STAMP)
+        path = f"{shim_dir}{os.pathsep}{self._role_path}"
+        args = self.raw_model()
+        old_umask = os.umask(0o022)
+        try:
+            for role, script in self.ROLE_WRAPPERS:
+                with self.subTest(role=role):
+                    self.clear_role_home()
+                    name, result = self.run_role_wrapper(
+                        script, path=path, args=args, DEBATE_RAW_LOG="1", STUB_RESPONSE=self.RAW_ANSWER)
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    raw = name.with_suffix(".raw.log")
+                    moved = home / ("moved-" + raw.name)
+                    self.assertTrue(moved.is_file(), "the tee shim did not fire")
+                    self.assertEqual(raw.read_text(), "replacement\n")
+                    self.assertEqual(os.lstat(moved).st_mode & 0o777, 0o600)
+                    self.assertIn(self.RAW_ANSWER, moved.read_text())
+        finally:
+            os.umask(old_umask)
+
+
+    def test_raw_log_writes_never_overwrite_each_other(self):
+        # A mutation guard rather than a test that fails on base, which already
+        # appends: if fd 9 were not opened for append, on Linux tee's own
+        # append-mode open of /dev/fd/9 would not move fd 9's offset, and E2
+        # would overwrite the answer. The stub writes E2 only once E1 and the
+        # answer are both in the raw log, so the expected text is exact; if
+        # they never are, it exits 97 instead, and the status check says so.
+        home = self.workspace / ".debate-conductor/log/host-test"
+        stub = self.root / "ordering cli"
+        stub.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys, time\n"
+            f"home = pathlib.Path({str(home)!r})\n"
+            f"answer = {self.RAW_ANSWER!r}\n"
+            "sys.stderr.write('E1\\n'); sys.stderr.flush()\n"
+            "sys.stdout.write(answer); sys.stdout.flush()\n"
+            "deadline = time.monotonic() + 10\n"
+            "while time.monotonic() < deadline:\n"
+            "    raws = [p for p in home.glob('*.raw.log') if not p.is_symlink()]\n"
+            "    if raws and raws[0].read_text() == 'E1\\n' + answer:\n"
+            "        break\n"
+            "    time.sleep(.02)\n"
+            "else:\n"
+            "    sys.exit(97)\n"
+            "sys.stderr.write('E2\\n'); sys.stderr.flush()\n")
+        stub.chmod(0o755)
+        args = self.raw_model(stub)
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                self.clear_role_home()
+                name, result = self.run_role_wrapper(script, args=args, DEBATE_RAW_LOG="1")
+                self.assertIsNotNone(result)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, self.RAW_ANSWER)
+                self.assertEqual(name.with_suffix(".raw.log").read_text(),
+                                 "E1\n" + self.RAW_ANSWER + "E2\n")
+
     def test_continue_one_generator_round_skips_unscheduled_critic_preflight(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
         self.assertEqual(result.returncode, 0, result.stderr)
