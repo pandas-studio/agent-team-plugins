@@ -337,7 +337,7 @@ _registry_has_template() {
   def="$(_registry_model_def "$id")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then return 1; fi
   has="$(printf '%s' "$def" | jq -r --arg f "$field" '((.[$f] // []) | length) > 0' 2>/dev/null)" || {
-    echo "registry: cannot read the $field of model '$id'" >&2
+    printf "registry: cannot read the %s of model '%s'\n" "$field" "$id" >&2
     return 3
   }
   [ "$has" = "true" ]
@@ -353,17 +353,17 @@ registry_prompt_via() {
   local def via
   def="$(_registry_model_def "$1")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then
-    echo "registry: unknown model '$1'" >&2
+    printf "registry: unknown model '%s'\n" "$1" >&2
     return 3
   fi
   via="$(printf '%s' "$def" | jq -r '.prompt_via // "argv"' 2>/dev/null)" || {
-    echo "registry: cannot read prompt_via of model '$1'" >&2
+    printf "registry: cannot read prompt_via of model '%s'\n" "$1" >&2
     return 3
   }
   case "$via" in
     argv|stdin) printf '%s\n' "$via" ;;
     *)
-      echo "registry: model '$1' has prompt_via '$via'; use \"argv\" or \"stdin\"" >&2
+      printf "registry: model '%s' has prompt_via '%s'; use \"argv\" or \"stdin\"\n" "$1" "$via" >&2
       return 3
       ;;
   esac
@@ -461,13 +461,13 @@ _registry_def_problem() {
 registry_check_def() {
   local id="$1" problem reason
   if ! problem="$(_registry_def_problem "$2")" || [ -z "$problem" ]; then
-    echo "registry: model '$id' has a definition that is not valid JSON" >&2
+    printf "registry: model '%s' has a definition that is not valid JSON\n" "$id" >&2
     return 3
   fi
   if [ "$problem" != null ]; then
     reason="$(printf '%s' "$problem" | jq -r .reason 2>/dev/null)" && [ -n "$reason" ] ||
       reason="breaks the definition rule (its reason could not be read)"
-    echo "registry: model '$id' $reason" >&2
+    printf "registry: model '%s' %s\n" "$id" "$reason" >&2
     return 3
   fi
 }
@@ -478,7 +478,7 @@ registry_check_model() {
   local id="$1" def
   def="$(_registry_model_def "$id")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then
-    echo "registry: unknown model '$id'" >&2
+    printf "registry: unknown model '%s'\n" "$id" >&2
     return 3
   fi
   registry_check_def "$id" "$def"
@@ -502,7 +502,7 @@ registry_list_model_ids() {
 registry_model_is_builtin() {
   local builtin
   builtin="$(_registry_builtin_models | jq -r --arg id "$1" 'has($id)' 2>/dev/null)" || {
-    echo "registry: cannot check whether model '$1' is built-in" >&2
+    printf "registry: cannot check whether model '%s' is built-in\n" "$1" >&2
     return 3
   }
   [ "$builtin" = "true" ]
@@ -573,7 +573,7 @@ registry_resolve_command() {
   # an override replaces the binary, not the checks (#133).
   def="$(_registry_model_def "$id")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then
-    echo "registry: unknown model '$id'" >&2
+    printf "registry: unknown model '%s'\n" "$id" >&2
     return 3
   fi
   # Before ${!envvar}: a malformed env_command is the rule's to report (#133).
@@ -584,7 +584,7 @@ registry_resolve_command() {
   fi
   # A failed read is not "no env_command": the override it names would be lost.
   envvar="$(printf '%s' "$def" | jq -r '.env_command // ""' 2>/dev/null)" || {
-    echo "registry: cannot read the env_command of model '$id'" >&2
+    printf "registry: cannot read the env_command of model '%s'\n" "$id" >&2
     return 3
   }
   if [ -n "$envvar" ]; then
@@ -593,7 +593,7 @@ registry_resolve_command() {
     if _registry_env_snapshot_taken; then
       # Exact comparisons: nocasematch must not reserve `_registry_env_names`.
       if [ "$envvar" = _REGISTRY_ENV_NAMES ] || [ "$envvar" = _REGISTRY_ENV_VALUES ]; then
-        echo "registry: model '$id' has env_command $envvar, a name the wrapper's entry snapshot of the environment reserves; name another variable" >&2
+        printf "registry: model '%s' has env_command %s, a name the wrapper's entry snapshot of the environment reserves; name another variable\n" "$id" "$envvar" >&2
         return 3
       fi
       val="$(registry_env_value "$envvar"; printf x)"
@@ -607,11 +607,11 @@ registry_resolve_command() {
     fi
   fi
   cmd="$(printf '%s' "$def" | jq -r '.command // ""' 2>/dev/null)" || {
-    echo "registry: cannot read the command of model '$id'" >&2
+    printf "registry: cannot read the command of model '%s'\n" "$id" >&2
     return 3
   }
   if [ -z "$cmd" ]; then
-    echo "registry: model '$id' has no command" >&2
+    printf "registry: model '%s' has no command\n" "$id" >&2
     return 3
   fi
   printf '%s\n' "$cmd"
@@ -734,7 +734,7 @@ _registry_run_as() {
       ;;
     native)
       if [ -z "$final_file" ]; then
-        echo "registry: a native-capture run of model '$id' needs a final file; nothing was started" >&2
+        printf "registry: a native-capture run of model '%s' needs a final file; nothing was started\n" "$id" >&2
         return 3
       fi
       field="final_args"
@@ -763,7 +763,7 @@ _registry_run_as() {
       [ "$a" != "{final}" ] || break
     done
     if [ "${a-}" != "{final}" ]; then
-      echo "registry: model '$id' has no final_args template with {final}, so it cannot capture its final natively (its definition has none, or the models config changed after this run chose native capture); nothing was started" >&2
+      printf "registry: model '%s' has no final_args template with {final}, so it cannot capture its final natively (its definition has none, or the models config changed after this run chose native capture); nothing was started\n" "$id" >&2
       return 3
     fi
   fi
@@ -777,7 +777,7 @@ _registry_run_as() {
       [ "$a" != "{prompt}" ] || has_prompt=1
     done
     if [ "$has_prompt" = 0 ]; then
-      echo "registry: model '$id' takes its prompt as an argument (prompt_via \"argv\") but its $field template has no {prompt}, so the CLI would never see the prompt; nothing was started" >&2
+      printf "registry: model '%s' takes its prompt as an argument (prompt_via \"argv\") but its %s template has no {prompt}, so the CLI would never see the prompt; nothing was started\n" "$id" "$field" >&2
       return 3
     fi
   fi
@@ -827,7 +827,7 @@ _registry_run_as() {
   # An argv template that runs always carries {prompt} (checked above).
   bytes="$(_registry_prompt_bytes "$prompt")"
   if [ "$bytes" -ge "$limit" ]; then
-    echo "registry: model '$id' takes its prompt as one argument, and this prompt is $bytes bytes; Linux refuses a single argument of $limit bytes or more. Bind the role to a model with \"prompt_via\": \"stdin\", or pass less context." >&2
+    printf "registry: model '%s' takes its prompt as one argument, and this prompt is %s bytes; Linux refuses a single argument of %s bytes or more. Bind the role to a model with \"prompt_via\": \"stdin\", or pass less context.\n" "$id" "$bytes" "$limit" >&2
     return 3
   fi
   _registry_pick_stdbuf
@@ -926,7 +926,7 @@ registry_run_answer() {
         set -- "$1" "$2" "$answer_path" native
       else
         case $? in 1) ;; *)
-          echo "registry_run_answer: cannot tell where model '$1' would leave its answer; nothing was started" >&2
+          printf "registry_run_answer: cannot tell where model '%s' would leave its answer; nothing was started\n" "$1" >&2
           exit 3
           ;;
         esac
@@ -961,14 +961,14 @@ registry_run_answer() {
       inspect="$answer_path"
     fi
     if [ -n "$answer_path" ] && { [ ! -f "$inspect" ] || [ ! -r "$inspect" ]; }; then
-      echo "registry: model '$1' exited 0 without leaving an answer at $inspect — treating as failure (rc=5)" >&2
+      printf "registry: model '%s' exited 0 without leaving an answer at %s — treating as failure (rc=5)\n" "$1" "$inspect" >&2
       exit 5
     fi
     grep -q '[^[:space:]]' "$inspect"
     case "$?" in
       0) exit 0 ;;
       1)
-        echo "registry: model '$1' exited 0 with no answer — treating as failure (rc=5)" >&2
+        printf "registry: model '%s' exited 0 with no answer — treating as failure (rc=5)\n" "$1" >&2
         exit 5
         ;;
       *)

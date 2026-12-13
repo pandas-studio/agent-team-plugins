@@ -673,7 +673,7 @@ if [ -n "$CONTINUE_FROM" ] && { [ -z "$PERSISTED_GEN" ] || [ -z "$PERSISTED_CRIT
   if [ -n "$PERSISTED_GEN" ] && [ -n "$PERSISTED_CRIT" ]; then
     echo "debate: no complete models.json; inferred continue models from round markers" >&2
   elif [ -n "$PERSISTED_GEN$PERSISTED_CRIT" ]; then
-    echo "debate: no complete models.json; partial continue models available (generator=${PERSISTED_GEN:-default}, critic=${PERSISTED_CRIT:-default}); unresolved roles use current model defaults" >&2
+    printf 'debate: no complete models.json; partial continue models available (generator=%s, critic=%s); unresolved roles use current model defaults\n' "${PERSISTED_GEN:-default}" "${PERSISTED_CRIT:-default}" >&2
   else
     echo "debate: no models.json or readable round markers; using current model defaults" >&2
   fi
@@ -796,7 +796,7 @@ checked_cli() {
   elif [ "$1" = crit ] && [ "$2" = "$PRIMARY_CRIT" ]; then ROUND_CLI="$CHECKED_CRIT_PRIMARY_CRIT"
   elif [ "$1" = crit ] && [ "$2" = "$PRIMARY_GEN" ]; then ROUND_CLI="$CHECKED_CRIT_PRIMARY_GEN"
   fi
-  [ -n "$ROUND_CLI" ] || { echo "debate: no checked CLI for role $1, model $2; nothing was started" >&2; exit 1; }
+  [ -n "$ROUND_CLI" ] || { printf 'debate: no checked CLI for role %s, model %s; nothing was started\n' "$1" "$2" >&2; exit 1; }
 }
 
 if scheduled_uses gen "$PRIMARY_GEN"; then
