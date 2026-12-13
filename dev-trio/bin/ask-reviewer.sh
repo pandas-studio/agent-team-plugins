@@ -922,7 +922,8 @@ else
     TRANSCRIPT_OFFSET=""
   fi
 fi
-# For the duration of the call the signal traps record rather than exit. A trap
+# For the duration of the call the signal traps (INT, TERM and HUP) record
+# rather than exit. A trap
 # that fires while the call is running executes with its `>&8 2>&8` still in
 # effect — measured: anything such a handler echoes lands in the log, not on
 # stderr — so an interrupted run would report its artifacts into the transcript
@@ -977,6 +978,7 @@ run_mark_model_start
 SIGNAL_RC=0
 trap 'SIGNAL_RC=130' INT
 trap 'SIGNAL_RC=143' TERM
+trap 'SIGNAL_RC=129' HUP
 set +e
 reviewer_dispatch >&8 2>&8 7<&- 9>&-
 RC=$?
@@ -984,6 +986,7 @@ run_mark_model_returned
 set -e
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 [ -z "$TRANSCRIPT_OFFSET" ] || TRANSCRIPT_END="$(dev_trio_fd_size 8)" || TRANSCRIPT_END=""
 run_mark_model_end
 # An interrupted run owes the caller no review — a result parsed from a partial

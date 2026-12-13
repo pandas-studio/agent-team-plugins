@@ -583,6 +583,46 @@ class ResearchDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.calls.exists(), "the CLI must not start after a hangup")
         self.assertEqual(list(tmp.glob("dev-trio-agy.*")), [])
 
+    def test_hangup_while_the_denial_snapshot_is_made_leaves_no_snapshot(self):
+        # #382: the denial reader runs in a command substitution with its own
+        # traps. A HUP sent to that subshell alone while mktemp makes its
+        # snapshot lands once mktemp has created the file and returned. The
+        # shim signals the subshell, not its process group, so mktemp itself
+        # still prints the name. The subshell's pid is recorded by a direct
+        # child of it, inserted into this copy of the wrapper just before the
+        # mktemp: inside $(mktemp) the shim's $PPID can be one more fork away
+        # (Bash 3.2).
+        wrapper = self.plugin / "bin" / "ask-researcher.sh"
+        lines = wrapper.read_text().splitlines(keepends=True)
+        allocation = [i for i, line in enumerate(lines) if "ask-researcher-frozen.XXXXXX" in line]
+        self.assertEqual(len(allocation), 1, allocation)
+        lines.insert(allocation[0], '  sh -c \'printf "%s" "$PPID"\' > "$DENIAL_PID"\n')
+        wrapper.write_text("".join(lines))
+        shims = self.root / "snapshot shims"
+        shims.mkdir()
+        mark = self.root / "subshell signalled"
+        denial_pid = self.root / "denial subshell pid"
+        (shims / "mktemp").write_text(
+            "#!/bin/sh\n"
+            'case "$*" in *ask-researcher-frozen.*) ;; *) exec /usr/bin/mktemp "$@" ;; esac\n'
+            'path=$(/usr/bin/mktemp "$@") || exit $?\n'
+            'kill -HUP "$(cat "$DENIAL_PID")" || exit 98\n'
+            ': > "$MARK"\n'
+            'sleep 0.5\n'
+            'printf "%s\\n" "$path"\n')
+        (shims / "mktemp").chmod(0o755)
+        self.record_denial()
+        result = self.run_script("ask-researcher.sh", "question", DIAG_RC="0", DIAG_ANSWER="",
+                                 DIAG_STDERR=self.NOTICE, DIAG_CONVERSATION=self.CONVERSATION,
+                                 MARK=str(mark), DENIAL_PID=str(denial_pid),
+                                 PATH=f"{shims}{os.pathsep}{self.env['PATH']}")
+        self.assertTrue(mark.exists(), f"the snapshot was made but its subshell not signalled: {result.stderr}")
+        self.assertEqual(list(self.workspace.glob(".dev-trio/log/*/ask-researcher-frozen.*")), [])
+        # The subshell's hangup is not the wrapper's: the run ends as it would
+        # have with no denial named.
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertNotIn("agy denied:", result.stderr)
+
     def test_notice_quoted_in_the_question_is_not_evidence(self):
         # The transcript does record a denial, but this run printed no notice:
         # only the question quotes it, and that sits before the run's output.

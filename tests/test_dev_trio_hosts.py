@@ -1643,7 +1643,15 @@ exit 0
                 start = lines.index("run_mark_model_start")
                 self.assertLess(start, call)
                 if wrapper == "ask-reviewer.sh":
-                    self.assertLess(start, lines.index("trap 'SIGNAL_RC=143' TERM"))
+                    # Each handled signal is recorded for the call and aborts
+                    # again right after it (#382: HUP too).
+                    for recorder, aborter in (("trap 'SIGNAL_RC=130' INT", "trap 'exit 130' INT"),
+                                              ("trap 'SIGNAL_RC=143' TERM", "trap 'exit 143' TERM"),
+                                              ("trap 'SIGNAL_RC=129' HUP", "trap 'exit 129' HUP")):
+                        recorded = lines.index(recorder)
+                        self.assertLess(start, recorded)
+                        self.assertLess(recorded, call)
+                        self.assertTrue(any(line == aborter for line in lines[call:end]), aborter)
 
     def test_reader_checks_digest_fields(self):
         name = "reviewer-20260918-090000-22222.log"
@@ -5269,7 +5277,12 @@ exit 0
 
 
     def test_no_temporary_link_survives_a_failed_or_interrupted_publish(self):
-        """A staging link the run made is removed after a failed rename or a TERM."""
+        """A staging link the run made is removed after a failed rename or a signal.
+
+        "after ln": the signal lands once the link exists. "before ln": it lands
+        while ln is still running and has not made the link yet; a signal the
+        wrapper does not trap (HUP before #382) ran the EXIT cleanup then, before
+        the link existed, and the link outlived the wrapper."""
         shims = self.root / "publish shims"
         shims.mkdir()
         (shims / "mv").write_text(
@@ -5282,31 +5295,44 @@ exit 0
             "exec /bin/mv \"$@\"\n")
         (shims / "ln").write_text(
             "#!/bin/sh\n"
-            "/bin/ln \"$@\" || exit $?\n"
             "for destination do :; done\n"
-            "case \"$destination\" in */.latest-\"$TERM_LINK\"-*)\n"
+            "case \"$WHEN:$destination\" in before:*/.latest-\"$SIGNAL_LINK\"-*)\n"
+            "  kill -\"$SIG\" \"$PPID\"\n"
+            "  sleep 1 ;;\n"
+            "esac\n"
+            "/bin/ln \"$@\" || exit $?\n"
+            "case \"$destination\" in */.latest-\"$SIGNAL_LINK\"-*)\n"
             "  [ -L \"$destination\" ] && : > \"$MARK\"\n"
-            "  kill -TERM \"$PPID\" ;;\n"
+            "  [ \"$WHEN\" != after ] || kill -\"$SIG\" \"$PPID\" ;;\n"
             "esac\n"
             "exit 0\n")
         for shim in ("mv", "ln"):
             (shims / shim).chmod(0o755)
         mark = self.root / "temporary existed"
         path = f"{shims}{os.pathsep}{self.env['PATH']}"
+        cases = (("rename fails", None, None), ("TERM after ln", "TERM", "after"),
+                 ("TERM before ln", "TERM", "before"), ("HUP before ln", "HUP", "before"))
+        statuses = dict(TERM=143, HUP=129)
         for script, role, *_ in self.ROLES:
-            for how in ("rename fails", "TERM"):
+            for how, sig, when in cases:
                 with self.subTest(script=script, how=how):
                     shutil.rmtree(self.workspace / ".dev-trio", ignore_errors=True)
                     mark.unlink(missing_ok=True)
-                    env = dict(PATH=path, MARK=str(mark), FAIL_LINK="-", TERM_LINK="-")
-                    if how == "TERM":
-                        env["TERM_LINK"] = role
+                    env = dict(PATH=path, MARK=str(mark), FAIL_LINK="-", SIGNAL_LINK="-",
+                               SIG="0", WHEN="-")
+                    if sig:
+                        env.update(SIGNAL_LINK=role, SIG=sig, WHEN=when)
                     else:
                         env["FAIL_LINK"] = f"latest-{role}.final.md"
                     result = self.run_cli(script, "fixture input", **env)
                     self.assertTrue(mark.exists(), "the temporary link was never in place")
-                    self.assertEqual(result.returncode, 143 if how == "TERM" else 1, result.stderr)
                     self.assertEqual(self.temporaries(), [])
+                    status = statuses.get(sig, 1)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if sig:
+                        run = json.loads((self.logdir() / f"{self.only_run(role)}.run.json").read_text())
+                        self.assertEqual(run["completion"]["reason"], "aborted", run)
+                        self.assertEqual(run["completion"]["exit_code"], status, run)
 
 
     def test_dashboard_refuses_the_pre_role_arguments(self):
