@@ -699,6 +699,99 @@ m392_refused 'E4: ask-generator.sh, unknown model x392\c' \
 m392_refused 'E5: ask-critic.sh, unknown model x392\c' \
   "ask-critic: unknown model 'x392\\c' (run: agent-team-models list)" \
   BASHOPTS=xpg_echo -- "$ROOT/debate-conductor/lib/ask-critic.sh" --model 'x392\c' focus
+# --- #416: the debate diagnostics that still printed a model id, or a path that
+# holds one, with echo print it whole under xpg_echo (bash 4.1 and later; 3.2 has
+# no BASHOPTS, so there these rows pass without the fix too). Recorded into the
+# #371 arrays, compared below.
+# Stub f answers the login probe and fails a run.
+mkdir -p "$H/f416"
+cat > "$H/f416/claude" <<STUB
+#!/usr/bin/env bash
+if [ "\${1-}" = auth ]; then printf 'f probe\n' >> "$H/calls"; printf '{"loggedIn":true}\n'; exit 0; fi
+cat > /dev/null
+printf 'f run\n' >> "$H/calls"
+exit 1
+STUB
+chmod +x "$H/f416/claude"
+jq --arg a "$A" --arg f "$H/f416/claude" --arg miss "$H/missing416\\c/claude" '.models += {
+    "x416\\c":{command:$miss, prompt_via:"stdin", args:[]},
+    "f416\\c":{command:$f, prompt_via:"stdin", args:[]},
+    "n416\\c":{command:$a, prompt_via:"stdin", args:[], final_args:["--final416", "{final}"]}}' \
+  "$H/models.json" > "$H/models.tmp" && mv "$H/models.tmp" "$H/models.json"
+# P1: host.sh's preflight names a command it cannot find, and the model.
+# grep ends every line it prints with a newline, so whether $H/out itself ends
+# in one (a cut last line would not) is recorded as its own line.
+m416_lines() { # <label> <pattern> <want lines>: whole lines of $H/out matching pattern
+  M371_LABEL+=("$1")
+  M371_GOT+=("$({ grep -E "$2" "$H/out" || :; }
+printf 'last byte %s\n' "$(tail -c 1 "$H/out" | od -An -tx1 | tr -d ' ')"; printf x)")
+  M371_WANT+=("$3
+last byte 0a
+x")
+}
+: > "$H/calls"
+rc=$(h353_run BASHOPTS=xpg_echo -- "$DEBATE" -n 1 '--primary-gen=x416\c' --primary-crit=m353c topic)
+M371_LABEL+=('P1: preflight, command not found: status')
+M371_GOT+=("rc=$rc")
+M371_WANT+=('rc=2')
+m416_lines 'P1: preflight, command not found' '^debate-conductor: CLI not found' \
+  "debate-conductor: CLI not found: $H/missing416\\c/claude (model=x416\\c)"
+# P2: ask-critic.sh names a research file it cannot find.
+: > "$H/calls"
+rc=$(h353_run BASHOPTS=xpg_echo -- "$ROOT/debate-conductor/lib/ask-critic.sh" --model m353c \
+  --with-research "$H/none416\\c.md" focus)
+M371_LABEL+=('P2: ask-critic.sh, research file not found: status')
+M371_GOT+=("rc=$rc")
+M371_WANT+=('rc=2')
+m416_lines 'P2: ask-critic.sh, research file not found' '^error: research file' \
+  "error: research file not found: $H/none416\\c.md"
+# P3: row M's critic in round 2 reviewed round 1's rotated transcript, whose name
+# holds the generator's id m371\c; the role log's header names it whole, and the
+# next line is the response marker. Both paths are in row M's debate directory.
+P3_DIR="$(readlink "$D392/latest-debate" || :)"
+P3_DIR="$D392/${P3_DIR##*/}"
+M371_LABEL+=('P3: critic role-log research header')
+M371_GOT+=("$(for f in "$D392"/crit-*.log; do
+  awk '/^=== RESEARCH FILE: / { h = $0; getline; print h; print $0 }' "$f"
+done | LC_ALL=C sort; printf x)")
+M371_WANT+=("$(printf '%s\n' "=== RESEARCH FILE: $P3_DIR/round-1-gen-m371\\c.md ===" \
+  "=== RESEARCH FILE: $P3_DIR/round-3-gen-m353c.md ===" '=== RESPONSE ===' '=== RESPONSE ===' | LC_ALL=C sort; printf x)")
+# P4: a continue that finds the generator's id only in a round marker says so.
+: > "$H/calls"
+rc=$(h353_run BASHOPTS=xpg_echo DEBATE_LOG_DIR="$H/dlog416" -- \
+  "$DEBATE" -n 1 '--primary-gen=m371\c' --primary-crit=m353c topic)
+P4_DIR="$H/dlog416/h353/latest-debate"
+rm -f "$P4_DIR/models.json"
+: > "$H/calls"
+rc="$rc $(h353_run BASHOPTS=xpg_echo DEBATE_LOG_DIR="$H/dlog416" CLAUDE_CLI="$H/c/claude" -- \
+  "$DEBATE" --continue-from "$P4_DIR" -n 1 topic)"
+M371_LABEL+=('P4: partial continue: status and calls')
+M371_GOT+=("rc=$rc
+$(cat "$H/calls")")
+# The defaulted critic is the built-in claude, through CLAUDE_CLI (stub c).
+M371_WANT+=("rc=0 0
+c probe
+c probe
+c run $R0 args=-p")
+m416_lines 'P4: partial continue models' '^debate: no complete models.json' \
+  'debate: no complete models.json; partial continue models available (generator=m371\c, critic=default); unresolved roles use current model defaults'
+# P5: answer.sh names a model that failed.
+: > "$H/calls"
+rc=$(h353_run BASHOPTS=xpg_echo -- "$DEBATE" -n 1 '--primary-gen=f416\c' --primary-crit=m353c topic)
+M371_LABEL+=('P5: failed model: status')
+M371_GOT+=("rc=$rc")
+M371_WANT+=('rc=1')
+m416_lines 'P5: failed model' '^debate-answer: model ' \
+  "debate-answer: model 'f416\\c' failed (rc=1; 3=not started: unknown model, bad or unreadable template, or a prompt too large for one argument; 5=no answer; 6=capture failure)"
+# P6: answer.sh names a native-capture model that left no final file.
+: > "$H/calls"
+rc=$(h353_run BASHOPTS=xpg_echo -- "$DEBATE" -n 1 '--primary-gen=n416\c' --primary-crit=m353c topic)
+M371_LABEL+=('P6: no final file: status')
+M371_GOT+=("rc=$rc")
+M371_WANT+=('rc=5')
+m416_lines 'P6: no final file' "^debate-answer: model 'n416" \
+  "debate-answer: model 'n416\\c' exited 0 but wrote no final-answer file; check CLI native-capture support and ensure *_CLI wrappers forward all arguments
+debate-answer: model 'n416\\c' failed (rc=5; 3=not started: unknown model, bad or unreadable template, or a prompt too large for one argument; 5=no answer; 6=capture failure)"
 i=0
 FAILED=0
 while [ "$i" -lt "${#M371_LABEL[@]}" ]; do
