@@ -89,7 +89,7 @@ debate_conductor_check_cli() {
   if [ "$#" -ge 2 ]; then bin="$2"; else bin="$(registry_resolve_command "$model")" || return $?; fi
   # An executable file on PATH, not a shell function of that name (#370).
   if ! registry_command_path "$bin" >/dev/null; then
-    echo "debate-conductor: CLI not found: $bin (model=$model)" >&2
+    printf 'debate-conductor: CLI not found: %s (model=%s)\n' "$bin" "$model" >&2
     return 2
   fi
   [ "$host" != claude ] || return 0
