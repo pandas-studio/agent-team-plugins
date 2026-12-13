@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Debate answers are distinct from CLI diagnostics. Source registry.sh first.
 # Native final capture is authoritative; stdout-only adapters must emit only
-# answer text on stdout. RAW_LOG, when supplied, is a fresh private debug log.
+# answer text on stdout. RAW_LOG, when supplied, is a fresh private debug log,
+# created like the role log (debate_open_new_log) and written only through fd 9.
 # Return 3 when the model's capture mode cannot be read (nothing is started),
 # else the CLI's failure, else 5 for no answer or 6 for capture I/O.
 #
@@ -28,11 +29,20 @@ debate_run_answer() (
   esac
 
   # No raw diagnostics reach the caller, even when debugging is enabled.
+  # The raw log is created the way the role log is, on fd 8 (free here: the
+  # wrappers call this with 8>&-, and this is a subshell), and then written only
+  # through fd 9, never reopened by name (#374). On Linux, `9>>/dev/fd/8` opens
+  # the same file again through /proc in append mode, and so does the stdout
+  # path's `tee -a /dev/fd/9`: every writer appends. On Darwin both are dups of
+  # fd 8 and share its one offset. Either way none of them overwrites another;
+  # which of two concurrent writers lands first is not ordered by this.
   if [ -n "$raw_log" ]; then
-    if ! (umask 077; set -C; : > "$raw_log") || ! exec 9>>"$raw_log"; then
+    if ! debate_open_new_log "$raw_log" "raw log" || ! exec 9>>/dev/fd/8; then
+      exec 8>&-
       echo "debate-answer: cannot create raw log: $raw_log" >&2
       exit 6
     fi
+    exec 8>&-
   else
     exec 9>/dev/null || exit 6
   fi
@@ -71,7 +81,7 @@ debate_run_answer() (
     if [ "$rc" -ne 0 ]; then
       :
     elif [ -n "$raw_log" ]; then
-      registry_run_answer "$model" "$prompt" 2>&9 | tee -a "$raw_log"
+      registry_run_answer "$model" "$prompt" 2>&9 | tee -a /dev/fd/9
       statuses=("${PIPESTATUS[@]}")
       rc=${statuses[0]}
       if [ "$rc" -eq 0 ] && [ "${statuses[1]}" -ne 0 ]; then rc=6; fi
@@ -94,11 +104,17 @@ debate_run_answer() (
   exit "$rc"
 )
 
-# debate_open_role_log PATH — open PATH on fd 8 as a new regular file, created
+# debate_open_role_log PATH — debate_open_new_log for a role log.
+debate_open_role_log() {
+  debate_open_new_log "$1" "role log"
+}
+
+# debate_open_new_log PATH WHAT — open PATH on fd 8 as a new regular file, created
 # under umask 077, and return 0, or say why not on stderr and return 2 (#271). Anything already
 # at PATH — a file, a directory, a FIFO, a link, dangling or not — is refused
-# and left as it is. The caller writes through fd 8 from then on and never
-# reopens PATH by name, so PATH being moved or replaced later changes nothing.
+# and left as it is. The caller writes through fd 8, or a descriptor it opens
+# from fd 8, from then on and never reopens PATH by name, so PATH being moved
+# or replaced later changes nothing.
 # Who may read the log is not checked: umask 077 makes it mode 600 in a
 # directory without ACLs, and an ACL the directory passes on to new files (a
 # Linux default ACL, a macOS file_inherit entry) decides it otherwise. A check
@@ -111,9 +127,10 @@ debate_run_answer() (
 # still never written through — a directory fails the open and the descriptor
 # check refuses a device — but a FIFO put there makes the open wait for a
 # reader.
-debate_open_role_log() {
+# WHAT names the log in the messages ("role log", "raw log").
+debate_open_new_log() {
   if [ -e "$1" ] || [ -L "$1" ]; then
-    echo "debate: role log path already exists: $1" >&2
+    echo "debate: $2 path already exists: $1" >&2
     return 2
   fi
   _debate_create_role_log "$1" || return 2
@@ -121,12 +138,12 @@ debate_open_role_log() {
   # and regular, and the cause is in the directory (a default ACL).
   if [ ! -w "$1" ]; then
     exec 8>&-
-    echo "debate: role log was created but its owner cannot write it (a default ACL on the directory?): $1" >&2
+    echo "debate: $2 was created but its owner cannot write it (a default ACL on the directory?): $1" >&2
     return 2
   fi
   if ! _debate_role_log_fd_is_new "$1"; then
     exec 8>&-
-    echo "debate: role log is not a new regular file: $1" >&2
+    echo "debate: $2 is not a new regular file: $1" >&2
     return 2
   fi
 }

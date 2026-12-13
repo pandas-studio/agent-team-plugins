@@ -331,7 +331,12 @@ This is an intentional privacy tradeoff: a transient provider error cannot be
 recovered afterward unless debugging was enabled for that invocation.
 For a debugging invocation, set
 `DEBATE_RAW_LOG=1` to keep `gen-<TS>.raw.log` / `crit-<TS>.raw.log` alongside the
-ordinary role logs, with permissions 0600. For stdout-only adapters they also
+ordinary role logs. They are created and written the way the role logs are
+(above): a new file under umask `077`, written through its descriptor and never
+reopened by name; anything already at the name is refused, and the role exits 6
+before the model starts. Who may read them is not checked either: mode `0600`
+in a directory without ACLs, and an ACL the directory passes on to new files
+can let another user read these diagnostics. For stdout-only adapters they also
 contain a copy of the answer. These files can contain tool output
 and unrelated file contents; they never feed the debate panes, verdict parser,
 or subsequent prompts. This switch also works with the standalone role
