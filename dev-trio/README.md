@@ -463,7 +463,10 @@ own, before the model runs, so it names the run that published it last — under
 concurrent runs not necessarily the one that started or finished last — and its
 target may not exist yet. Whether that run finished is recorded in its
 `run.json`, not by the link. Automation should use the paths the wrapper prints,
-never a link.
+never a link. A directory, or a link to one, that is at a `latest-*` name or at
+the run's staging name `.latest-<channel>-<TS>-<PID>` when the run checks it
+ends the run before the model call, and nothing is moved into or out of it. One
+put there while the run publishes is not guaranteed to be refused.
 
 New raw researcher and reviewer logs, and new RFC 0004 manifests in dev-trio,
 ralph-trio, and spec-trio, are created with mode `0600`. Existing artifacts are
