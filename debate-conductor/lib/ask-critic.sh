@@ -168,7 +168,7 @@ $FOCUS
 
 if [ -n "$RESEARCH_FILE" ]; then
   if [ ! -f "$RESEARCH_FILE" ]; then
-    echo "error: research file not found: $RESEARCH_FILE" >&2
+    printf 'error: research file not found: %s\n' "$RESEARCH_FILE" >&2
     exit 2
   fi
   RESEARCH="$(cat "$RESEARCH_FILE")"
@@ -222,7 +222,7 @@ fi
   echo "=== FOCUS ==="
   printf '%s\n' "$FOCUS"
   if [ -n "$RESEARCH_FILE" ]; then
-    echo "=== RESEARCH FILE: $RESEARCH_FILE ==="
+    printf '=== RESEARCH FILE: %s ===\n' "$RESEARCH_FILE"
   fi
   echo "=== RESPONSE ==="
 } >>/dev/fd/8
