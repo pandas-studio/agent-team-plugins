@@ -243,16 +243,20 @@ AGY_DENIED=""
 # run's own transcript (after the header, which quotes the question and
 # context) carries agy's no-output permission notice. Empty otherwise.
 research_agy_denials() {
-  local snapshot
   [ -n "$AGY_WORKSPACE" ] && [ -n "$AGY_CLI_LOG" ] && [ -n "$LOG_OFFSET" ] && [ -n "$LOG_END" ] || return 0
   RESEARCH_SNAPSHOT_PATH=""
   trap '[ -z "$RESEARCH_SNAPSHOT_PATH" ] || rm -f "$RESEARCH_SNAPSHOT_PATH"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  snapshot=$(mktemp "$LOG_DIR/ask-researcher-frozen.XXXXXX") || return 0
-  RESEARCH_SNAPSHOT_PATH="$snapshot"
-  if ! run_freeze_range "$snapshot" "$LOG_OFFSET" "$LOG_END" \
-     || ! agy_denial_notice_in "$snapshot" 0 "$((LOG_END - LOG_OFFSET))"; then
+  trap 'exit 129' HUP
+  # Straight into the variable the EXIT trap reads: a signal sent to this
+  # subshell while mktemp runs is handled once mktemp has returned and this
+  # assignment is done, so the trap then names the file (#382). Through a
+  # second variable it would not yet. A signal that kills mktemp itself before
+  # it prints the name is not covered.
+  RESEARCH_SNAPSHOT_PATH=$(mktemp "$LOG_DIR/ask-researcher-frozen.XXXXXX") || { RESEARCH_SNAPSHOT_PATH=""; return 0; }
+  if ! run_freeze_range "$RESEARCH_SNAPSHOT_PATH" "$LOG_OFFSET" "$LOG_END" \
+     || ! agy_denial_notice_in "$RESEARCH_SNAPSHOT_PATH" 0 "$((LOG_END - LOG_OFFSET))"; then
     return 0
   fi
   agy_denial_targets "$(dev_trio_agy_home)" "$AGY_CLI_LOG"
