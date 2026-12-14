@@ -45,14 +45,19 @@ class DebateHostTests(unittest.TestCase):
             "    args = args + ['<stdin>', data]\n"
             "with open(os.environ['STUB_CALLS'], 'a') as f:\n"
             "    f.write(json.dumps(args)+'\\n')\n"
-            # Whether this process holds fd 8 (a role wrapper's log), when asked.
-            "if os.environ.get('STUB_FD8'):\n"
+            # Whether this process holds fd 8 (a role wrapper's log) or fd 9 (the
+            # answer side's raw diagnostics), when asked. Both are probed before
+            # either record is opened, so a record's own descriptor is never seen.
+            "held = {}\n"
+            "for fd in (8, 9):\n"
             "    try:\n"
-            "        os.fstat(8); held = 'open'\n"
+            "        os.fstat(fd); held[fd] = 'open'\n"
             "    except OSError:\n"
-            "        held = 'closed'\n"
-            "    with open(os.environ['STUB_FD8'], 'a') as f:\n"
-            "        f.write(held + '\\n')\n"
+            "        held[fd] = 'closed'\n"
+            "for fd in (8, 9):\n"
+            "    if os.environ.get(f'STUB_FD{fd}'):\n"
+            "        with open(os.environ[f'STUB_FD{fd}'], 'a') as f:\n"
+            "            f.write(held[fd] + '\\n')\n"
             "if args == ['auth','status','--json']:\n"
             "    print(os.environ['STUB_AUTH'])\n"
             "    sys.exit(int(os.environ.get('STUB_AUTH_RC','0')))\n"
@@ -884,6 +889,31 @@ class DebateHostTests(unittest.TestCase):
                 self.assertEqual(result.stdout, self.RAW_ANSWER)
                 self.assertEqual(name.with_suffix(".raw.log").read_text(),
                                  "E1\n" + self.RAW_ANSWER + "E2\n")
+
+    def test_model_gets_no_raw_diagnostics_descriptor(self):
+        # fd 9 is the raw log with DEBATE_RAW_LOG=1 and /dev/null without it; the
+        # model gets its streams there but not fd 9 itself, on the native-capture
+        # path (codex: final_args) and the stdout path (claude) alike.
+        # The stub prints the answer on stdout with a newline, and writes it to the
+        # final-answer file as it is; the native path answers with that file.
+        for role, script in self.ROLE_WRAPPERS:
+            for model, answer in (("codex", VERDICT), ("claude", VERDICT + "\n")):
+                for raw in (None, "1"):
+                    with self.subTest(role=role, model=model, raw_log=raw):
+                        self.clear_role_home()
+                        held = self.root / f"fd9 {role} {model} {raw}"
+                        extra = {"STUB_FD9": str(held)}
+                        if raw is not None:
+                            extra["DEBATE_RAW_LOG"] = raw
+                        name, result = self.run_role_wrapper(
+                            script, args=("--model", model), **extra)
+                        self.assertIsNotNone(result)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout, answer)
+                        self.assertEqual(name.with_suffix(".raw.log").is_file(), raw == "1")
+                        # One line per stub call: the answer call, and an auth probe if any.
+                        self.assertIn("closed", held.read_text().splitlines())
+                        self.assertNotIn("open", held.read_text().splitlines())
 
     def test_continue_one_generator_round_skips_unscheduled_critic_preflight(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")

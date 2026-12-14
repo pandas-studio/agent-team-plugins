@@ -51,13 +51,16 @@ debate_run_answer() (
   # read once: registry_run_native also starts nothing (rc 3) when the
   # final_args it loads has no {final}, in the definition or after a config
   # edit since this read (#299).
+  # The model gets its streams on fd 9 but not fd 9 itself (`9>&-` after the
+  # dups), as it gets no fd 8 (#366): it and what it starts inherit no extra
+  # descriptor, only the stderr (and on the native path stdout) given to them.
   if registry_has_final "$model" 2>&9; then
     capture_dir="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/debate-answer.XXXXXX" 2>&9)" || {
       echo 'debate-answer: cannot create final-answer capture' >&2
       exit 6
     }
     final="$capture_dir/final"
-    registry_run_native "$model" "$prompt" "$final" >&9 2>&9
+    registry_run_native "$model" "$prompt" "$final" >&9 2>&9 9>&-
     rc=$?
     if [ "$rc" -eq 0 ]; then
       if [ ! -e "$final" ] && [ ! -L "$final" ]; then
@@ -81,12 +84,12 @@ debate_run_answer() (
     if [ "$rc" -ne 0 ]; then
       :
     elif [ -n "$raw_log" ]; then
-      registry_run_answer "$model" "$prompt" 2>&9 | tee -a /dev/fd/9
+      registry_run_answer "$model" "$prompt" 2>&9 9>&- | tee -a /dev/fd/9
       statuses=("${PIPESTATUS[@]}")
       rc=${statuses[0]}
       if [ "$rc" -eq 0 ] && [ "${statuses[1]}" -ne 0 ]; then rc=6; fi
     else
-      registry_run_answer "$model" "$prompt" 2>&9
+      registry_run_answer "$model" "$prompt" 2>&9 9>&-
       rc=$?
     fi
   fi
