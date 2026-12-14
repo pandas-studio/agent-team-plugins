@@ -279,25 +279,53 @@ run_begin_metadata() {
 # that name just before this run's ln. The EXIT trap (run_remove_latest_tmp)
 # removes LATEST_TMP only when both hold: the name was free, and it is now a
 # symbolic link with exactly that text. So an entry that was there before is
-# left in place (#352); what ln and mv do with a directory or a link to one
-# at the name is #377's. The flag is set before ln, not after it: a signal
+# left in place (#352). The flag is set before ln, not after it: a signal
 # that arrives during ln is handled when ln returns, before the next command,
 # and the link it made must still go. An entry with that exact text that
 # appears between the check and ln is not told apart.
 run_publish_latest() {
   LATEST_TMP="$LOG_DIR/.latest-$1-$TS"
-  LATEST_TMP_TARGET="$1-$TS.log"
-  _run_latest_tmp_free
-  ln -s "$LATEST_TMP_TARGET" "$LATEST_TMP"
-  mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.log"
-  LATEST_TMP_WAS_FREE=""
-  LATEST_TMP_TARGET="$1-$TS.final.md"
-  _run_latest_tmp_free
-  ln -s "$LATEST_TMP_TARGET" "$LATEST_TMP"
-  mv -f "$LATEST_TMP" "$LOG_DIR/latest-$1.final.md"
-  LATEST_TMP_WAS_FREE=""
+  _run_publish_link "$1-$TS.log" "$LOG_DIR/latest-$1.log"
+  _run_publish_link "$1-$TS.final.md" "$LOG_DIR/latest-$1.final.md"
   LATEST_TMP=""
   echo "[$RUN_TAG] running ($2) — monitor: dashboard.sh $1  (raw: tail -F $LOG_DIR/latest-$1.log)" >&2
+}
+
+# _run_publish_link TARGET DEST — aborting: a refusal returns 1, which errexit
+# turns into the end of the run, as a failed ln or mv always has. Stages a link
+# to TARGET at LATEST_TMP and renames it over DEST. ln -s and mv -f both act
+# inside a directory, or a link to one, found at their last operand (#377), so
+# each step is refused when that is what is there when the run checks:
+#   - LATEST_TMP taken by anything: refused before ln, which would otherwise
+#     write into a directory there;
+#   - LATEST_TMP not a link after ln: a directory made there during ln got the
+#     link inside it, which stays; nothing is moved;
+#   - DEST a directory or a link to one ([ -d ] follows it): refused before
+#     mv; the staged link is the run's own and the EXIT cleanup removes it.
+# ln -n keeps ln from following a link to a directory made during it. Each
+# check is a separate command from the step it guards, so an entry put there
+# in between is not guaranteed to be refused: at DEST (a fixed name; or,
+# through a link at DEST whose target is outside LOG_DIR and missing, by
+# whoever can write there), at LATEST_TMP before ln, or over the staged link
+# before mv. macOS ln and mv have no option that refuses a directory operand.
+_run_publish_link() {
+  LATEST_TMP_TARGET="$1"
+  _run_latest_tmp_free
+  if [ -z "$LATEST_TMP_WAS_FREE" ]; then
+    printf '[%s] %s already exists; the latest link is not staged there\n' "$RUN_TAG" "$LATEST_TMP" >&2
+    return 1
+  fi
+  ln -sn "$1" "$LATEST_TMP"
+  if [ ! -L "$LATEST_TMP" ]; then
+    printf '[%s] %s is a directory; the latest link is not published from it\n' "$RUN_TAG" "$LATEST_TMP" >&2
+    return 1
+  fi
+  if [ -d "$2" ]; then
+    printf '[%s] %s is a directory; the latest link is not published into it\n' "$RUN_TAG" "$2" >&2
+    return 1
+  fi
+  mv -f "$LATEST_TMP" "$2"
+  LATEST_TMP_WAS_FREE=""
 }
 
 # _run_latest_tmp_free — sets LATEST_TMP_WAS_FREE to 1 when nothing sits at
