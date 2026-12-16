@@ -1645,13 +1645,23 @@ exit 0
                 if wrapper == "ask-reviewer.sh":
                     # Each handled signal is recorded for the call and aborts
                     # again right after it (#382: HUP too).
-                    for recorder, aborter in (("trap 'SIGNAL_RC=130' INT", "trap 'exit 130' INT"),
-                                              ("trap 'SIGNAL_RC=143' TERM", "trap 'exit 143' TERM"),
-                                              ("trap 'SIGNAL_RC=129' HUP", "trap 'exit 129' HUP")):
+                    # The slot is the one the registry's launch check reads (#425).
+                    for recorder, aborter in (("trap '_REGISTRY_ABORT_RC[1]=130' INT", "trap 'exit 130' INT"),
+                                              ("trap '_REGISTRY_ABORT_RC[1]=143' TERM", "trap 'exit 143' TERM"),
+                                              ("trap '_REGISTRY_ABORT_RC[1]=129' HUP", "trap 'exit 129' HUP")):
                         recorded = lines.index(recorder)
                         self.assertLess(start, recorded)
                         self.assertLess(recorded, call)
                         self.assertTrue(any(line == aborter for line in lines[call:end]), aborter)
+                    # The resumed branch checks after its last setup step, the
+                    # models-config swap, and before either launch line.
+                    swap = body.index('[ -z "$RESUME_CONFIG_WAS_SET" ] || AGENT_TEAM_MODELS_CONFIG="$RESUME_CONFIG_ENV"')
+                    gate = body.index('if _registry_launch_gate "$REVIEWER_MODEL"; then')
+                    launches = [i for i, line in enumerate(body) if '"$RESUME_BIN"' in line]
+                    self.assertEqual(len(launches), 2, body)
+                    self.assertLess(swap, gate)
+                    self.assertEqual([line for line in body[swap + 1:gate] if not line.startswith("#")], [])
+                    self.assertLess(gate, min(launches))
 
     def test_reader_checks_digest_fields(self):
         name = "reviewer-20260918-090000-22222.log"
@@ -2010,14 +2020,10 @@ exit 0
                 self.assertEqual(calls[0][-1], fresh[0][-1])
                 self.assert_ran_model(model)
 
-    def test_a_bare_codex_command_runs_the_executable_not_a_function_of_that_name(self):
-        """#370: with no usable stdbuf the wrapper starts the CLI itself, which must
-        not run a shell function named like the command (here one the caller exported)."""
-        # PATH is one directory linking every command the host PATH offers, first
-        # match wins, except stdbuf and gnustdbuf: the call must be unbuffered.
-        bin_dir = self.root / "bin370"
-        bin_dir.mkdir()
-        (bin_dir / "codex").symlink_to(self.stub)
+    def link_host_path_without_stdbuf(self, bin_dir):
+        """Make bin_dir one directory linking every command the host PATH offers,
+        first match wins, except stdbuf and gnustdbuf (a name already in bin_dir
+        is kept)."""
         for entry in self.env["PATH"].split(os.pathsep):
             try:
                 # A relative entry, a missing directory, or one that cannot be listed (mode 0111).
@@ -2031,6 +2037,94 @@ exit 0
                         or not os.path.isfile(target) or not os.access(target, os.X_OK)):
                     continue
                 link.symlink_to(target)
+
+    def test_a_signal_during_the_call_setup_starts_no_cli(self):
+        """#425: a signal the wrapper records while reviewer_dispatch is still
+        setting up the call (here: held inside the stdbuf probe, the last setup
+        step on both paths) must not be followed by the CLI's launch."""
+        bin_dir = self.root / "bin425"
+        bin_dir.mkdir()
+        # On --version the shim waits to be released, then answers as a non-uutils
+        # stdbuf, so the launch goes through it: on the unfixed code it runs the
+        # CLI (the stub records the call); otherwise it is an ordinary stdbuf.
+        shim = bin_dir / "stdbuf"
+        shim.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = --version ]; then\n'
+            '  : > "$STDBUF_READY"\n'
+            "  i=0\n"
+            '  while [ ! -e "$STDBUF_RELEASE" ] && [ "$i" -lt 2000 ]; do /bin/sleep 0.01; i=$((i + 1)); done\n'
+            "  echo 'stdbuf (GNU coreutils) 9.4'\n"
+            "  exit 0\n"
+            "fi\n"
+            '[ "$1" != -oL ] || shift\n'
+            'exec "$@"\n')
+        shim.chmod(0o755)
+        self.link_host_path_without_stdbuf(bin_dir)
+        cases = [(label, args, sig)
+                 for label, args in (("fresh", ()), ("resume", ("--resume-session", self.RESUME_ID)))
+                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+        for n, (label, args, sig) in enumerate(cases):
+            with self.subTest(call=label, signal=sig.name):
+                self.reset_run_state()
+                ready = self.root / f"stdbuf ready {n}"
+                release = self.root / f"stdbuf release {n}"
+                process = subprocess.Popen(
+                    [str(self.plugin / "bin" / "ask-reviewer.sh"), *args, "setup focus"],
+                    cwd=self.workspace,
+                    env=self.env | dict(PATH=str(bin_dir), STDBUF_READY=str(ready),
+                                        STDBUF_RELEASE=str(release)),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True)
+                try:
+                    deadline = time.monotonic() + 15
+                    while not ready.exists() and process.poll() is None \
+                            and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(ready.exists(), "wrapper did not reach the stdbuf probe")
+                    # The wrapper alone, as a parent that signals its child would.
+                    os.kill(process.pid, sig)
+                    time.sleep(0.2)
+                    release.touch()
+                    _, stderr = process.communicate(timeout=15)
+                finally:
+                    release.touch()
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate(timeout=5)
+                self.assertEqual(self.recorded(), [], "the CLI was started")
+                self.assertEqual(process.returncode, 128 + sig, stderr)
+                self.assertRegex(stderr.splitlines()[-1],
+                                 rf"^\(log: .+, final: .+, rc={128 + sig}\)$")
+                logdir = self.workspace / ".dev-trio/log/host-test"
+                log = next(p for p in logdir.glob("reviewer-*.log") if not p.is_symlink())
+                self.assertIn("a signal arrived before model 'codex' started; nothing was started",
+                              log.read_text())
+                run = json.loads(next(logdir.glob("reviewer-*.run.json")).read_text())
+                self.assertEqual(run["completion"]["reason"], "aborted")
+
+    def test_the_recorded_signal_status_is_not_exported_under_allexport(self):
+        """#425: the wrapper's signal slot is an array slot, which bash never
+        exports, so even `bash -a` hands nothing of it to the CLI (the stub exits
+        97 when the named variable is in its environment)."""
+        for args in ((), ("--resume-session", self.RESUME_ID)):
+            with self.subTest(args=args):
+                self.reset_run_state()
+                result = subprocess.run(
+                    ["bash", "-a", str(self.plugin / "bin" / "ask-reviewer.sh"), *args, "focus"],
+                    cwd=self.workspace, env=self.env | dict(STUB_FORBID_ENV="_REGISTRY_ABORT_RC"),
+                    input="", text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.recorded()), 1)
+
+    def test_a_bare_codex_command_runs_the_executable_not_a_function_of_that_name(self):
+        """#370: with no usable stdbuf the wrapper starts the CLI itself, which must
+        not run a shell function named like the command (here one the caller exported)."""
+        # The call must be unbuffered: no stdbuf on PATH.
+        bin_dir = self.root / "bin370"
+        bin_dir.mkdir()
+        (bin_dir / "codex").symlink_to(self.stub)
+        self.link_host_path_without_stdbuf(bin_dir)
         self.assertIsNone(shutil.which("stdbuf", path=str(bin_dir)))
         env = {"PATH": str(bin_dir), "CODEX_CLI": "codex",
                "BASH_FUNC_codex%%": "() { echo FUNCTION-RAN >&2; return 9; }"}
