@@ -101,6 +101,49 @@ def host_shared_sections(path, data):
     return b"".join(function_section(path, data, name) for name in HOST_SHARED_FUNCTIONS)
 
 
+# The log-directory checks debate-conductor copied from dev-trio (#373): the
+# text from _<prefix>_dir_mode_owner through <prefix>_prepare_log_dir, which the
+# two host.sh files must hold the same once the plugin's names are replaced.
+LOG_DIR_COPIES = ("dev-trio/lib/host.sh", "debate-conductor/lib/host.sh")
+# What counts as a definition: a name at line start followed by "()" or " ()",
+# or "function name". Bash runs the last definition of a name, so the section
+# is refused when any function it defines is defined again anywhere in the file.
+DEFINITION = rb"^[ \t]*(?:function[ \t]+(%s)(?![\w-])|(%s)[ \t]*\(\))"
+
+
+def log_dir_section(path, data):
+    """The copied log-directory section, with the plugin's names neutralised."""
+    plugin = path.split("/", 1)[0]
+    prefix = plugin.replace("-", "_").encode()
+    first = re.search(rb"^_" + prefix + rb"_dir_mode_owner\(\) \{\n", data, re.M)
+    last = re.search(rb"^" + prefix + rb"_prepare_log_dir\(\) \{\n.*?^\}\n", data, re.M | re.S)
+    if first is None or last is None:
+        raise ValueError(f"{path} has no {prefix.decode()} log-directory section")
+    if last.start() < first.start():
+        raise ValueError(f"{path}: the log-directory section ends before it starts")
+    # The last function ends at the first column-0 brace. Another one before
+    # the next function means that brace closed something nested, so the cut
+    # left the rest of the function out.
+    rest = data[last.end():]
+    following = re.search(rb"^[A-Za-z_][A-Za-z0-9_]*[ \t]*\(\)[ \t]*\{|^function[ \t]", rest, re.M)
+    if re.search(rb"^\}", rest[:following.start() if following else len(rest)], re.M):
+        raise ValueError(f"{path}: {prefix.decode()}_prepare_log_dir has a column-0 brace before its end")
+    section = data[first.start():last.end()]
+    name = rb"_?" + prefix + rb"_\w+"
+    defined = [a or b for a, b in re.findall(DEFINITION % (name, name), section, re.M)]
+    # Every function of the section ends at its own column-0 brace, and no
+    # other line of it is one.
+    if len(re.findall(rb"^\}", section, re.M)) != len(defined):
+        raise ValueError(f"{path}: the log-directory section has a column-0 brace outside its functions")
+    for each in defined:
+        pattern = DEFINITION % (re.escape(each), re.escape(each))
+        count = len(re.findall(pattern, data, re.M))
+        if count != 1:
+            raise ValueError(f"{path} defines {each.decode()} {count} times")
+    return (section.replace(prefix, b"<prefix>").replace(prefix.upper(), b"<PREFIX>")
+            .replace(plugin.encode(), b"<plugin>"))
+
+
 # name: (path_a, path_b, normalise, sha256 of diff_lines(normalised a, normalised b))
 KNOWN_DIFF = {
     # spec-trio's copy adds a header and its own workspace overrides; see its header.
@@ -202,6 +245,20 @@ class VendoredCopyTests(unittest.TestCase):
             message = identical_failure(INSTALL_PM, [neutral[p] for p in INSTALL_PM])
             self.assertIsNone(message, message)
 
+    def test_log_directory_checks_are_one_copy(self):
+        sections = []
+        for path in LOG_DIR_COPIES:
+            try:
+                sections.append(log_dir_section(path, read(path)))
+            except ValueError as exc:
+                self.fail(f"{exc}; the copies are: {', '.join(LOG_DIR_COPIES)}")
+        a, b = sections
+        self.assertEqual(
+            a, b,
+            f"the log-directory checks in {LOG_DIR_COPIES[1]} no longer match {LOG_DIR_COPIES[0]}; "
+            "edit dev-trio's and copy the section over, changing only the names. Difference:\n"
+            + b"".join(diff_lines(a, b)).decode("utf-8", "backslashreplace"))
+
     def test_known_differences(self):
         for name, (path_a, path_b, normalise, expected) in KNOWN_DIFF.items():
             with self.subTest(pair=name):
@@ -286,6 +343,45 @@ class CheckerTests(unittest.TestCase):
         # A longer name that starts with the guarded one is a different function.
         self.assertEqual(function_section(path, data + b"function dev_trio_check_cli_extra { :; }\n", "check_cli"),
                          function_section(path, data, "check_cli"))
+
+    def test_log_dir_section_is_the_section_only(self):
+        path = "dev-trio/lib/host.sh"
+        data = (b"dev_trio_host() {\n  :\n}\n\n"
+                b"_dev_trio_dir_mode_owner() {\n  echo $_DEV_TRIO_OS dev-trio\n}\n\n# note\n"
+                b"dev_trio_prepare_log_dir() {\n  _dev_trio_dir_mode_owner\n}\n\ndev_trio_next() {\n  :\n}\n")
+        self.assertEqual(log_dir_section(path, data),
+                         b"_<prefix>_dir_mode_owner() {\n  echo $_<PREFIX>_OS <plugin>\n}\n\n# note\n"
+                         b"<prefix>_prepare_log_dir() {\n  _<prefix>_dir_mode_owner\n}\n")
+        # A later definition of a helper the section defines overrides it.
+        for second in (b"_dev_trio_dir_mode_owner() { :; }\n", b"  _dev_trio_dir_mode_owner () { :; }\n",
+                       b"function _dev_trio_dir_mode_owner { :; }\n"):
+            with self.subTest(second=second):
+                with self.assertRaisesRegex(ValueError, "defines _dev_trio_dir_mode_owner 2 times"):
+                    log_dir_section(path, data + second)
+        # A longer name that starts with a helper's is a different function.
+        self.assertEqual(log_dir_section(path, data + b"_dev_trio_dir_mode_owner_extra() { :; }\n"),
+                         log_dir_section(path, data))
+        with self.assertRaisesRegex(ValueError, "no dev_trio log-directory section"):
+            log_dir_section(path, data.replace(b"dev_trio_prepare_log_dir() {", b"dev_trio_prepare() {"))
+        with self.assertRaisesRegex(ValueError, "ends before it starts"):
+            log_dir_section(path, data.replace(b"_dev_trio_dir_mode_owner() {\n  echo", b"_x() {\n  echo")
+                            + b"_dev_trio_dir_mode_owner() {\n  :\n}\n")
+        nested = data.replace(b"  echo $_DEV_TRIO_OS dev-trio\n}\n", b"  echo $_DEV_TRIO_OS dev-trio\n}\n}\n", 1)
+        with self.assertRaisesRegex(ValueError, "column-0 brace outside its functions"):
+            log_dir_section(path, nested)
+        # A column-0 brace inside the last function would end the cut early and
+        # leave the rest of its body out of the comparison.
+        cut = data.replace(b"dev_trio_prepare_log_dir() {\n  _dev_trio_dir_mode_owner\n}\n",
+                           b"dev_trio_prepare_log_dir() {\n  inner() {\n  :\n}\n  echo after\n}\n")
+        with self.assertRaisesRegex(ValueError, "prepare_log_dir has a column-0 brace before its end"):
+            log_dir_section(path, cut)
+        # The other copy's names are neutralised the same way.
+        debate = (data.replace(b"dev_trio", b"debate_conductor").replace(b"DEV_TRIO", b"DEBATE_CONDUCTOR")
+                  .replace(b"dev-trio", b"debate-conductor"))
+        self.assertEqual(log_dir_section("debate-conductor/lib/host.sh", debate), log_dir_section(path, data))
+        # A one-sided edit inside the section is a difference.
+        self.assertNotEqual(log_dir_section(path, data.replace(b"echo $_DEV", b"echo  $_DEV")),
+                            log_dir_section(path, data))
 
     def test_same_edit_to_a_differing_line_changes_the_digest(self):
         # Documented: the recorded difference itself changed, so the digest is updated.

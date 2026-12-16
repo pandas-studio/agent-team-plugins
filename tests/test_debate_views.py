@@ -454,6 +454,10 @@ class ViewPreparationTests(ViewFixture):
 
 class DispatchTests(ViewFixture):
     def setUp(self):
+        # A continuation is checked the way debate.sh checks its log
+        # directories (#373), which refuse the group-writable directories
+        # fixtures would make under umask 002.
+        self.addCleanup(os.umask, os.umask(0o022))
         super().setUp()
         self.calls = self.root / "engine-argv.json"
         self.env["RECORD_ARGS"] = str(self.calls)
@@ -558,6 +562,30 @@ pathlib.Path(os.environ["DEBATE_RECEIPT"]).chmod(0o600)
         result = self.run_context(ctx, "--continue-from", str(link), "--", "topic contains --continue-from text")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.calls.read_text())[:2], ["--continue-from", str(target)])
+
+    def test_continuation_is_checked_as_given(self):
+        # Resolving first would hide a link through a directory anybody may
+        # write, and cut a trailing newline to name a sibling debate.
+        ctx = self.prepare()
+        target = Path(ctx["log_dir"]) / "debate-existing"
+        target.mkdir(parents=True)
+        open_dir = self.root / "open"
+        open_dir.mkdir()
+        open_dir.chmod(0o777)
+        (open_dir / "link").symlink_to(target, target_is_directory=True)
+        twin = Path(ctx["log_dir"]) / "debate-existing\n"
+        twin.mkdir()
+        for path, message in ((open_dir / "link", "unsafe log ancestor"),
+                              (twin, "name ends in a newline")):
+            with self.subTest(path=str(path)):
+                result = self.run_context(ctx, "--continue-from", str(path), "--", "topic")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.calls.exists())
+                self.assertFalse(Path(ctx["context_file"]).with_name("dispatch.started").exists())
+        result = self.run_context(ctx, "--continue-from", str(self.root / "missing"), "--", "topic")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((self.root / "missing").exists())
 
     def test_raw_directory_is_continuation_only(self):
         raw = self.root / "nonstandard parent"

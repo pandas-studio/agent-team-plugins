@@ -22,6 +22,10 @@ VERDICT = "## Verdict\nSTRENGTHEN - position is sound.\n\nVerdict: STRENGTHEN\n"
 
 class DebateHostTests(unittest.TestCase):
     def setUp(self):
+        # Fixtures make their directories with the process umask, and the log
+        # directory checks (#373) refuse a group-writable one, so a caller's
+        # umask 002 would fail every run. Tests of another umask set their own.
+        self.addCleanup(os.umask, os.umask(0o022))
         temporary = tempfile.TemporaryDirectory(prefix="debate conductor ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -412,6 +416,228 @@ class DebateHostTests(unittest.TestCase):
         self.assertEqual([n.split("-")[0] for n in logs], ["gen"])
         self.assertEqual(os.readlink(home / "latest-gen.log"), logs[0])
 
+    # ── Log directories are checked before anything is written (#373) ──
+
+    def model_calls_since(self, before):
+        return [c for c in self.recorded()[before:] if c != ["auth", "status", "--json"]]
+
+    def ln_shim(self):
+        """PATH whose `ln` records each call's arguments, then runs the real one.
+
+        debate.sh takes its writer lock with `ln -s`, and its EXIT trap removes
+        the lock again, so only a record of the call shows that a refused run
+        never took it.
+        """
+        real = shutil.which("ln", path=self.env.get("PATH", os.defpath))
+        self.assertIsNotNone(real, "no real ln on PATH")
+        shim_dir = self.root / "ln shim"
+        shim_dir.mkdir(exist_ok=True)
+        record = self.root / "ln calls.jsonl"
+        shim = shim_dir / "ln"
+        shim.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            f"with open({str(record)!r}, 'a') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"os.execv({real!r}, [{real!r}] + sys.argv[1:])\n")
+        shim.chmod(0o755)
+        return f"{shim_dir}{os.pathsep}{self.env['PATH']}", record
+
+    def lock_calls(self, record):
+        calls = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+        return [c for c in calls if c[:1] == ["-s"] and c[1:2] and c[1].startswith("host=")]
+
+    def tree_state(self, top):
+        return {str(p.relative_to(top)): self.entry_state(p) for p in sorted(Path(top).rglob("*"))}
+
+    def resumable_debate(self, parent_name):
+        """A finished two-round debate, moved into a new directory of the root."""
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parent = self.root / parent_name
+        parent.mkdir()
+        moved = parent / self.latest_debate().name
+        self.latest_debate().rename(moved)
+        return parent, moved
+
+    def assert_continue_refused(self, path, watched, message):
+        env_path, record = self.ln_shim()
+        before_tree = self.tree_state(watched)
+        calls_before = len(self.recorded())
+        result = self.run_cli("debate.sh", "--continue-from", str(path), "-n", "2", "fixture topic",
+                              PATH=env_path)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(self.lock_calls(record), [])
+        self.assertEqual(self.tree_state(watched), before_tree)
+        self.assertEqual(self.model_calls_since(calls_before), [])
+
+    def test_role_wrapper_refuses_an_unsafe_log_directory(self):
+        home = self.workspace / ".debate-conductor/log/host-test"
+        shared = self.root / "shared"
+        for label, setup, env, team, message in (
+            ("team dir 0777", lambda: (home.mkdir(parents=True), home.chmod(0o777)), {}, home,
+             "unsafe team log directory"),
+            ("ancestor 0777", lambda: (shared.mkdir(), shared.chmod(0o777)),
+             {"DEBATE_LOG_DIR": str(shared / "log")}, shared / "log/host-test", "unsafe log ancestor"),
+            # Only the path debate.sh checked and names as checked skips the
+            # check; another one, or one named without the mark, does not.
+            ("DEBATE_ROLE_LOG_DIR alone", lambda: None,
+             {"DEBATE_ROLE_LOG_DIR": str(home)}, home, "unsafe team log directory"),
+            ("DEBATE_ROLE_LOG_DIR, another path checked", lambda: None,
+             {"DEBATE_ROLE_LOG_DIR": str(home), "DEBATE_ROLE_LOG_DIR_CHECKED": str(self.root)},
+             home, "unsafe team log directory"),
+        ):
+            setup()
+            for role, script in self.ROLE_WRAPPERS:
+                with self.subTest(case=label, role=role):
+                    calls_before = len(self.recorded())
+                    result = self.run_cli(script, "standalone fixture", **env)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(message, result.stderr)
+                    if team.exists():
+                        self.assertEqual(self.role_logs(team), [])
+                        self.assertFalse((team / f"latest-{role}.log").is_symlink())
+                    self.assertEqual(self.model_calls_since(calls_before), [])
+
+    def test_role_wrapper_skips_the_check_debate_sh_already_made(self):
+        # debate.sh names the directory it checked; the wrapper takes its word
+        # for that one path. Shown on a directory the check would refuse.
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True)
+        home.chmod(0o777)
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                result = self.run_cli(script, "standalone fixture", DEBATE_ROLE_LOG_DIR=str(home),
+                                      DEBATE_ROLE_LOG_DIR_CHECKED=str(home))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("unsafe", result.stderr)
+                self.assertEqual(len([n for n in self.role_logs(home) if n.startswith(role)]), 1)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
+                         "needs Linux and setfacl")
+    def test_fresh_debate_directory_is_private_under_a_default_acl(self):
+        # A default ACL replaces the umask: without an explicit mode the new
+        # debate directory came out 0777.
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True)
+        subprocess.run(["setfacl", "-d", "-m", "g::rwx,o::rwx", str(home)], check=True)
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
+        debates = [p for p in home.iterdir() if p.name.startswith("debate-") and not p.is_symlink()]
+        self.assertEqual(len(debates), 1, debates)
+        self.assertEqual(os.lstat(debates[0]).st_mode & 0o777, 0o700)
+        # The same ACL makes the first role log readable by others: refused
+        # there, before any model runs.
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("role log is not a new private file", result.stderr)
+        self.assertEqual(self.model_calls_since(0), [])
+
+    def test_fresh_debate_directory_that_is_not_private_is_refused(self):
+        # Whatever made the new directory wider than asked, it is refused
+        # before the lock: a mkdir shim widens the one made with -m 700.
+        real = shutil.which("mkdir", path=self.env.get("PATH", os.defpath))
+        shim_dir = self.root / "mkdir shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "mkdir"
+        shim.write_text(
+            f"#!{sys.executable}\n"
+            "import os, subprocess, sys\n"
+            f"rc = subprocess.call([{real!r}] + sys.argv[1:])\n"
+            "if rc == 0 and sys.argv[1:3] == ['-m', '700']:\n"
+            "    os.chmod(sys.argv[-1], 0o770)\n"
+            "sys.exit(rc)\n")
+        shim.chmod(0o755)
+        env_path, record = self.ln_shim()
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic",
+                              PATH=f"{shim_dir}{os.pathsep}{env_path}")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("new debate directory is not private to its owner", result.stderr)
+        self.assertEqual(self.lock_calls(record), [])
+        self.assertEqual(self.model_calls_since(0), [])
+
+    def test_fresh_debate_refuses_an_unsafe_log_root(self):
+        shared = self.root / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic", DEBATE_LOG_DIR=str(shared / "log"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unsafe log ancestor", result.stderr)
+        self.assertEqual(list(shared.iterdir()), [])
+        self.assertEqual(self.model_calls_since(0), [])
+
+    def test_fresh_debate_directory_is_private(self):
+        receipt = self.root / "private-receipt.json"
+        old_umask = os.umask(0o022)
+        try:
+            result = self.run_cli("debate.sh", "-n", "2", "fixture topic", DEBATE_RECEIPT=str(receipt))
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        debate_dir = Path(json.loads(receipt.read_text())["debate_dir"])
+        self.assertEqual(os.lstat(debate_dir).st_mode & 0o777, 0o700)
+
+    def test_continue_refuses_an_unsafe_parent_or_debate_directory(self):
+        parent, moved = self.resumable_debate("open parent")
+        parent.chmod(0o777)
+        self.assert_continue_refused(moved, parent, "unsafe log ancestor")
+        parent.chmod(0o755)
+        moved.chmod(0o775)
+        self.assert_continue_refused(moved, parent, "unsafe team log directory")
+        moved.chmod(0o700)
+        # Sticky: the debate directory's ancestor walk accepts it, so only the
+        # parent's own check (it receives the role logs) refuses it.
+        parent.chmod(0o1777)
+        self.assert_continue_refused(moved, parent, "unsafe team log directory")
+        # And the same debate continues once the parent is private again.
+        parent.chmod(0o755)
+        result = self.run_cli("debate.sh", "--continue-from", str(moved), "-n", "2", "fixture topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_continue_checks_the_path_as_given(self):
+        parent, moved = self.resumable_debate("debates")
+        # Through a link that sits in a directory anybody may write.
+        open_dir = self.root / "open"
+        open_dir.mkdir()
+        open_dir.chmod(0o777)
+        os.symlink(moved, open_dir / "link")
+        self.assert_continue_refused(open_dir / "link", parent, "unsafe log ancestor")
+        # A name ending in a newline is not continued as the sibling it would
+        # read as once the newline is cut.
+        twin = parent / (moved.name + "\n")
+        shutil.copytree(moved, twin, symlinks=True)
+        self.assert_continue_refused(twin, parent, "name ends in a newline")
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS ACLs")
+    def test_log_directory_with_an_inheritable_acl_entry_is_refused(self):
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True)
+        subprocess.run(["/bin/chmod", "+a", "everyone allow read,file_inherit", str(home)], check=True)
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                result = self.run_cli(script, "standalone fixture")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("unsafe log ACL", result.stderr)
+                self.assertEqual(self.role_logs(home), [])
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unsafe log ACL", result.stderr)
+        self.assertEqual(sorted(p.name for p in home.iterdir()), [])
+        self.assertEqual(self.model_calls_since(0), [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
+                         "needs Linux and setfacl")
+    def test_log_directory_with_a_named_write_acl_entry_is_refused(self):
+        # A named entry is capped by the ACL mask, which the group bits show.
+        home = self.workspace / ".debate-conductor/log/host-test"
+        home.mkdir(parents=True)
+        subprocess.run(["setfacl", "-m", "u:nobody:rwx", str(home)], check=True)
+        for role, script in self.ROLE_WRAPPERS:
+            with self.subTest(role=role):
+                result = self.run_cli(script, "standalone fixture")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("unsafe team log directory", result.stderr)
+                self.assertEqual(self.role_logs(home), [])
+
     # ── Role logs are new private files, written through one descriptor (#271) ──
 
     ROLE_WRAPPERS = (("gen", "ask-generator.sh"), ("crit", "ask-critic.sh"))
@@ -602,9 +828,9 @@ class DebateHostTests(unittest.TestCase):
 
     def test_role_log_check_accepts_only_a_new_file(self):
         # The descriptor check alone, on fd 8 opened for reading: an empty file
-        # of the caller's with one link that the caller can write passes,
-        # whatever else its mode says (a directory's default ACL decides that,
-        # not the check); content, a second link or no owner write does not.
+        # of the caller's with one link, that the caller can write and nobody
+        # else can open, passes; content, a second link, no owner write or any
+        # group or other bit (a directory's default ACL) does not.
         cases = self.root / "check cases"
         cases.mkdir()
 
@@ -619,7 +845,8 @@ class DebateHostTests(unittest.TestCase):
         expected = {
             made("new.log", 0o600): 0,
             made("read-only.log", 0o400): 0 if os.geteuid() == 0 else 1,
-            made("group-readable.log", 0o640): 0,
+            made("group-readable.log", 0o640): 1,
+            made("other-writable.log", 0o602): 1,
             made("not-empty.log", 0o600, "x"): 1,
             made("hard-linked.log", 0o600, links=2): 1,
         }
@@ -633,20 +860,28 @@ class DebateHostTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl"),
                          "needs Linux and setfacl")
-    def test_role_log_in_a_directory_with_a_default_acl_is_written(self):
-        # A default ACL replaces the umask when a file is created: the log comes
-        # out group-readable, and the wrapper still runs, as it always did.
+    def test_role_log_in_a_directory_with_a_default_acl_is_refused(self):
+        # A default ACL replaces the umask when a file is created, and changes no
+        # mode bit of the directory: the log comes out group-readable, and the
+        # descriptor check refuses it before the link moves or the model runs.
+        # The empty file stays, as dev-trio's refused log does.
         home = self.workspace / ".debate-conductor/log/host-test"
         home.mkdir(parents=True)
         subprocess.run(["setfacl", "-d", "-m", "g::r-x,o::---", str(home)], check=True)
         for role, script in self.ROLE_WRAPPERS:
             with self.subTest(role=role):
+                latest = home / f"latest-{role}.log"
+                os.symlink("earlier.log", latest)
+                calls_before = len(self.recorded())
                 name, result = self.run_role_wrapper(script)
                 self.assertIsNotNone(result)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"role log is not a new private file: {name.parent.resolve() / name.name}\n",
+                              result.stderr)
                 self.assertEqual(os.lstat(name).st_mode & 0o777, 0o640)
-                self.assertTrue(name.read_text().endswith("\n=== END (rc=0) ===\n"))
-                self.assertEqual(os.readlink(home / f"latest-{role}.log"), name.name)
+                self.assertEqual(os.lstat(name).st_size, 0)
+                self.assertEqual(os.readlink(latest), "earlier.log")
+                self.assertEqual(self.model_calls_since(calls_before), [])
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setfacl")
                          and os.geteuid() != 0, "needs Linux, setfacl and a non-root user")
