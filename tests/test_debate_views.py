@@ -32,6 +32,10 @@ def non_atomic_mkdir(tools):
 
 class ViewFixture(unittest.TestCase):
     def setUp(self):
+        # Log paths are walked the way debate.sh checks its log directories
+        # (#373), which refuse the group-writable directories fixtures would
+        # make under umask 002.
+        self.addCleanup(os.umask, os.umask(0o022))
         tmp = tempfile.TemporaryDirectory(prefix="debate view ' ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
@@ -64,6 +68,16 @@ class ViewFixture(unittest.TestCase):
                               text=True, capture_output=True, timeout=25)
 
     def prepare(self, *args, **env):
+        # Preparing walks the log path with the real OS's checks (#373); a
+        # test's `uname` that says Darwin on Linux is for the opener only.
+        if "PATH" not in env:
+            real = self.root / "real uname"
+            if not real.exists():
+                real.mkdir()
+                found = shutil.which("uname", path=os.environ["PATH"])
+                self.assertIsNotNone(found, "no real uname on PATH")
+                (real / "uname").symlink_to(found)
+            env["PATH"] = str(real) + os.pathsep + self.env["PATH"]
         result = self.cli("team-3pane.sh", *args or ("--view=none",), **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -452,6 +466,85 @@ class ViewPreparationTests(ViewFixture):
                 self.assertEqual(self.cli("team-3pane.sh", *args).returncode, 2)
 
 
+class SpelledLogPathTests(ViewFixture):
+    def test_a_link_through_an_open_directory_is_refused_before_it_is_resolved(self):
+        # view_absolute resolves links, and debate.sh only ever sees the
+        # physical path; the spelling is walked first (#373).
+        safe = self.root / "safe logs"
+        safe.mkdir()
+        open_dir = self.root / "open"
+        open_dir.mkdir()
+        open_dir.chmod(0o777)
+        link = open_dir / "link"
+        link.symlink_to(safe, target_is_directory=True)
+        for label, args, env in (
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(link)}),
+            ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(link)), {}),
+            ("--log-dir", ("--view=none", "--log-dir=" + str(link)), {}),
+        ):
+            with self.subTest(option=label):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("unsafe log ancestor", result.stderr)
+                self.assertEqual(list(safe.iterdir()), [])
+        # The same directory reached without the open one is accepted.
+        result = self.cli("team-3pane.sh", "--view=none", "--team=t1", "--log-base=" + str(safe))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_team_component_is_walked_but_not_resolved(self):
+        # A team directory that is a link: through a directory anybody may
+        # write it is refused; to a safe one it is accepted and log_dir stays
+        # log_base/team, which the view code requires.
+        base = self.root / "team base"
+        base.mkdir()
+        open_dir = self.root / "open"
+        open_dir.mkdir()
+        open_dir.chmod(0o777)
+        (open_dir / "target").mkdir()
+        (base / "t1").symlink_to(open_dir / "target", target_is_directory=True)
+        safe = self.root / "safe team"
+        safe.mkdir()
+        (base / "t2").symlink_to(safe, target_is_directory=True)
+        for label, args, env in (
+            ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(base)), {}),
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": "t1"}),
+        ):
+            with self.subTest(option=label, team="t1"):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("unsafe log ancestor", result.stderr)
+        for label, args, env in (
+            ("--log-base", ("--view=none", "--team=t2", "--log-base=" + str(base)), {}),
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": "t2"}),
+        ):
+            with self.subTest(option=label, team="t2"):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ctx = json.loads(result.stdout)
+                self.assertEqual(ctx["log_base"], str(base.resolve()))
+                self.assertEqual(ctx["log_dir"], str(base.resolve() / "t2"))
+
+    def test_a_link_to_a_name_ending_in_a_newline_is_not_read_as_its_sibling(self):
+        # `$(cd && pwd -P)` drops a trailing newline: the link to "logs<LF>"
+        # would be prepared as "logs". The walk keeps the name, and a path with
+        # a line break is refused.
+        base = self.root / "bases"
+        (base / "logs").mkdir(parents=True)
+        (base / "logs\n").mkdir()
+        link = base / "link"
+        link.symlink_to(base / "logs\n", target_is_directory=True)
+        for label, args, env in (
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(link)}),
+            ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(link)), {}),
+            ("--log-dir", ("--view=none", "--log-dir=" + str(link)), {}),
+        ):
+            with self.subTest(option=label):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("control characters", result.stderr)
+        self.assertEqual(list((base / "logs").iterdir()), [])
+
+
 class DispatchTests(ViewFixture):
     def setUp(self):
         super().setUp()
@@ -558,6 +651,30 @@ pathlib.Path(os.environ["DEBATE_RECEIPT"]).chmod(0o600)
         result = self.run_context(ctx, "--continue-from", str(link), "--", "topic contains --continue-from text")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.calls.read_text())[:2], ["--continue-from", str(target)])
+
+    def test_continuation_is_checked_as_given(self):
+        # Resolving first would hide a link through a directory anybody may
+        # write, and cut a trailing newline to name a sibling debate.
+        ctx = self.prepare()
+        target = Path(ctx["log_dir"]) / "debate-existing"
+        target.mkdir(parents=True)
+        open_dir = self.root / "open"
+        open_dir.mkdir()
+        open_dir.chmod(0o777)
+        (open_dir / "link").symlink_to(target, target_is_directory=True)
+        twin = Path(ctx["log_dir"]) / "debate-existing\n"
+        twin.mkdir()
+        for path, message in ((open_dir / "link", "unsafe log ancestor"),
+                              (twin, "name ends in a newline")):
+            with self.subTest(path=str(path)):
+                result = self.run_context(ctx, "--continue-from", str(path), "--", "topic")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.calls.exists())
+                self.assertFalse(Path(ctx["context_file"]).with_name("dispatch.started").exists())
+        result = self.run_context(ctx, "--continue-from", str(self.root / "missing"), "--", "topic")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((self.root / "missing").exists())
 
     def test_raw_directory_is_continuation_only(self):
         raw = self.root / "nonstandard parent"

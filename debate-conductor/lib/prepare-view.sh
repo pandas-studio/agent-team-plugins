@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/view.sh"
 . "$SCRIPT_DIR/namespace.sh"
+. "$SCRIPT_DIR/host.sh"
 MODE=auto FORCE=0 TEAM_OPT="" BASE_OPT="" RAW="" seen=" "
 while [ "$#" -gt 0 ]; do
   key=${1%%=*}
@@ -36,18 +37,31 @@ KIND=team TEAM="" BASE=""
 if [ -n "$RAW" ]; then
   case "$RAW" in /*) ;; *) view_error '--log-dir must be absolute'; exit 2 ;; esac
   KIND=log-dir
-  LOG_DIR=$(view_absolute "$RAW")
+  # The log path is walked as given, and its physical spelling taken from that
+  # walk (#373): debate.sh only ever sees the physical path, where a link
+  # through a directory others may write is gone, and `$(pwd -P)` would cut a
+  # trailing newline and name a sibling.
+  debate_conductor_check_log_path "$RAW" || exit 2
+  LOG_DIR=$DEBATE_CONDUCTOR_LOG_PATH
   [ "$MODE" != tmux ] || { view_error 'raw log directories support manual viewing only'; exit 2; }
 else
   if [ -n "$TEAM_OPT" ]; then
     agent_team_validate_id "$TEAM_OPT" team || exit 2
     TEAM=$TEAM_OPT
     case "$BASE_OPT" in /*) ;; *) view_error '--log-base must be absolute'; exit 2 ;; esac
-    BASE=$(view_absolute "$BASE_OPT")
+    debate_conductor_check_log_path "$BASE_OPT" || exit 2
+    BASE=$DEBATE_CONDUCTOR_LOG_PATH
   else
     TEAM=$(agent_team_detect_team) || exit 2
-    BASE=$(view_absolute "${DEBATE_LOG_DIR:-$PWD/.debate-conductor/log}")
+    BASE=${DEBATE_LOG_DIR:-$PWD/.debate-conductor/log}
+    case "$BASE" in /*) ;; *) BASE="$PWD/$BASE" ;; esac
+    debate_conductor_check_log_path "$BASE" || exit 2
+    BASE=$DEBATE_CONDUCTOR_LOG_PATH
   fi
+  # The team directory is walked too, so a link there through a directory
+  # others may write is refused before any viewer starts. It is not resolved:
+  # the view code takes log_dir to be exactly log_base/team.
+  debate_conductor_check_log_path "${BASE%/}/$TEAM" || exit 2
   LOG_DIR="${BASE%/}/$TEAM"
 fi
 # Context path strings must survive JSON -> shell -> receipt without loss.

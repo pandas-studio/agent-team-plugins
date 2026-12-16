@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check.sh [all|tests|tests-dev|smoke|rest]
+# scripts/check.sh [all|tests|tests-dev|tests-debate|smoke|rest]
 #
 # With no argument, or `all`, every section runs in order. A part runs only
 # its own sections, so CI can run the parts as parallel jobs; every section
@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-  echo "usage: scripts/check.sh [all|tests|tests-dev|smoke|rest]" >&2
+  echo "usage: scripts/check.sh [all|tests|tests-dev|tests-debate|smoke|rest]" >&2
 }
 
 if [ "$#" -gt 1 ]; then
@@ -18,7 +18,7 @@ if [ "$#" -gt 1 ]; then
 fi
 PART="${1-all}"
 case "$PART" in
-  all | tests | tests-dev | smoke | rest) ;;
+  all | tests | tests-dev | tests-debate | smoke | rest) ;;
   *)
     usage
     exit 2
@@ -67,9 +67,11 @@ static_checks() {
 # part past its 30-minute CI bound. Their module's load_tests returns nothing
 # while this variable says they run elsewhere.
 #
-# On CI, tests/test_*.py run as two parts, `tests-dev` and `tests`: as one,
-# they ran within two minutes of that same bound (#345). scripts/root_tests.py
-# holds the list of `tests-dev` modules; every other module runs in `tests`.
+# On CI, tests/test_*.py run as three parts, `tests-dev`, `tests-debate` and
+# `tests`: as one, they ran within two minutes of that same bound (#345), and
+# with `tests-debate` in `tests` that part passed it (#373). scripts/root_tests.py
+# holds the lists of `tests-dev` and `tests-debate` modules; every other module
+# runs in `tests`.
 # It runs with -m, as unittest does, so Python sets the import path the same way.
 # `all` keeps one discovery, so one run reports every failure in the directory.
 root_tests() {
@@ -84,6 +86,11 @@ root_tests() {
 root_dev_tests() {
   CHECK_SH_LEDGER_TESTS=elsewhere PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}" \
     python3 -m root_tests dev "$ROOT/tests"
+}
+
+root_debate_tests() {
+  CHECK_SH_LEDGER_TESTS=elsewhere PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}" \
+    python3 -m root_tests debate "$ROOT/tests"
 }
 
 ledger_tests() {
@@ -156,6 +163,7 @@ section tests root_tests
 # Under `all`, root_tests already ran these modules.
 case "$PART" in
   tests-dev) section tests-dev root_dev_tests ;;
+  tests-debate) section tests-debate root_debate_tests ;;
 esac
 section rest ledger_tests
 section rest plugin_tests

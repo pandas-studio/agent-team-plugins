@@ -400,6 +400,33 @@ trap 'release_and_die INT' INT
 trap 'release_and_die TERM' TERM
 trap 'release_and_die HUP' HUP
 
+# prepare_log_dir_or_exit DIR: check DIR and its ancestors the way dev-trio
+# checks its log directory, creating DIR if it is missing
+# (debate_conductor_prepare_log_dir, lib/host.sh), and set PREPARED_DIR to its
+# physical path. A refusal, or a check that could not run, exits 2; a mkdir
+# that ran and failed exits 1, as the plain `mkdir -p` did under `set -e`.
+# The check takes most of a second on macOS, so it runs once per directory per
+# run. Nobody else can change what passed it (the directories are the
+# caller's, under ancestors only root or the caller can write), so the result
+# holds for this run: the role log directory is handed to the role wrappers in
+# DEBATE_ROLE_LOG_DIR_CHECKED, and they skip their own check for that one path.
+PREPARED_DIR=""
+prepare_log_dir_or_exit() {
+  local rc=0
+  PREPARED_DIR=$(debate_conductor_prepare_log_dir "$1") || rc=$?
+  case "$rc" in 0) ;; 3) exit 1 ;; *) exit 2 ;; esac
+}
+
+# debate_dir_is_private DIR: DIR is the caller's, with no group or other
+# permission bit (one stat, read the way the log directory check reads it).
+debate_dir_is_private() {
+  local details mode owner gid uid
+  uid=$(id -u) || return 1
+  details=$(_debate_conductor_dir_mode_owner "$1") || return 1
+  _debate_conductor_read_mode_owner "$1" "$details" || return 1
+  [ "$owner" = "$uid" ] && (( (mode & 0077) == 0 ))
+}
+
 # allocate_debate_dir: create a fresh debate directory, atomically. `mkdir`
 # without -p on the leaf fails when the name is taken, which is what makes the
 # allocation exclusive: two debates started in the same second used to share
@@ -409,12 +436,21 @@ trap 'release_and_die HUP' HUP
 # symlink and the `--continue-from` TS parse keep working unchanged.
 allocate_debate_dir() {
   local n=0 cand
-  mkdir -p "$LOG_DIR"
+  prepare_log_dir_or_exit "$LOG_DIR"
+  LOG_DIR=$PREPARED_DIR
+  export DEBATE_ROLE_LOG_DIR="$LOG_DIR" DEBATE_ROLE_LOG_DIR_CHECKED="$LOG_DIR"
   while :; do
     if [ "$n" -eq 0 ]; then cand="debate-$TS"; else cand="debate-$TS-$n"; fi
-    if mkdir "$LOG_DIR/$cand" 2>/dev/null; then
+    # Made here, in the directory just checked, so only its mode is left to
+    # check. `-m 700`, not the umask alone: a Linux default ACL on the log
+    # directory replaces the umask (it made this directory 0777, measured).
+    if (umask 077; mkdir -m 700 "$LOG_DIR/$cand") 2>/dev/null; then
       TS="${cand#debate-}"
       DEBATE_DIR="$LOG_DIR/$cand"
+      debate_dir_is_private "$DEBATE_DIR" || {
+        printf 'debate: new debate directory is not private to its owner: %q\n' "$DEBATE_DIR" >&2
+        exit 2
+      }
       return 0
     fi
     [ -d "$LOG_DIR/$cand" ] || { echo "debate: cannot create $LOG_DIR/$cand" >&2; exit 1; }
@@ -442,12 +478,23 @@ if [ -n "$CONTINUE_FROM" ]; then
   # the `latest-debate` symlink — otherwise continuing a debate from a
   # different team or absolute path lands the symlink in the wrong dir.
   [ -d "$CONTINUE_FROM" ] || { echo "continue-from dir not found: $CONTINUE_FROM" >&2; exit 2; }
-  DEBATE_DIR=$(cd "$CONTINUE_FROM" && pwd -P)
+  # Checked as given, before anything resolves it: the check walks its links
+  # and ancestors, and refuses a name ending in a newline, which `$(pwd -P)`
+  # would cut to a sibling's name. A failing debate is refused, not continued
+  # with a warning: its parent gets the role logs.
+  prepare_log_dir_or_exit "$CONTINUE_FROM"
+  DEBATE_DIR=$PREPARED_DIR
   case "${DEBATE_DIR##*/}" in
     debate-*) TS="${DEBATE_DIR##*/debate-}" ;;
     *) echo "continue-from must point at a debate-<TS> dir (got: $DEBATE_DIR)" >&2; exit 2 ;;
   esac
   LOG_DIR="${DEBATE_DIR%/*}"
+  [ -n "$LOG_DIR" ] || LOG_DIR=/
+  # The parent receives the role logs and latest-debate, so it is held to the
+  # rule for a log directory, not only to the one for an ancestor.
+  prepare_log_dir_or_exit "$LOG_DIR"
+  LOG_DIR=$PREPARED_DIR
+  export DEBATE_ROLE_LOG_DIR_CHECKED="$LOG_DIR"
   # Take the writer lock before reading any completion state: the round this
   # run picks, and every file it then writes, must be decided under it.
   acquire_lock "$DEBATE_DIR"
@@ -814,9 +861,7 @@ if [ "$ROTATE" = "1" ]; then
   fi
 fi
 
-if [ -n "$CONTINUE_FROM" ]; then
-  mkdir -p "$DEBATE_DIR"
-else
+if [ -z "$CONTINUE_FROM" ]; then
   # Allocated (and locked) only once the preflight above passed, so a failed
   # preflight leaves no debate directory behind.
   allocate_debate_dir

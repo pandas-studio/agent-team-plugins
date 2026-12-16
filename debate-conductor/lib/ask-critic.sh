@@ -198,7 +198,18 @@ else
   REGISTRY_CMD_OVERRIDE="${CRITIC_CLI:-}" debate_conductor_check_cli "$MODEL" || exit $?
 fi
 
-mkdir -p "$LOG_DIR"
+# The log directory and its ancestors are checked the way dev-trio checks its
+# own (debate_conductor_prepare_log_dir, lib/host.sh) before anything is
+# written there: a refusal is 2, a mkdir that ran and failed is 1, as the plain
+# `mkdir -p` was under `set -e`. LOG_DIR is a physical path from here on.
+# debate.sh checks the directory it hands over in DEBATE_ROLE_LOG_DIR once per
+# run and names it again in DEBATE_ROLE_LOG_DIR_CHECKED; that one path is not
+# checked again (see prepare_log_dir_or_exit in bin/debate.sh).
+if [ -z "${DEBATE_ROLE_LOG_DIR:-}" ] || [ "$LOG_DIR" != "${DEBATE_ROLE_LOG_DIR_CHECKED:-}" ]; then
+  _log_dir_rc=0
+  LOG_DIR=$(debate_conductor_prepare_log_dir "$LOG_DIR") || _log_dir_rc=$?
+  case "$_log_dir_rc" in 0) ;; 3) exit 1 ;; *) exit 2 ;; esac
+fi
 # PID suffix avoids log collisions when two same-role rounds run within the
 # same second (BSD `date` has no sub-second precision).
 TS="$(date +%Y%m%d-%H%M%S)-$$"

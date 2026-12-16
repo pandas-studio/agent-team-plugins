@@ -118,18 +118,20 @@ debate_open_role_log() {
 # and left as it is. The caller writes through fd 8, or a descriptor it opens
 # from fd 8, from then on and never reopens PATH by name, so PATH being moved
 # or replaced later changes nothing.
-# Who may read the log is not checked: umask 077 makes it mode 600 in a
-# directory without ACLs, and an ACL the directory passes on to new files (a
-# Linux default ACL, a macOS file_inherit entry) decides it otherwise. A check
-# of the mode refused every log in a directory with a default ACL granting
-# group read, where the wrappers had always run.
-# Known limit: the directory is not checked. Bash's noclobber stats PATH,
-# refuses a regular file (or a link to one), and opens with O_EXCL when
-# nothing is there; it opens any other existing entry without O_EXCL. So an
-# entry another writer puts at PATH between the check below and that stat is
-# still never written through — a directory fails the open and the descriptor
-# check refuses a device — but a FIFO put there makes the open wait for a
-# reader.
+# The caller checks the directory first (debate_conductor_prepare_log_dir,
+# lib/host.sh, #373): owned by the caller, with no group or other write, under
+# ancestors nobody else can replace, and on macOS with no ACL entry that lets
+# another user in, inherited ones included. That is what closes noclobber's
+# gap: bash stats PATH, refuses a regular file (or a link to one), opens with
+# O_EXCL when nothing is there, and opens any other existing entry without
+# O_EXCL, so a FIFO put at PATH between the check below and that stat would
+# make the open wait. In that directory only the caller or root can put one
+# there.
+# Who may read the log: umask 077 makes it mode 600 unless a Linux default ACL
+# on the directory replaces the umask, which changes no mode bit of the
+# directory itself. The new file's group and other bits show what such an ACL
+# passed on (its mask caps every named entry), so the check below refuses any
+# of them, as dev-trio refuses its new logs; the empty file is left.
 # WHAT names the log in the messages ("role log", "raw log").
 debate_open_new_log() {
   if [ -e "$1" ] || [ -L "$1" ]; then
@@ -146,7 +148,7 @@ debate_open_new_log() {
   fi
   if ! _debate_role_log_fd_is_new "$1"; then
     exec 8>&-
-    echo "debate: $2 is not a new regular file: $1" >&2
+    echo "debate: $2 is not a new private file: $1" >&2
     return 2
   fi
 }
@@ -167,7 +169,8 @@ _debate_create_role_log() {
 }
 
 # _debate_role_log_fd_is_new PATH — 0 when fd 8 is the regular file at PATH,
-# owned by the caller, writable by the caller, empty and with one link. The
+# owned by the caller, writable by the caller, with no group or other
+# permission bit, empty and with one link. The
 # write test counts because the wrappers write through /dev/fd/8, which on
 # Linux opens the file again and checks its permissions again: a directory's
 # default ACL can create the file without owner write (the creating open still
@@ -175,25 +178,31 @@ _debate_create_role_log() {
 #
 # Darwin's /dev/fd reports the devfs node's own mode and device, so there the
 # descriptor gives only inode, owner and size, and the link count is read from
-# PATH once the inodes match; elsewhere the device is part of the identity.
-# Each stat record is matched whole against the one value it may have, so a
+# PATH once the inodes match, with the mode; elsewhere the device is part of
+# the identity. Each stat record is matched whole against the one value it may
+# have (for the mode, any value with no group or other bit), so a
 # record of any other shape (a field missing, more than one line) is a
 # refusal.
 _debate_role_log_fd_is_new() {
-  local uid id_re fd_re path_record fd_record
+  local uid id_re fd_re path_record fd_record expected
   [ ! -L "$1" ] && [ -f "$1" ] && [ -w "$1" ] && [ -f /dev/fd/8 ] || return 1
   uid=$(id -u) || return 1
   case $uid in '' | *[!0-9]*) return 1 ;; esac
   if [ "$(uname -s)" = Darwin ]; then
     id_re='[0-9]+'
-    path_record=$(/usr/bin/stat -f '%i %u %l' -- "$1") || return 1
+    path_record=$(/usr/bin/stat -f '%i %u %l %Lp' -- "$1") || return 1
     fd_record=$(/usr/bin/stat -L -f '%i %u %z' /dev/fd/8) || return 1
   else
     id_re='[0-9]+:[0-9]+'
-    path_record=$(stat -c '%d:%i %u %h' -- "$1") || return 1
+    path_record=$(stat -c '%d:%i %u %h %a' -- "$1") || return 1
     fd_record=$(stat -L -c '%d:%i %u %s' /dev/fd/8) || return 1
   fi
   fd_re="^($id_re) $uid 0\$"
   [[ $fd_record =~ $fd_re ]] || return 1
-  [ "$path_record" = "${BASH_REMATCH[1]} $uid 1" ]
+  # The mode is octal digits ending in two zeros: no group or other bit.
+  expected="${BASH_REMATCH[1]} $uid 1 "
+  case $path_record in
+    "$expected"[0-7]00 | "$expected"[0-7][0-7]00) return 0 ;;
+  esac
+  return 1
 }
