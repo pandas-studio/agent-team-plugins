@@ -712,9 +712,9 @@ REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" |
 
 # The capture mode, decided once for this run (#299): the dispatch and the
 # transcript fallback after it both follow this decision, whatever the models
-# config says by then. It is kept as a function, not a variable: the registry
-# reads an env_command override with ${!name}, so a variable set here is one a
-# model's env_command could resolve to. Unreadable is a setup error (#296).
+# config says by then. It is kept as a function, not a variable, which no
+# env_command can name (the registry reads the override from the entry
+# snapshot, #317). Unreadable is a setup error (#296).
 # The definition rule first, on every PM host (a Claude PM's dev_trio_check_cli
 # checks nothing): a malformed final_args gets the rule's reason, not a read error.
 registry_check_model "$REVIEWER_MODEL" || exit $?
