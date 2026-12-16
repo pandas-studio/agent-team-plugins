@@ -491,6 +491,26 @@ class SpelledLogPathTests(ViewFixture):
         result = self.cli("team-3pane.sh", "--view=none", "--team=t1", "--log-base=" + str(safe))
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_link_to_a_name_ending_in_a_newline_is_not_read_as_its_sibling(self):
+        # `$(cd && pwd -P)` drops a trailing newline: the link to "logs<LF>"
+        # would be prepared as "logs". The walk keeps the name, and a path with
+        # a line break is refused.
+        base = self.root / "bases"
+        (base / "logs").mkdir(parents=True)
+        (base / "logs\n").mkdir()
+        link = base / "link"
+        link.symlink_to(base / "logs\n", target_is_directory=True)
+        for label, args, env in (
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(link)}),
+            ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(link)), {}),
+            ("--log-dir", ("--view=none", "--log-dir=" + str(link)), {}),
+        ):
+            with self.subTest(option=label):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("control characters", result.stderr)
+        self.assertEqual(list((base / "logs").iterdir()), [])
+
 
 class DispatchTests(ViewFixture):
     def setUp(self):
