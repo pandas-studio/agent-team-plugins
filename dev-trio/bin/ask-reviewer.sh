@@ -932,6 +932,9 @@ fi
 # below reaches the caller. Nothing extra is handed to the CLI: a descriptor of
 # the caller's own streams is exactly what a leaked descendant must not be
 # given, which is why a saved duplicate was rejected for this.
+# The status is recorded in _REGISTRY_ABORT_RC[1], the slot the registry checks
+# right before it starts the CLI (registry.sh's header): a signal that arrives
+# while the call is still being set up starts no CLI (#425).
 # reviewer_dispatch — run the reviewer CLI; its status is the CLI's.
 # A fresh round is a registry call: registry_run_native for a native capture
 # mode, registry_run with no final file otherwise. A resumed one runs the Codex command
@@ -964,21 +967,27 @@ reviewer_dispatch() {
   # status is returned. A caller that did not set the variable needs nothing
   # here: the pin then made a plain shell variable, which no child inherits.
   [ -z "$RESUME_CONFIG_WAS_SET" ] || AGENT_TEAM_MODELS_CONFIG="$RESUME_CONFIG_ENV"
-  if [ -n "$_REGISTRY_STDBUF" ]; then
-    "$_REGISTRY_STDBUF" -oL "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+  # The registry's launch check, as the last step before the start (#425); a
+  # refused start goes through the pin's restore below like a finished one.
+  if _registry_launch_gate "$REVIEWER_MODEL"; then
+    if [ -n "$_REGISTRY_STDBUF" ]; then
+      "$_REGISTRY_STDBUF" -oL "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+    else
+      # As registry.sh does: not a shell function of that name (#370).
+      command -- "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+    fi
+    rc=$?
   else
-    # As registry.sh does: not a shell function of that name (#370).
-    command -- "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+    rc=$?
   fi
-  rc=$?
   AGENT_TEAM_MODELS_CONFIG=/dev/null/built-in-models-only
   return "$rc"
 }
 run_mark_model_start
-SIGNAL_RC=0
-trap 'SIGNAL_RC=130' INT
-trap 'SIGNAL_RC=143' TERM
-trap 'SIGNAL_RC=129' HUP
+_REGISTRY_ABORT_RC[1]=0
+trap '_REGISTRY_ABORT_RC[1]=130' INT
+trap '_REGISTRY_ABORT_RC[1]=143' TERM
+trap '_REGISTRY_ABORT_RC[1]=129' HUP
 set +e
 reviewer_dispatch >&8 2>&8 7<&- 9>&-
 RC=$?
@@ -1000,9 +1009,9 @@ run_mark_model_end
 # Printing it here rather than from the EXIT trap is deliberate: a trap firing
 # during the call runs with its `>&8 2>&8` still in effect, so the line would
 # land in the log instead of on stderr. The EXIT trap records the abort.
-if [ "$SIGNAL_RC" -ne 0 ]; then
-  echo "(log: $LOG, final: $FINAL, rc=$SIGNAL_RC)" >&2 || true
-  exit "$SIGNAL_RC"
+if [ "${_REGISTRY_ABORT_RC[1]}" -ne 0 ]; then
+  echo "(log: $LOG, final: $FINAL, rc=${_REGISTRY_ABORT_RC[1]})" >&2 || true
+  exit "${_REGISTRY_ABORT_RC[1]}"
 fi
 # Read the exact bytes present at the post-call boundary through the held
 # descriptor. Path replacement after creation cannot alter replay or parsing.

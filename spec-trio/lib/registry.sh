@@ -55,6 +55,16 @@
 # assignments on the call (empty for other models); like REGISTRY_CMD_OVERRIDE,
 # a caller that exports them gets them applied, and the CLI inherits them.
 #
+# A caller that records a signal instead of exiting on it (ask-reviewer.sh,
+# #425) stores the signal's status in _REGISTRY_ABORT_RC[1]. registry_run checks
+# that slot as the last step before it starts the CLI: when it holds anything
+# but empty or 0, nothing is started and the call returns that status. It is an
+# array slot on purpose: an inherited environment variable of that name only
+# ever fills slot 0, and bash never exports an array, so the environment cannot
+# set it and no CLI inherits it. This file never assigns it. A signal whose
+# trap runs after the check and before the CLI starts is still followed by the
+# launch: the check narrows the window, it cannot close it.
+#
 # Built-in models: agy, codex, codex-plan, codex-write,
 # codex-no-memories, claude, claude-write ("claude"
 # is read-only in headless -p mode; "claude-write" adds --permission-mode
@@ -742,6 +752,24 @@ _registry_pick_stdbuf() {
   return 0
 }
 
+# _registry_launch_gate <model-id> — status 0 when the CLI may start; otherwise
+# the status the caller recorded in _REGISTRY_ABORT_RC[1] (see the header), 1
+# when that is not a number from 1 to 255, after saying on stderr that nothing
+# was started. The status is held in $2, not a local: a local would inherit a
+# caller's readonly variable of that name and keep its value.
+_registry_launch_gate() {
+  set -- "$1" "${_REGISTRY_ABORT_RC[1]-}"
+  case "$2" in
+    ''|0) return 0 ;;
+  esac
+  printf "registry: a signal arrived before model '%s' started; nothing was started (rc %s)\n" "$1" "$2" >&2
+  case "$2" in
+    *[!0-9]*|0*) return 1 ;;
+  esac
+  [ "${#2}" -le 3 ] && [ "$2" -le 255 ] || return 1
+  return "$2"
+}
+
 # registry_run <model-id> <prompt> [final-file]
 #   Expand the model's argv template and exec the CLI, streaming stdout/stderr
 #   to the caller (who is expected to wrap the call in `2>&1 | tee`). When a
@@ -751,7 +779,9 @@ _registry_pick_stdbuf() {
 #   from the streamed log (see registry_extract_response).
 #
 #   Returns the CLI's own status, or 3 for a configuration error or an argv
-#   prompt that one Linux argument cannot hold (nothing was started).
+#   prompt that one Linux argument cannot hold (nothing was started), or the
+#   caller's recorded status (_REGISTRY_ABORT_RC[1], see the header) when one is
+#   set at launch (nothing was started).
 #
 # registry_run_native <model-id> <prompt> <final-file>
 #   registry_run for a caller that has already decided on native capture: the
@@ -871,6 +901,7 @@ _registry_run_as() {
     # would otherwise run that function (#370). stdbuf's execvp never sees a
     # function. A builtin of that name still wins over the executable here.
     _registry_pick_stdbuf
+    _registry_launch_gate "$id" || return $?
     if [ -n "$_REGISTRY_STDBUF" ]; then
       "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
     else
@@ -888,6 +919,7 @@ _registry_run_as() {
     return 3
   fi
   _registry_pick_stdbuf
+  _registry_launch_gate "$id" || return $?
   if [ -n "$_REGISTRY_STDBUF" ]; then
     "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"}
   else
