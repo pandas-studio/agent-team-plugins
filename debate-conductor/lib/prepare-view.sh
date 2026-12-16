@@ -58,7 +58,10 @@ else
     debate_conductor_check_log_path "$BASE" || exit 2
     BASE=$DEBATE_CONDUCTOR_LOG_PATH
   fi
-  LOG_DIR="${BASE%/}/$TEAM"
+  # The team directory too: it may be a link, and debate.sh writes to the
+  # physical directory, which the receipt and a continuation are compared with.
+  debate_conductor_check_log_path "${BASE%/}/$TEAM" || exit 2
+  LOG_DIR=$DEBATE_CONDUCTOR_LOG_PATH
 fi
 # Context path strings must survive JSON -> shell -> receipt without loss.
 jq -en --arg cwd "$CWD" --arg dir "$LOG_DIR" '

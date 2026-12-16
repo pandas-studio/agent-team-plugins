@@ -491,6 +491,39 @@ class SpelledLogPathTests(ViewFixture):
         result = self.cli("team-3pane.sh", "--view=none", "--team=t1", "--log-base=" + str(safe))
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_the_team_component_is_walked_and_resolved_too(self):
+        # A team directory that is a link: through a directory anybody may
+        # write it is refused, and to a safe one the context names the
+        # physical directory, which is where debate.sh writes.
+        base = self.root / "team base"
+        base.mkdir()
+        open_dir = self.root / "open"
+        open_dir.mkdir()
+        open_dir.chmod(0o777)
+        (open_dir / "target").mkdir()
+        (base / "t1").symlink_to(open_dir / "target", target_is_directory=True)
+        safe = self.root / "safe team"
+        safe.mkdir()
+        (base / "t2").symlink_to(safe, target_is_directory=True)
+        for label, args, env in (
+            ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(base)), {}),
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": "t1"}),
+        ):
+            with self.subTest(option=label, team="t1"):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("unsafe log ancestor", result.stderr)
+        for label, args, env in (
+            ("--log-base", ("--view=none", "--team=t2", "--log-base=" + str(base)), {}),
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": "t2"}),
+        ):
+            with self.subTest(option=label, team="t2"):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ctx = json.loads(result.stdout)
+                self.assertEqual(ctx["log_dir"], str(safe.resolve()))
+                self.assertEqual(ctx["log_base"], str(base.resolve()))
+
     def test_a_link_to_a_name_ending_in_a_newline_is_not_read_as_its_sibling(self):
         # `$(cd && pwd -P)` drops a trailing newline: the link to "logs<LF>"
         # would be prepared as "logs". The walk keeps the name, and a path with
