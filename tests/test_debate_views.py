@@ -491,10 +491,10 @@ class SpelledLogPathTests(ViewFixture):
         result = self.cli("team-3pane.sh", "--view=none", "--team=t1", "--log-base=" + str(safe))
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_the_team_component_is_walked_and_resolved_too(self):
+    def test_the_team_component_is_walked_but_not_resolved(self):
         # A team directory that is a link: through a directory anybody may
-        # write it is refused, and to a safe one the context names the
-        # physical directory, which is where debate.sh writes.
+        # write it is refused; to a safe one it is accepted and log_dir stays
+        # log_base/team, which the view code requires.
         base = self.root / "team base"
         base.mkdir()
         open_dir = self.root / "open"
@@ -521,8 +521,8 @@ class SpelledLogPathTests(ViewFixture):
                 result = self.cli("team-3pane.sh", *args, **env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 ctx = json.loads(result.stdout)
-                self.assertEqual(ctx["log_dir"], str(safe.resolve()))
                 self.assertEqual(ctx["log_base"], str(base.resolve()))
+                self.assertEqual(ctx["log_dir"], str(base.resolve() / "t2"))
 
     def test_a_link_to_a_name_ending_in_a_newline_is_not_read_as_its_sibling(self):
         # `$(cd && pwd -P)` drops a trailing newline: the link to "logs<LF>"
