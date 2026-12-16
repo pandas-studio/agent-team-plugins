@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/view.sh"
 . "$SCRIPT_DIR/namespace.sh"
+. "$SCRIPT_DIR/host.sh"
 MODE=auto FORCE=0 TEAM_OPT="" BASE_OPT="" RAW="" seen=" "
 while [ "$#" -gt 0 ]; do
   key=${1%%=*}
@@ -36,6 +37,10 @@ KIND=team TEAM="" BASE=""
 if [ -n "$RAW" ]; then
   case "$RAW" in /*) ;; *) view_error '--log-dir must be absolute'; exit 2 ;; esac
   KIND=log-dir
+  # Walked as given before view_absolute resolves it (#373): debate.sh only
+  # ever sees the physical path, where a link through a directory others may
+  # write is gone.
+  debate_conductor_check_log_path "$RAW" || exit 2
   LOG_DIR=$(view_absolute "$RAW")
   [ "$MODE" != tmux ] || { view_error 'raw log directories support manual viewing only'; exit 2; }
 else
@@ -43,9 +48,13 @@ else
     agent_team_validate_id "$TEAM_OPT" team || exit 2
     TEAM=$TEAM_OPT
     case "$BASE_OPT" in /*) ;; *) view_error '--log-base must be absolute'; exit 2 ;; esac
+    debate_conductor_check_log_path "${BASE_OPT%/}/$TEAM" || exit 2
     BASE=$(view_absolute "$BASE_OPT")
   else
     TEAM=$(agent_team_detect_team) || exit 2
+    BASE_SPELLED=${DEBATE_LOG_DIR:-$PWD/.debate-conductor/log}
+    case "$BASE_SPELLED" in /*) ;; *) BASE_SPELLED="$PWD/$BASE_SPELLED" ;; esac
+    debate_conductor_check_log_path "${BASE_SPELLED%/}/$TEAM" || exit 2
     BASE=$(view_absolute "${DEBATE_LOG_DIR:-$PWD/.debate-conductor/log}")
   fi
   LOG_DIR="${BASE%/}/$TEAM"

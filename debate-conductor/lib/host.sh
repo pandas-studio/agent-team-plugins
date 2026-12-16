@@ -508,3 +508,27 @@ debate_conductor_prepare_log_dir() {
   fi
   printf '%s\n' "$physical"
 }
+
+# debate_conductor_check_log_path PATH — the walk debate_conductor_prepare_log_dir
+# makes over the existing part of the absolute PATH, as spelled, and nothing
+# else: no directory is created and none is held to the log-directory rule.
+# For a caller that resolves PATH before debate.sh sees it (prepare-view.sh),
+# so that a link through a directory others may write is still seen. 0 when
+# every existing link and directory passes; 2 when one is refused or the walk
+# could not run.
+debate_conductor_check_log_path() {
+  local uid caller="" private_gid=-1 walk_dir walk_rest
+  case "$1" in /*) ;; *) echo 'debate-conductor: log path must be absolute' >&2; return 2 ;; esac
+  debate_conductor_check_platform || return 2
+  case "$_DEBATE_CONDUCTOR_OS" in Darwin|Linux) ;; *) echo 'debate-conductor: unsupported OS for log validation' >&2; return 2 ;; esac
+  uid=$(id -u) || return 2
+  if [ "$_DEBATE_CONDUCTOR_OS" = Darwin ]; then
+    caller=$(id -un) || caller=""
+    if [ -z "$caller" ]; then
+      echo 'debate-conductor: cannot identify caller for log ACL validation' >&2
+      return 2
+    fi
+    private_gid=$(_debate_conductor_private_group_gid) || private_gid=-1
+  fi
+  _debate_conductor_walk_log_path "$1" "$uid" "$private_gid" "$caller" || return 2
+}

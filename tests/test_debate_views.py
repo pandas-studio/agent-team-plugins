@@ -32,6 +32,10 @@ def non_atomic_mkdir(tools):
 
 class ViewFixture(unittest.TestCase):
     def setUp(self):
+        # Log paths are walked the way debate.sh checks its log directories
+        # (#373), which refuse the group-writable directories fixtures would
+        # make under umask 002.
+        self.addCleanup(os.umask, os.umask(0o022))
         tmp = tempfile.TemporaryDirectory(prefix="debate view ' ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
@@ -64,6 +68,16 @@ class ViewFixture(unittest.TestCase):
                               text=True, capture_output=True, timeout=25)
 
     def prepare(self, *args, **env):
+        # Preparing walks the log path with the real OS's checks (#373); a
+        # test's `uname` that says Darwin on Linux is for the opener only.
+        if "PATH" not in env:
+            real = self.root / "real uname"
+            if not real.exists():
+                real.mkdir()
+                found = shutil.which("uname", path=os.environ["PATH"])
+                self.assertIsNotNone(found, "no real uname on PATH")
+                (real / "uname").symlink_to(found)
+            env["PATH"] = str(real) + os.pathsep + self.env["PATH"]
         result = self.cli("team-3pane.sh", *args or ("--view=none",), **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -452,12 +466,34 @@ class ViewPreparationTests(ViewFixture):
                 self.assertEqual(self.cli("team-3pane.sh", *args).returncode, 2)
 
 
+class SpelledLogPathTests(ViewFixture):
+    def test_a_link_through_an_open_directory_is_refused_before_it_is_resolved(self):
+        # view_absolute resolves links, and debate.sh only ever sees the
+        # physical path; the spelling is walked first (#373).
+        safe = self.root / "safe logs"
+        safe.mkdir()
+        open_dir = self.root / "open"
+        open_dir.mkdir()
+        open_dir.chmod(0o777)
+        link = open_dir / "link"
+        link.symlink_to(safe, target_is_directory=True)
+        for label, args, env in (
+            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(link)}),
+            ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(link)), {}),
+            ("--log-dir", ("--view=none", "--log-dir=" + str(link)), {}),
+        ):
+            with self.subTest(option=label):
+                result = self.cli("team-3pane.sh", *args, **env)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("unsafe log ancestor", result.stderr)
+                self.assertEqual(list(safe.iterdir()), [])
+        # The same directory reached without the open one is accepted.
+        result = self.cli("team-3pane.sh", "--view=none", "--team=t1", "--log-base=" + str(safe))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class DispatchTests(ViewFixture):
     def setUp(self):
-        # A continuation is checked the way debate.sh checks its log
-        # directories (#373), which refuse the group-writable directories
-        # fixtures would make under umask 002.
-        self.addCleanup(os.umask, os.umask(0o022))
         super().setUp()
         self.calls = self.root / "engine-argv.json"
         self.env["RECORD_ARGS"] = str(self.calls)
