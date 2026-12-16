@@ -565,6 +565,15 @@ log path out of it and recovers the partial transcript from the log itself, so
 naming the artifacts serves it better than replaying bytes onto a stdout it may
 not have captured. `result:` is absent because no review exists.
 
+The same holds for a signal that arrives while the call is still being prepared
+(the model's command and arguments, the `stdbuf` choice), before the CLI has
+started: the CLI is then not started at all, and the run ends as above. When
+the preparation reaches the last check before the start, the log says
+`nothing was started` (a preparation that fails earlier, such as a command that
+cannot be resolved, logs its own error instead). A signal that arrives between that last check and
+the CLI's start is still followed by the start; the check narrows that window,
+it cannot close it.
+
 **`--summary`.** With `ask-reviewer.sh --summary`, stdout carries one JSON
 document on one line instead of the transcript replay (median 498 KB in local
 run logs). The exit code, stderr, receipt, manifest, `*.review.json` and
