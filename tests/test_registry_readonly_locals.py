@@ -18,8 +18,10 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,19 +99,44 @@ class ReadonlyLocalTests(unittest.TestCase):
             "reply": {"command": plain, "env_command": "REPLY", "args": ["{prompt}"]},
         }, "roles": {}}))
 
-    def call(self, shell, body, before=":", **env):
+    def call(self, shell, body, before=":", *, timeout=60, **env):
         """Run one call in a shell of its own: (rc, stdout, what started, the answer file)."""
         work = Path(tempfile.mkdtemp(dir=self.root))
         started, answer = work / "started", work / "answer"
         script = f'. "$1" || exit 99\n{before}\nst=0; {body} || st=$?; exit "$st"'
-        r = subprocess.run(
+        with subprocess.Popen(
             [shell, "-c", script, "_", str(LIB)], cwd=work, stdin=subprocess.DEVNULL,
-            text=True, capture_output=True, timeout=60,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
             env={"HOME": str(self.root), "PATH": os.environ["PATH"], "LC_ALL": "C",
                  "AGENT_TEAM_MODELS_CONFIG": str(self.config), "STARTED": str(started),
-                 "ANSWER": str(answer), **env})
+                 "ANSWER": str(answer), **env}) as proc:
+            try:
+                stdout, _ = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # A hung subshell of the registry traps TERM and outlives `bash -c`.
+                # wait(), not communicate(): a descendant that left the group would
+                # hold the pipes open forever.
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                raise
         ran = started.read_text().replace(str(answer), "ANSWER") if started.exists() else ""
-        return r.returncode, r.stdout, ran, answer.read_text() if answer.exists() else None
+        return proc.returncode, stdout, ran, answer.read_text() if answer.exists() else None
+
+    def test_a_timed_out_call_leaves_no_shell_behind(self):
+        # A hung registry subshell traps TERM; killing only `bash -c` left it running.
+        # The fixture beats 150 times, about 30 s, so a failing run leaves nothing for long.
+        body = ("( trap 'exit 143' TERM; i=0; while [ $i -lt 150 ]; do i=$((i+1)); "
+                'echo $i > "$BEAT.t" && mv "$BEAT.t" "$BEAT"; sleep 0.2; done )')
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                beat = Path(tempfile.mkdtemp(dir=self.root)) / "beat"
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.call(shell, body, timeout=3, BEAT=str(beat))
+                first = beat.read_text()
+                # Below 150: the call did not just wait for the fixture to finish.
+                self.assertIn(int(first), range(1, 150))
+                time.sleep(1)
+                self.assertEqual(beat.read_text(), first, "a shell of the call is still beating")
 
     def test_every_local_is_guarded(self):
         lines = local_lines()
