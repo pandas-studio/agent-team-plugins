@@ -51,6 +51,10 @@ the selection/log directory. For normal `<base>/<team>/debate-*`, pass both
 For a nonstandard parent that is not a valid team namespace, use
 `--log-dir='<absolute-parent>'`: auto/none return manual tails; strict tmux refuses.
 Never construct a different namespace from the PM's current tmux window.
+A team directory that is a link or fails the log directory check is refused
+(exit 2) before any viewer starts. A debate in a linked one is continued by its
+physical path, as above. If a discovery-only call is refused this way, the
+message names `<absolute-log-base>/<team>`: search that base.
 
 `auto` can fall back to manual tails; `tmux` requires a ready view and exits 2
 otherwise. A zero CLI exit is insufficient: inspect the returned status.

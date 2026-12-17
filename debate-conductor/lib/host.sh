@@ -509,9 +509,12 @@ debate_conductor_prepare_log_dir() {
   printf '%s\n' "$physical"
 }
 
-# debate_conductor_check_log_path PATH — the walk debate_conductor_prepare_log_dir
-# makes over the existing part of the absolute PATH, as spelled, and nothing
-# else: no directory is created and none is held to the log-directory rule.
+# debate_conductor_check_log_path PATH [TEAM] — the walk debate_conductor_prepare_log_dir
+# makes over the existing part of the absolute PATH, as spelled. No directory is
+# created. With TEAM, a validated team id, PATH is a log base and PATH/TEAM, if
+# it exists, must be a directory under the log-directory rule and not a link:
+# a context's log_dir is log_base/team, and debate.sh would write elsewhere.
+# The path set below is the base's either way.
 # For a caller that needs PATH's physical spelling before debate.sh sees it
 # (prepare-view.sh), so that a link through a directory others may write is
 # still seen. 0 when every existing link and directory passes, with
@@ -521,8 +524,9 @@ debate_conductor_prepare_log_dir() {
 # a newline keeps it. 2 when one is refused or the walk could not run.
 DEBATE_CONDUCTOR_LOG_PATH=""
 debate_conductor_check_log_path() {
-  local uid caller="" private_gid=-1 walk_dir walk_rest
+  local uid caller="" private_gid=-1 walk_dir walk_rest team_dir
   DEBATE_CONDUCTOR_LOG_PATH=""
+  case "$1" in *$'\n'*|*$'\r'*) echo 'debate-conductor: line breaks in log paths are unsupported' >&2; return 2 ;; esac
   case "$1" in /*) ;; *) echo 'debate-conductor: log path must be absolute' >&2; return 2 ;; esac
   debate_conductor_check_platform || return 2
   case "$_DEBATE_CONDUCTOR_OS" in Darwin|Linux) ;; *) echo 'debate-conductor: unsupported OS for log validation' >&2; return 2 ;; esac
@@ -540,5 +544,16 @@ debate_conductor_check_log_path() {
     DEBATE_CONDUCTOR_LOG_PATH="${walk_dir%/}/$walk_rest"
   else
     DEBATE_CONDUCTOR_LOG_PATH=$walk_dir
+  fi
+  [ -n "${2:-}" ] || return 0
+  team_dir="${DEBATE_CONDUCTOR_LOG_PATH%/}/$2"
+  if [ -L "$team_dir" ]; then
+    printf 'debate-conductor: team log directory is a link: %s (make it a real directory; continue a debate already in it by its physical path)\n' "$team_dir" >&2
+    return 2
+  elif [ -d "$team_dir" ]; then
+    _debate_conductor_check_log_entry "$team_dir" "$team_dir" "$uid" "$private_gid" "$caller" || return 2
+  elif [ -e "$team_dir" ]; then
+    printf 'debate-conductor: team log directory is not a directory: %q\n' "$team_dir" >&2
+    return 2
   fi
 }

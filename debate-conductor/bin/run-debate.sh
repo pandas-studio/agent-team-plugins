@@ -74,6 +74,10 @@ if [ -n "$CONTINUE" ]; then
   ARGS=(--continue-from "$CONTINUE" "$@")
 elif [ "$KIND" = log-dir ]; then
   view_error 'raw log-directory contexts are continuation-only'; exit 2
+elif [ -L "$LOG_DIR" ]; then
+  # Prepared before the link was made, or by a version that accepted one: the
+  # receipt would name the directory it leads to and be refused after the debate.
+  view_error 'the team log directory is a link; make it a real directory and prepare a fresh context'; exit 2
 fi
 if [ "$KIND" = team ]; then
   AGENT_TEAM=$(printf '%s' "$DATA" | jq -r .team) &&
