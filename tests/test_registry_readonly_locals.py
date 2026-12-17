@@ -112,11 +112,14 @@ class ReadonlyLocalTests(unittest.TestCase):
                  "ANSWER": str(answer), **env}) as proc:
             try:
                 stdout, _ = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            except BaseException:  # a timeout, or ^C: the group no longer gets the SIGINT
                 # A hung subshell of the registry traps TERM and outlives `bash -c`.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass  # gone; macOS says EPERM when only the unreaped leader is left
                 # wait(), not communicate(): a descendant that left the group would
                 # hold the pipes open forever.
-                os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
                 raise
         ran = started.read_text().replace(str(answer), "ANSWER") if started.exists() else ""
@@ -132,6 +135,7 @@ class ReadonlyLocalTests(unittest.TestCase):
                 beat = Path(tempfile.mkdtemp(dir=self.root)) / "beat"
                 with self.assertRaises(subprocess.TimeoutExpired):
                     self.call(shell, body, timeout=3, BEAT=str(beat))
+                time.sleep(0.2)  # call() waits for `bash -c` only; let a killed mv settle
                 first = beat.read_text()
                 # Below 150: the call did not just wait for the fixture to finish.
                 self.assertIn(int(first), range(1, 150))
