@@ -102,6 +102,8 @@ class ReadonlyLocalTests(unittest.TestCase):
                          "workspace_args": ["--w", "{cwd}"]},
             "stdin-log": {"command": reader, "args": [], "prompt_via": "stdin",
                           "log_args": ["--l", "{cli_log}"]},
+            "stdin-both": {"command": reader, "args": [], "prompt_via": "stdin",
+                           "workspace_args": ["--w", "{cwd}"], "log_args": ["--l", "{cli_log}"]},
         }, "roles": {}}))
 
     def call(self, shell, body, before=":", **env):
@@ -171,8 +173,8 @@ class ReadonlyLocalTests(unittest.TestCase):
             (CALLS["stdin"], BASELINE_STARTED["stdin"], None),
             ("REGISTRY_WORKSPACE=/ws registry_run stdin-ws hello", "reader<--w></ws>stdin=hello", None),
             ("REGISTRY_CLI_LOG=/cl registry_run stdin-log hello", "reader<--l></cl>stdin=hello", None),
-            ("REGISTRY_WORKSPACE=/ws REGISTRY_CLI_LOG=/cl registry_run stdin-ws hello",
-             "reader<--w></ws>stdin=hello", None),
+            ("REGISTRY_WORKSPACE=/ws REGISTRY_CLI_LOG=/cl registry_run stdin-both hello",
+             "reader<--l></cl><--w></ws>stdin=hello", None),
         )
         for shell in SHELLS:
             for before in ("set -u; IFS=", "set -u; readonly IFS="):
