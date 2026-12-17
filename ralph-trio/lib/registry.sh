@@ -70,8 +70,8 @@
 # prompt or answer path (#437). So every `local` is guarded: the call returns 3
 # and starts nothing, and bash names the variable on stderr. A name the call does
 # not use is no obstacle. A readonly IFS is not one either, and template elements
-# still arrive as written; only an empty one (`readonly IFS=`) fails with rc 3 on
-# bash 3.2.
+# still arrive as written; the exception is an empty IFS, readonly or not, with
+# which bash 3.2 joins the elements into one argument (#446).
 #
 # Built-in models: agy, codex, codex-plan, codex-write,
 # codex-no-memories, claude, claude-write ("claude"
