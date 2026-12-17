@@ -491,38 +491,89 @@ class SpelledLogPathTests(ViewFixture):
         result = self.cli("team-3pane.sh", "--view=none", "--team=t1", "--log-base=" + str(safe))
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_the_team_component_is_walked_but_not_resolved(self):
-        # A team directory that is a link: through a directory anybody may
-        # write it is refused; to a safe one it is accepted and log_dir stays
-        # log_base/team, which the view code requires.
-        base = self.root / "team base"
+    def refused(self, message, *args, **env):
+        """Preparing exits 2 with MESSAGE, before a viewer or a context exists."""
+        before = self.read_state()["calls"]
+        result = self.cli("team-3pane.sh", *args, **env)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(list(self.root.glob("debate-view-context.*")), [])
+        self.assertEqual(self.read_state()["calls"], before)
+
+    def test_a_team_directory_that_is_a_link_is_refused(self):
+        # log_dir is log_base/team, and debate.sh writes to the directory a
+        # link leads to: the debate ran and its receipt was refused (#445).
+        base = self.root / "team's log base"
         base.mkdir()
         open_dir = self.root / "open"
         open_dir.mkdir()
         open_dir.chmod(0o777)
-        (open_dir / "target").mkdir()
-        (base / "t1").symlink_to(open_dir / "target", target_is_directory=True)
-        safe = self.root / "safe team"
-        safe.mkdir()
-        (base / "t2").symlink_to(safe, target_is_directory=True)
-        for label, args, env in (
-            ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(base)), {}),
-            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": "t1"}),
-        ):
-            with self.subTest(option=label, team="t1"):
-                result = self.cli("team-3pane.sh", *args, **env)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertIn("unsafe log ancestor", result.stderr)
-        for label, args, env in (
-            ("--log-base", ("--view=none", "--team=t2", "--log-base=" + str(base)), {}),
-            ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": "t2"}),
-        ):
-            with self.subTest(option=label, team="t2"):
-                result = self.cli("team-3pane.sh", *args, **env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                ctx = json.loads(result.stdout)
-                self.assertEqual(ctx["log_base"], str(base.resolve()))
-                self.assertEqual(ctx["log_dir"], str(base.resolve() / "t2"))
+        for name, target in (("safe", self.root / "safe team"), ("open", open_dir / "target"),
+                             ("newline", self.root / "logs\n"), ("dangling", None)):
+            if target is not None:
+                target.mkdir()
+            (base / name).symlink_to(target or self.root / "nowhere", target_is_directory=True)
+            message = f"team log directory is a link: {base / name} ("
+            for label, args, env in (
+                ("--log-base", ("--view=tmux", "--team=" + name, "--log-base=" + str(base)), {}),
+                ("DEBATE_LOG_DIR", ("--view=tmux",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": name}),
+            ):
+                with self.subTest(option=label, target=name):
+                    self.refused(message, *args, **env)
+
+    def test_an_existing_team_directory_is_held_to_the_log_directory_rule(self):
+        base = self.root / "base"
+        base.mkdir()
+        (base / "sticky").mkdir()
+        (base / "sticky").chmod(0o1777)
+        (base / "file").write_text("")
+        for name, message in (("sticky", "unsafe team log directory"),
+                              ("file", "team log directory is not a directory")):
+            for label, args, env in (
+                ("--log-base", ("--view=tmux", "--team=" + name, "--log-base=" + str(base)), {}),
+                ("DEBATE_LOG_DIR", ("--view=tmux",), {"DEBATE_LOG_DIR": str(base), "AGENT_TEAM": name}),
+            ):
+                with self.subTest(option=label, team=name):
+                    self.refused(message, *args, **env)
+
+    def test_a_line_break_in_the_given_path_is_refused(self):
+        # The directory such a link leads to has an ordinary name, so only the
+        # spelling shows the line break.
+        logs = self.root / "logs"
+        logs.mkdir()
+        for name, char in (("LF", "\n"), ("CR", "\r")):
+            link = self.root / ("link" + char)
+            link.symlink_to(logs, target_is_directory=True)
+            for label, args, env in (
+                ("DEBATE_LOG_DIR", ("--view=none",), {"DEBATE_LOG_DIR": str(link)}),
+                ("--log-base", ("--view=none", "--team=t1", "--log-base=" + str(link)), {}),
+                ("--log-dir", ("--view=none", "--log-dir=" + str(link)), {}),
+            ):
+                with self.subTest(option=label, char=name):
+                    self.refused("line breaks in log paths are unsupported", *args, **env)
+
+    def test_missing_components_after_a_link_and_before_dot_dot(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        (self.root / "link").symlink_to(logs, target_is_directory=True)
+        ctx = self.prepare("--view=none", "--team=t1", f"--log-base={self.root}/link/new/base")
+        self.assertEqual(ctx["log_base"], str(logs / "new/base"))
+        self.assertEqual(ctx["log_dir"], str(logs / "new/base/t1"))
+        self.assertEqual(list(logs.iterdir()), [])
+        result = self.cli("team-3pane.sh", "--view=none", "--team=t1", f"--log-base={self.root}/missing/../logs")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('".." follows', result.stderr)
+
+    def test_workflow_says_where_to_search_when_discovery_is_refused(self):
+        # The continue skills of all three hosts find the base with a
+        # preparation call for the current team, which a linked one refuses.
+        text = " ".join((self.plugin / "lib/view-workflow.md").read_text().split())
+        self.assertIn("A team directory that is a link or fails the log directory check is refused (exit 2)", text)
+        self.assertIn("the message names `<absolute-log-base>/<team>`: search that base.", text)
+        for host in ("claude", "codex", "agy"):
+            skill = (self.plugin / f"{host}-skills/continue/SKILL.md").read_text()
+            self.assertIn("lib/view-workflow.md", skill)
 
     def test_a_link_to_a_name_ending_in_a_newline_is_not_read_as_its_sibling(self):
         # `$(cd && pwd -P)` drops a trailing newline: the link to "logs<LF>"
@@ -568,7 +619,7 @@ else:
     target = pathlib.Path(os.environ["DEBATE_LOG_DIR"]) / os.environ["AGENT_TEAM"] / "debate-fixture"
 target.mkdir(parents=True, exist_ok=True)
 pathlib.Path(os.environ["DEBATE_RECEIPT"]).write_text(json.dumps(dict(
-    schema_version=1, debate_dir=str(target), last_round=1, critic_round=None, critic_file=None)))
+    schema_version=1, debate_dir=str(target.resolve()), last_round=1, critic_round=None, critic_file=None)))
 pathlib.Path(os.environ["DEBATE_RECEIPT"]).chmod(0o600)
 ''')
         engine.chmod(0o755)
@@ -685,6 +736,47 @@ pathlib.Path(os.environ["DEBATE_RECEIPT"]).chmod(0o600)
         result = self.run_context(ctx, "--continue-from", str(target), "--", "topic")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.run_context(ctx, "--read-receipt").returncode, 0)
+
+    def test_a_team_directory_linked_after_preparation_is_not_dispatched(self):
+        # Also what a context prepared by a version that accepted the link
+        # looks like. The receipt would be refused after the debate (#445).
+        ctx = self.prepare()
+        team = Path(ctx["log_dir"])
+        team.parent.mkdir(parents=True)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        team.symlink_to(elsewhere, target_is_directory=True)
+        result = self.run_context(ctx, "--", "topic")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("team log directory is a link", result.stderr)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(Path(ctx["context_file"]).with_name("dispatch.started").exists())
+
+    def test_a_debate_in_a_linked_team_directory_continues_by_its_physical_path(self):
+        archive = self.root / "archive"
+        target = archive / "t2" / "debate-existing"
+        target.mkdir(parents=True)
+        base = self.root / "base"
+        base.mkdir()
+        (base / "t1").symlink_to(archive / "t2", target_is_directory=True)
+        for args in (("--team=t2", "--log-base=" + str(archive)), ("--log-dir=" + str(archive / "t2"),)):
+            with self.subTest(args=args):
+                ctx = self.prepare("--view=none", *args)
+                result = self.run_context(ctx, "--continue-from", str(base / "t1" / target.name), "--", "topic")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = self.run_context(ctx, "--read-receipt")
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_linked_log_base_runs_and_its_receipt_is_read(self):
+        logs = self.root / "real logs"
+        logs.mkdir()
+        (self.root / "linked").symlink_to(logs, target_is_directory=True)
+        ctx = self.prepare("--view=none", "--team=t1", "--log-base=" + str(self.root / "linked"))
+        self.assertEqual(ctx["log_dir"], str(logs / "t1"))
+        result = self.run_context(ctx, "--", "topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_context(ctx, "--read-receipt")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_failed_help_and_interrupted_dispatch_never_produce_success(self):
         for args, env in ((("--help",), {}), (("topic",), {"ENGINE_RC": "7"})):

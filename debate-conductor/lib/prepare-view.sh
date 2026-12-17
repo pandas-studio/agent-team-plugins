@@ -49,19 +49,15 @@ else
     agent_team_validate_id "$TEAM_OPT" team || exit 2
     TEAM=$TEAM_OPT
     case "$BASE_OPT" in /*) ;; *) view_error '--log-base must be absolute'; exit 2 ;; esac
-    debate_conductor_check_log_path "$BASE_OPT" || exit 2
+    debate_conductor_check_log_path "$BASE_OPT" "$TEAM" || exit 2
     BASE=$DEBATE_CONDUCTOR_LOG_PATH
   else
     TEAM=$(agent_team_detect_team) || exit 2
     BASE=${DEBATE_LOG_DIR:-$PWD/.debate-conductor/log}
     case "$BASE" in /*) ;; *) BASE="$PWD/$BASE" ;; esac
-    debate_conductor_check_log_path "$BASE" || exit 2
+    debate_conductor_check_log_path "$BASE" "$TEAM" || exit 2
     BASE=$DEBATE_CONDUCTOR_LOG_PATH
   fi
-  # The team directory is walked too, so a link there through a directory
-  # others may write is refused before any viewer starts. It is not resolved:
-  # the view code takes log_dir to be exactly log_base/team.
-  debate_conductor_check_log_path "${BASE%/}/$TEAM" || exit 2
   LOG_DIR="${BASE%/}/$TEAM"
 fi
 # Context path strings must survive JSON -> shell -> receipt without loss.
