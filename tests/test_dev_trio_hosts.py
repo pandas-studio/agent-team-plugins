@@ -1562,7 +1562,8 @@ date() { echo 99; return 1; }; printf 'failed-read=[%s]\n' "$(run_clock)"
     # empty IFS, readonly or not (#446, #450). A script that sources these
     # libraries may hold any IFS; each list must still reach its consumer as
     # separate words. The probes print a count and one element per line, so
-    # they never use the form under test themselves.
+    # they never use the form under test themselves. The values hold a 3 and a
+    # space, so IFS=3 and the default IFS would show any unquoted expansion.
     IFS_CASES = ("unset IFS", "IFS=", "readonly IFS=", "IFS=3")
 
     def ifs_shells(self):
@@ -1572,17 +1573,17 @@ date() { echo 99; return 1; }; printf 'failed-read=[%s]\n' "$(run_clock)"
         result = subprocess.run(
             [shell, "-c", f"set -u; {before}\n{script}"], env=self.env | dict(P=str(self.plugin)),
             text=True, capture_output=True, timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
         return result.stdout
 
     def test_permission_denied_keeps_each_id_and_target_under_any_ifs(self):
         script = r"""
 . "$P/lib/review-result.sh"
-review_result_permission_denied '{"error":"x"}' id1 id2 -- t1 "t 2" | jq -c '[.conversation_ids, .denied]'
+review_result_permission_denied '{"error":"x"}' id1 i3d -- t1 "t 3" | jq -c '[.conversation_ids, .denied]'
 review_result_permission_denied '{"error":"x"}' -- | jq -c '[.conversation_ids, .denied]'
 review_result_permission_denied '{"error":"x"}' | jq -c '[.conversation_ids, .denied]'
 """
-        want = '[["id1","id2"],["t1","t 2"]]\n[[],[]]\n[[],[]]\n'
+        want = '[["id1","i3d"],["t1","t 3"]]\n[[],[]]\n[[],[]]\n'
         for shell in self.ifs_shells():
             for before in self.IFS_CASES:
                 with self.subTest(shell=shell, before=before):
@@ -1622,10 +1623,10 @@ unset RUN_MODEL_STARTED
 manifest_is_nested() { return 1; }
 runstate_begin() { shift 14; printf 'extra %s\n' "$#"; for a in "$@"; do printf '<%s>\n' "$a"; done; }
 LOG=/l RUN_TAG=ask-reviewer TS=t TEAM=team PM_HOST=claude FINAL=/f
-run_begin_metadata reviewer default reviewer codex native result_path=p "input=q r"
+run_begin_metadata reviewer default reviewer codex native result_path=p3 "input=q 3"
 run_begin_metadata reviewer default reviewer codex native
 """
-        want = "extra 2\n<result_path=p>\n<input=q r>\nextra 0\n"
+        want = "extra 2\n<result_path=p3>\n<input=q 3>\nextra 0\n"
         for shell in self.ifs_shells():
             for before in self.IFS_CASES:
                 with self.subTest(shell=shell, before=before):
