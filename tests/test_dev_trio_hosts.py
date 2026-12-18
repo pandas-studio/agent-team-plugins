@@ -1558,6 +1558,79 @@ date() { echo 99; return 1; }; printf 'failed-read=[%s]\n' "$(run_clock)"
             "failed-read=[]",
         ])
 
+    # bash 3.2 turns ${a[@]+"${a[@]}"} and ${1+"$@"} into one word under an
+    # empty IFS, readonly or not (#446, #450). A script that sources these
+    # libraries may hold any IFS; each list must still reach its consumer as
+    # separate words. The probes print a count and one element per line, so
+    # they never use the form under test themselves.
+    IFS_CASES = ("unset IFS", "IFS=", "readonly IFS=", "IFS=3")
+
+    def ifs_shells(self):
+        return tuple(dict.fromkeys(s for s in ("/bin/bash", shutil.which("bash")) if s and os.path.exists(s)))
+
+    def run_under_ifs(self, shell, before, script):
+        result = subprocess.run(
+            [shell, "-c", f"set -u; {before}\n{script}"], env=self.env | dict(P=str(self.plugin)),
+            text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_permission_denied_keeps_each_id_and_target_under_any_ifs(self):
+        script = r"""
+. "$P/lib/review-result.sh"
+review_result_permission_denied '{"error":"x"}' id1 id2 -- t1 "t 2" | jq -c '[.conversation_ids, .denied]'
+review_result_permission_denied '{"error":"x"}' -- | jq -c '[.conversation_ids, .denied]'
+review_result_permission_denied '{"error":"x"}' | jq -c '[.conversation_ids, .denied]'
+"""
+        want = '[["id1","id2"],["t1","t 2"]]\n[[],[]]\n[[],[]]\n'
+        for shell in self.ifs_shells():
+            for before in self.IFS_CASES:
+                with self.subTest(shell=shell, before=before):
+                    self.assertEqual(self.run_under_ifs(shell, before, script), want)
+
+    def test_run_timing_and_cleanup_pass_each_value_under_any_ifs(self):
+        script = r"""
+. "$P/lib/run-lifecycle.sh"
+date() { echo 20; }
+runstate_published() { return 1; }
+runstate_complete() { printf 'complete %s\n' "$#"; for a in "$@"; do printf '<%s>\n' "$a"; done; }
+run_cleanup_files() { :; }
+manifest_cleanup() { :; }
+RUNSTATE_LOG=/l
+show() {
+  printf 'timing %s\n' "${#RUN_TIMING[@]}"
+  if [ "${#RUN_TIMING[@]}" -gt 0 ]; then for a in "${RUN_TIMING[@]}"; do printf '<%s>\n' "$a"; done; fi
+}
+RUN_T0=10 RUN_MODEL_STARTED=1 RUN_MODEL_T0=13 RUN_MODEL_RETURNED=1 RUN_MODEL_T1=18
+run_timing; show
+(exit 4); run_cleanup
+unset RUN_MODEL_STARTED
+(exit 5); run_cleanup
+"""
+        want = ("timing 3\n<pre_model_s=3>\n<model_s=5>\n<post_model_s=2>\n"
+                "complete 6\n</l>\n<exit_code=4>\n<reason=aborted>\n"
+                "<pre_model_s=3>\n<model_s=5>\n<post_model_s=2>\n"
+                "complete 3\n</l>\n<exit_code=5>\n<reason=aborted>\n")
+        for shell in self.ifs_shells():
+            for before in self.IFS_CASES:
+                with self.subTest(shell=shell, before=before):
+                    self.assertEqual(self.run_under_ifs(shell, before, script), want)
+
+    def test_run_begin_metadata_passes_each_caller_argument_under_any_ifs(self):
+        script = r"""
+. "$P/lib/run-lifecycle.sh"
+manifest_is_nested() { return 1; }
+runstate_begin() { shift 14; printf 'extra %s\n' "$#"; for a in "$@"; do printf '<%s>\n' "$a"; done; }
+LOG=/l RUN_TAG=ask-reviewer TS=t TEAM=team PM_HOST=claude FINAL=/f
+run_begin_metadata reviewer default reviewer codex native result_path=p "input=q r"
+run_begin_metadata reviewer default reviewer codex native
+"""
+        want = "extra 2\n<result_path=p>\n<input=q r>\nextra 0\n"
+        for shell in self.ifs_shells():
+            for before in self.IFS_CASES:
+                with self.subTest(shell=shell, before=before):
+                    self.assertEqual(self.run_under_ifs(shell, before, script), want)
+
     def test_exit_trap_publishes_a_completion_without_a_clock(self):
         # The EXIT trap is where a failed clock would cost the most: an error
         # there ends the trap before the completion is published. Only the

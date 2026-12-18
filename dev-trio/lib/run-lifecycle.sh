@@ -129,9 +129,10 @@ _run_count() {
 #                 to now while it is still running
 #   post_model_s  the end reading to now, once the call returned
 # A value whose readings are missing or are not numbers is left out, and
-# runstate_complete publishes it as null. Expand the result as
-# ${RUN_TIMING[@]+"${RUN_TIMING[@]}"}, the form that survives `set -u` on
-# Bash 3.2 when the array is empty.
+# runstate_complete publishes it as null. Expand the result as "${RUN_TIMING[@]}"
+# behind a ${#RUN_TIMING[@]} check: Bash 3.2 under `set -u` refuses that
+# expansion of an empty array, and the ${RUN_TIMING[@]+...} form that it does
+# accept joins the values into one word when the caller's IFS is empty (#450).
 run_timing() {
   local now t0="${RUN_T0:-}" m0="${RUN_MODEL_T0:-}" m1="${RUN_MODEL_T1:-}"
   RUN_TIMING=()
@@ -152,7 +153,7 @@ run_timing() {
   fi
   return 0
 }
-_run_add_timing() { RUN_TIMING=(${RUN_TIMING[@]+"${RUN_TIMING[@]}"} "$1"); }
+_run_add_timing() { RUN_TIMING+=("$1"); }
 
 # run_cleanup — best-effort; the EXIT trap. Its first command captures the
 # status the shell is exiting with. The completion backstop runs first: a run
@@ -168,8 +169,13 @@ run_cleanup() {
   _cleanup_rc=$?
   if [ -n "$RUNSTATE_LOG" ] && ! runstate_published "$RUNSTATE_LOG" 2>/dev/null; then
     run_timing
-    runstate_complete "$RUNSTATE_LOG" exit_code="$_cleanup_rc" reason=aborted \
-      ${RUN_TIMING[@]+"${RUN_TIMING[@]}"} 2>/dev/null || true
+    if [ "${#RUN_TIMING[@]}" -gt 0 ]; then
+      runstate_complete "$RUNSTATE_LOG" exit_code="$_cleanup_rc" reason=aborted \
+        "${RUN_TIMING[@]}" 2>/dev/null || true
+    else
+      runstate_complete "$RUNSTATE_LOG" exit_code="$_cleanup_rc" reason=aborted \
+        2>/dev/null || true
+    fi
   fi
   run_cleanup_files
   [ -z "${AGY_CLI_LOG_TMPDIR:-}" ] || rm -rf "$AGY_CLI_LOG_TMPDIR" 2>/dev/null || true
@@ -262,7 +268,7 @@ run_begin_metadata() {
        variant="$variant" team="$TEAM" run_stem="$channel-$TS" \
        started_display="$TS" pid="$$" role="$role" model="$model" \
        pm_host="$PM_HOST" final_path="$FINAL" final_source="$final_source" \
-       nested="$nested" ${1+"$@"}; then
+       nested="$nested" "$@"; then
     RUNSTATE_LOG="$LOG"
   else
     echo "[$RUN_TAG] run metadata unavailable; the dashboard will show this run as legacy" >&2

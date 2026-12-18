@@ -204,8 +204,8 @@ review_result_permission_denied() {
     if [ "$in_targets" -eq 1 ]; then targets+=("$arg"); else ids+=("$arg"); fi
   done
   printf '%s\n' "$parsed" | jq -c \
-    --argjson ids "$(printf '%s\n' ${ids[@]+"${ids[@]}"} | jq -Rsc 'split("\n") | map(select(length > 0))')" \
-    --argjson denied "$(printf '%s\n' ${targets[@]+"${targets[@]}"} | jq -Rsc 'split("\n") | map(select(length > 0))')" '
+    --argjson ids "$(if [ "${#ids[@]}" -gt 0 ]; then printf '%s\n' "${ids[@]}"; fi | jq -Rsc 'split("\n") | map(select(length > 0))')" \
+    --argjson denied "$(if [ "${#targets[@]}" -gt 0 ]; then printf '%s\n' "${targets[@]}"; fi | jq -Rsc 'split("\n") | map(select(length > 0))')" '
     .status = "permission-denied" | .exit_code = 3 | .invocation_rc = 0 |
     .verdict = null | .verdict_line = null |
     .findings = {blocker: null, major: null, minor: null} |
