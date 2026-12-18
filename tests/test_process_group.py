@@ -1,0 +1,244 @@
+"""tests/process_group.py, and the rule that test modules end their children through it (#453)."""
+
+import ast
+import os
+from pathlib import Path
+import platform
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
+TESTS = Path(__file__).resolve().parent
+
+# A shell that outlived both `bash -c`'s death and SIGTERM in #451: it ignores TERM, so
+# only a SIGKILL of the whole group stops it. It beats 150 times, about 30 s, so a
+# failing run leaves nothing for long.
+HEARTBEAT = ("( trap '' TERM; i=0; while [ $i -lt 150 ]; do i=$((i+1)); "
+             'echo $i > "$BEAT.t" && mv "$BEAT.t" "$BEAT"; sleep 0.2; done ) &\n')
+
+# A descendant in a session of its own keeps the call's stdout and stderr open for 15 s.
+# A group kill does not reach it, so only a cleanup that does not drain the pipes returns
+# before it exits. It marks $HELD once it has left the group.
+HOLDER = (shlex.quote(sys.executable) + " -c " + shlex.quote(
+    "import os, time; os.setsid(); open(os.environ['HELD'], 'w').close(); time.sleep(15)")
+    + " &\n")
+
+# Every `os.killpg` in tests/**/*.py outside process_group.py, by (file, enclosing
+# function): each sends the signal a test is about, already ignores both errors, or
+# kills tmux viewers that are not the test's children. A child that a test merely has to
+# get rid of is ended through process_group.
+KILLPG_ALLOWED = {
+    ("process_group.py", "_kill"): 1,
+    # The signal under test, sent while the child is held and not yet reaped.
+    ("test_debate_answers.py", "test_cancellation_removes_native_capture_without_publishing_it"): 1,
+    ("test_debate_conductor_hosts.py", "test_killed_run_leaves_a_start_with_no_end_and_the_round_reruns"): 1,
+    ("test_dev_trio_hosts.py", "test_research_denial_snapshot_is_removed_on_term"): 1,
+    ("test_dev_trio_hosts.py", "test_pr_context_group_signal_ends_the_script_and_gh"): 1,
+    ("test_research_diagnostics.py", "run_helper"): 1,
+    # Already ignores ProcessLookupError and PermissionError.
+    ("test_here_layout.py", "kill_group"): 1,
+    ("test_debate_viewer_controls.py", "end_viewer"): 1,
+    # Viewers in tmux panes, not children of the test: tmux or init reaps them.
+    ("test_debate_views.py", "stop_server"): 1,
+    # This module's own checks of os.killpg.
+    ("test_process_group.py", "test_a_killpg_error_is_ignored_and_the_original_exception_escapes"): 1,
+    ("test_process_group.py", "test_end_reaps_an_exited_leader_quietly"): 1,
+}
+
+
+def killpg_references():
+    """{(file, enclosing function): count} of `os.killpg` references in tests/**/*.py."""
+    found = {}
+    for path in sorted(TESTS.rglob("*.py")):
+        tree = ast.parse(path.read_text(), str(path))
+
+        def visit(node, function):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function = node.name
+            if (isinstance(node, ast.Attribute) and node.attr == "killpg"
+                    and isinstance(node.value, ast.Name) and node.value.id == "os"):
+                key = (str(path.relative_to(TESTS)), function)
+                found[key] = found.get(key, 0) + 1
+            for child in ast.iter_child_nodes(node):
+                visit(child, function)
+
+        visit(tree, None)
+    return found
+
+
+class ProcessGroupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.beat, self.held = self.root / "beat", self.root / "held"
+
+    def start(self, script, stdin=subprocess.DEVNULL, leader_waits=True):
+        proc = subprocess.Popen(
+            ["/bin/bash", "-c", script + ("wait\n" if leader_waits else "")], stdin=stdin,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+            env=dict(os.environ, BEAT=str(self.beat), HELD=str(self.held)))
+        self.addCleanup(process_group.end, proc)
+        return proc
+
+    def await_path(self, path, what):
+        deadline = time.monotonic() + 10
+        while not path.exists():
+            self.assertLess(time.monotonic(), deadline, what)
+            time.sleep(0.05)
+
+    def await_beat(self):
+        self.await_path(self.beat, "the heartbeat never started")
+
+    def await_exit_unreaped(self, proc):
+        """Until proc is a zombie: exited, and not reaped, since nothing waited for it."""
+        deadline = time.monotonic() + 10
+        while subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)], capture_output=True,
+                             text=True).stdout.strip()[:1] != "Z":
+            self.assertLess(time.monotonic(), deadline, "the leader did not exit")
+            time.sleep(0.05)
+        self.assertIsNone(proc.returncode)
+
+    def assert_beat_stopped(self):
+        time.sleep(0.2)  # a killed mv may still have settled the last beat
+        first = self.beat.read_text()
+        # Below 150: the call did not just wait for the heartbeat to finish.
+        self.assertIn(int(first), range(1, 150))
+        time.sleep(1)
+        self.assertEqual(self.beat.read_text(), first, "a process of the group is still beating")
+
+    def test_a_timeout_kills_the_whole_group(self):
+        proc = self.start(HEARTBEAT)
+        self.await_beat()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process_group.communicate(proc, timeout=3)
+        self.assertIsNotNone(proc.returncode)
+        self.assert_beat_stopped()
+        proc.stdout.close()
+        proc.stderr.close()
+
+    def test_a_timeout_returns_while_a_process_outside_the_group_holds_the_pipes(self):
+        proc = self.start(HEARTBEAT + HOLDER)
+        self.await_beat()
+        self.await_path(self.held, "the pipe holder never left the group")
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process_group.communicate(proc, timeout=3)
+        self.assertLess(time.monotonic() - started, 10, "the cleanup waited for the pipes")
+        self.assert_beat_stopped()
+        proc.stdout.close()
+        proc.stderr.close()
+
+    def test_wait_kills_the_whole_group_with_stdin_still_open(self):
+        proc = self.start(HEARTBEAT, stdin=subprocess.PIPE)
+        self.await_beat()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process_group.wait(proc, timeout=3)
+        self.assertIsNotNone(proc.returncode)
+        self.assertFalse(proc.stdin.closed)
+        self.assert_beat_stopped()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            stream.close()
+
+    def test_an_interrupt_kills_the_whole_group_and_escapes(self):
+        # Only the exception path: a child in its own session gets no terminal SIGINT,
+        # so the ^C reaches the test process alone, as here.
+        for name in ("communicate", "wait"):
+            with self.subTest(name):
+                self.beat.unlink(missing_ok=True)
+                proc = self.start(HEARTBEAT)
+                self.await_beat()
+                real_wait = proc.wait
+                calls = []
+
+                def interrupted(*args, **kwargs):
+                    calls.append(args)
+                    if len(calls) == 1:
+                        raise KeyboardInterrupt
+                    return real_wait()
+
+                with mock.patch.object(proc, name, side_effect=interrupted):
+                    with self.assertRaises(KeyboardInterrupt):
+                        getattr(process_group, name)(proc)
+                self.assertIsNotNone(proc.returncode)
+                self.assert_beat_stopped()
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def test_a_killpg_error_is_ignored_and_the_original_exception_escapes(self):
+        real_killpg = os.killpg
+        for error in (PermissionError, ProcessLookupError):
+            with self.subTest(error.__name__):
+                proc = self.start("sleep 30 &\n")
+
+                def failing(pid, sig):
+                    real_killpg(pid, sig)  # the group still goes, so the test cannot hang
+                    raise error
+
+                with mock.patch.object(process_group.os, "killpg", side_effect=failing) as sent:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        process_group.communicate(proc, timeout=0.5)
+                sent.assert_called_once_with(proc.pid, signal.SIGKILL)
+                self.assertEqual(proc.returncode, -signal.SIGKILL)
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def test_end_kills_what_an_exited_leader_left_behind(self):
+        # The leader's pid, so the group id, stays reserved until it is reaped: end() must
+        # not poll() it first, or the heartbeat it left would keep going.
+        proc = self.start(HEARTBEAT, leader_waits=False)
+        self.await_beat()
+        self.await_exit_unreaped(proc)
+        process_group.end(proc)
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(proc.stdout.closed and proc.stderr.closed)
+        self.assert_beat_stopped()
+
+    def test_an_error_after_the_child_is_reaped_escapes_without_a_signal(self):
+        # communicate() reaps the child before it decodes the output.
+        proc = subprocess.Popen(["printf", "\\377"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, encoding="utf-8", start_new_session=True)
+        with mock.patch.object(process_group.os, "killpg") as sent:
+            with self.assertRaises(UnicodeDecodeError):
+                process_group.communicate(proc, timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        sent.assert_not_called()
+        proc.stdout.close()
+
+    def test_end_signals_nothing_once_the_child_is_reaped(self):
+        proc = subprocess.Popen(["true"], start_new_session=True)
+        proc.wait()
+        with mock.patch.object(process_group.os, "killpg") as sent:
+            process_group.end(proc)
+        sent.assert_not_called()
+
+    def test_end_reaps_an_exited_leader_quietly(self):
+        # macOS answers EPERM for killpg on a group whose only member is the exited,
+        # unreaped leader (#452); Linux succeeds. end() must take both.
+        proc = subprocess.Popen(["true"], start_new_session=True)
+        self.addCleanup(process_group.end, proc)
+        self.await_exit_unreaped(proc)
+        try:
+            os.killpg(proc.pid, 0)
+            eperm = False
+        except PermissionError:
+            eperm = True
+        process_group.end(proc)
+        self.assertEqual(proc.returncode, 0)
+        if platform.system() == "Darwin" and not eperm:
+            self.skipTest("this macOS did not answer EPERM for a group of one zombie")
+
+    def test_test_modules_end_their_children_through_process_group(self):
+        self.assertEqual(killpg_references(), KILLPG_ALLOWED)
+
+
+if __name__ == "__main__":
+    unittest.main()

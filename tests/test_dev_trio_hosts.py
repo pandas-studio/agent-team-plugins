@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 import git_isolation
+import process_group
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dev-trio"
 REVIEW = "## Verdict\nSHIP — inspected fixture\n\n## Findings\n### Blocker\n- none\n"
@@ -1249,9 +1250,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
             self.assertEqual(list(temporary.glob("ask-researcher-frozen.*")), [])
             self.assertEqual(list(logdir.glob("ask-researcher-frozen.*")), [])
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate(timeout=5)
+            process_group.end(process)
 
     def fenced(self, prompt, tag):
         """The exact text a wrapper placed between its own <tag> fences."""

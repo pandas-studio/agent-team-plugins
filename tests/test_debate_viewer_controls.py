@@ -11,6 +11,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 if __package__:
     from .test_debate_views import ViewFixture
 else:
@@ -178,16 +181,14 @@ os.execv({real!r},[{real!r},*sys.argv[1:]])
                 script.write_text(modified)
                 environment = self.env | dict(TMUX='', TMUX_PANE='', AGENT_TEAM=team,
                                                DEBATE_LOG_DIR=str(log_base), VIEWER_TEST_PIDS=str(children))
-                process = subprocess.Popen(['/bin/bash', str(script), 'gen'], cwd=self.workspace,
-                                           env=environment, stdin=subprocess.DEVNULL, text=True,
-                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           start_new_session=True)
-                try:
-                    _, stderr = process.communicate(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)  # private test session only
-                    process.communicate(timeout=5)
-                    self.fail('viewer did not finish startup-signal cleanup')
+                with subprocess.Popen(['/bin/bash', str(script), 'gen'], cwd=self.workspace,
+                                      env=environment, stdin=subprocess.DEVNULL, text=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      start_new_session=True) as process:
+                    try:
+                        _, stderr = process_group.communicate(process, timeout=10)
+                    except subprocess.TimeoutExpired:
+                        self.fail('viewer did not finish startup-signal cleanup')
                 self.assertEqual(process.returncode, 143, stderr)
                 pids = children.read_text().splitlines()
                 self.assertEqual(len(pids), 2)
