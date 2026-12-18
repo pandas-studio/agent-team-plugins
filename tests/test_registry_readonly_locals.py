@@ -126,9 +126,10 @@ class ReadonlyLocalTests(unittest.TestCase):
         return proc.returncode, stdout, ran, answer.read_text() if answer.exists() else None
 
     def test_a_timed_out_call_leaves_no_shell_behind(self):
-        # A hung registry subshell traps TERM; killing only `bash -c` left it running.
-        # The fixture beats 150 times, about 30 s, so a failing run leaves nothing for long.
-        body = ("( trap 'exit 143' TERM; i=0; while [ $i -lt 150 ]; do i=$((i+1)); "
+        # A hung registry subshell outlived both `bash -c`'s death and SIGTERM, so the
+        # fixture ignores TERM: only a SIGKILL of the whole group stops it. It beats
+        # 150 times, about 30 s, so a failing run leaves nothing for long.
+        body = ("( trap '' TERM; i=0; while [ $i -lt 150 ]; do i=$((i+1)); "
                 'echo $i > "$BEAT.t" && mv "$BEAT.t" "$BEAT"; sleep 0.2; done )')
         for shell in SHELLS:
             with self.subTest(shell=shell):
