@@ -69,9 +69,8 @@
 # `local` fail, and going on would work with the caller's value: another model,
 # prompt or answer path (#437). So every `local` is guarded: the call returns 3
 # and starts nothing, and bash names the variable on stderr. A name the call does
-# not use is no obstacle. A readonly IFS is not one either, and template elements
-# still arrive as written; the exception is an empty IFS, readonly or not, with
-# which bash 3.2 joins the elements into one argument (#446).
+# not use is no obstacle. A readonly IFS is not one either, nor an empty one, and
+# template elements still arrive as written (#446).
 #
 # Built-in models: agy, codex, codex-plan, codex-write,
 # codex-no-memories, claude, claude-write ("claude"
@@ -845,9 +844,11 @@ _registry_run_as() {
       ;;
   esac
   # Elements arrive NUL-delimited, so one holding a newline stays one (#130).
-  # A template may be empty (a stdin CLI with no arguments): every expansion
-  # below is ${a[@]+"${a[@]}"}, since bash 3.2 under set -u calls an empty
-  # "${a[@]}" unbound.
+  # A template may be empty (a stdin CLI with no arguments), and bash 3.2 under
+  # set -u calls an empty "${a[@]}" unbound. So every "${tmpl[@]}" below sits
+  # behind a length check, and argv starts with the command, so it is never
+  # empty. Not ${a[@]+"${a[@]}"}: under a caller's empty IFS, bash 3.2 expands
+  # that to one word, all elements joined (#446).
   # An array local is declared and emptied in two steps: `local x=()` crashes
   # bash 3.2 and 4.4 when the caller has a readonly x, before any `||` (#437).
   # `read` without a name keeps an element's leading and trailing whitespace
@@ -870,9 +871,11 @@ _registry_run_as() {
   # cleared first, so an empty template cannot leave a caller's value there.
   if [ "$1" = native ]; then
     a=""
-    for a in ${tmpl[@]+"${tmpl[@]}"}; do
-      [ "$a" != "{final}" ] || break
-    done
+    if [ "${#tmpl[@]}" -gt 0 ]; then
+      for a in "${tmpl[@]}"; do
+        [ "$a" != "{final}" ] || break
+      done
+    fi
     if [ "${a-}" != "{final}" ]; then
       printf "registry: model '%s' has no final_args template with {final}, so it cannot capture its final natively (its definition has none, or the models config changed after this run chose native capture); nothing was started\n" "$id" >&2
       return 3
@@ -884,9 +887,11 @@ _registry_run_as() {
   # prefixes are added: {prompt} in workspace_args or log_args is not delivery.
   if [ "$via" = argv ]; then
     local has_prompt=0 || return 3
-    for a in ${tmpl[@]+"${tmpl[@]}"}; do
-      [ "$a" != "{prompt}" ] || has_prompt=1
-    done
+    if [ "${#tmpl[@]}" -gt 0 ]; then
+      for a in "${tmpl[@]}"; do
+        [ "$a" != "{prompt}" ] || has_prompt=1
+      done
+    fi
     if [ "$has_prompt" = 0 ]; then
       printf "registry: model '%s' takes its prompt as an argument (prompt_via \"argv\") but its %s template has no {prompt}, so the CLI would never see the prompt; nothing was started\n" "$id" "$field" >&2
       return 3
@@ -899,7 +904,9 @@ _registry_run_as() {
     while read -r -d ''; do
       ws+=("$REPLY")
     done < <(_registry_model_array "$id" workspace_args)
-    [ "${#ws[@]}" -eq 0 ] || tmpl=("${ws[@]}" ${tmpl[@]+"${tmpl[@]}"})
+    if [ "${#ws[@]}" -gt 0 ]; then
+      if [ "${#tmpl[@]}" -gt 0 ]; then tmpl=("${ws[@]}" "${tmpl[@]}"); else tmpl=("${ws[@]}"); fi
+    fi
   fi
   if [ -n "$cli_log" ]; then
     local lg || return 3
@@ -907,19 +914,23 @@ _registry_run_as() {
     while read -r -d ''; do
       lg+=("$REPLY")
     done < <(_registry_model_array "$id" log_args)
-    [ "${#lg[@]}" -eq 0 ] || tmpl=("${lg[@]}" ${tmpl[@]+"${tmpl[@]}"})
+    if [ "${#lg[@]}" -gt 0 ]; then
+      if [ "${#tmpl[@]}" -gt 0 ]; then tmpl=("${lg[@]}" "${tmpl[@]}"); else tmpl=("${lg[@]}"); fi
+    fi
   fi
   local argv || return 3
-  argv=()
-  for a in ${tmpl[@]+"${tmpl[@]}"}; do
-    case "$a" in
-      "{prompt}")  argv+=("$prompt") ;;
-      "{final}")   argv+=("$final_file") ;;
-      "{cwd}")     argv+=("$workspace") ;;
-      "{cli_log}") argv+=("$cli_log") ;;
-      *)           argv+=("$a") ;;
-    esac
-  done
+  argv=("$bin")
+  if [ "${#tmpl[@]}" -gt 0 ]; then
+    for a in "${tmpl[@]}"; do
+      case "$a" in
+        "{prompt}")  argv+=("$prompt") ;;
+        "{final}")   argv+=("$final_file") ;;
+        "{cwd}")     argv+=("$workspace") ;;
+        "{cli_log}") argv+=("$cli_log") ;;
+        *)           argv+=("$a") ;;
+      esac
+    done
+  fi
   if [ "$via" = stdin ]; then
     # A here-string, not `printf | cli`: a pipeline writer would wait on a
     # child the CLI leaves holding stdin, and its SIGPIPE would need handling.
@@ -930,9 +941,9 @@ _registry_run_as() {
     _registry_pick_stdbuf
     _registry_launch_gate "$id" || return "$?"
     if [ -n "$_REGISTRY_STDBUF" ]; then
-      "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
+      "$_REGISTRY_STDBUF" -oL "${argv[@]}" <<< "$prompt"
     else
-      command -- "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
+      command -- "${argv[@]}" <<< "$prompt"
     fi
     return
   fi
@@ -948,9 +959,9 @@ _registry_run_as() {
   _registry_pick_stdbuf
   _registry_launch_gate "$id" || return "$?"
   if [ -n "$_REGISTRY_STDBUF" ]; then
-    "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"}
+    "$_REGISTRY_STDBUF" -oL "${argv[@]}"
   else
-    command -- "$bin" ${argv[@]+"${argv[@]}"}
+    command -- "${argv[@]}"
   fi
 }
 

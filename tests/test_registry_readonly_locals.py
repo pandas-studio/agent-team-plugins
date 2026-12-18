@@ -5,7 +5,8 @@ local of a registry function. `local` then fails, and a function that went on
 would work with the caller's value: another model, another prompt, another
 answer path. Every such call must return 3 and start nothing, unless the name
 plays no part in it. Readonly IFS is the exception: it is a common idiom, so
-the call must work, with every template element passed as written.
+the call must work, with every template element passed as written. An empty
+IFS, readonly or not, must work the same way (#446).
 
 The sweep runs on dev-trio's copy; test_vendored_copies.py holds the other
 three to the same bytes.
@@ -76,15 +77,17 @@ class ReadonlyLocalTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="registry-readonly-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for name in ("plain", "other", "native", "override"):
+        # `reader` prints its stdin whatever its arguments; the others only with none.
+        for name in ("plain", "other", "native", "override", "reader"):
             stub = self.root / name
             stub.write_text(
                 "#!/bin/sh\n"
                 f"{{ printf %s {name}; printf '<%s>' \"$@\"; }} >> \"$STARTED\"\n"
-                "[ \"$#\" -gt 0 ] || printf 'stdin=%s' \"$(cat)\" >> \"$STARTED\"\n"
+                + ("" if name == "reader" else "[ \"$#\" -gt 0 ] || ")
+                + "printf 'stdin=%s' \"$(cat)\" >> \"$STARTED\"\n"
                 + ('echo transcript; echo answer > "$2"\n' if name == "native" else "echo answer\n"))
             stub.chmod(0o755)
-        plain = str(self.root / "plain")
+        plain, reader = str(self.root / "plain"), str(self.root / "reader")
         self.odd = ["\t tab \n", " sp ", "", "a\nb\\c"]
         self.config = self.root / "models.json"
         self.config.write_text(json.dumps({"models": {
@@ -97,6 +100,12 @@ class ReadonlyLocalTests(unittest.TestCase):
             "odd": {"command": plain, "args": [*self.odd, "{prompt}"],
                     "workspace_args": [" w ", "{cwd}"], "log_args": ["\tl\n", "{cli_log}"]},
             "reply": {"command": plain, "env_command": "REPLY", "args": ["{prompt}"]},
+            "stdin-ws": {"command": reader, "args": [], "prompt_via": "stdin",
+                         "workspace_args": ["--w", "{cwd}"]},
+            "stdin-log": {"command": reader, "args": [], "prompt_via": "stdin",
+                          "log_args": ["--l", "{cli_log}"]},
+            "stdin-both": {"command": reader, "args": [], "prompt_via": "stdin",
+                           "workspace_args": ["--w", "{cwd}"], "log_args": ["--l", "{cli_log}"]},
         }, "roles": {}}))
 
     def call(self, shell, body, before=":", *, timeout=60, **env):
@@ -179,12 +188,33 @@ class ReadonlyLocalTests(unittest.TestCase):
     def test_a_readonly_ifs_keeps_every_element_as_written(self):
         want = "plain" + "".join(f"<{e}>" for e in ("\tl\n", "/cl", " w ", "/ws", *self.odd, "hello"))
         for shell in SHELLS:
-            for ifs in ("readonly IFS", r"readonly IFS=$'\n\t'"):
+            for ifs in ("readonly IFS", r"readonly IFS=$'\n\t'", "IFS=", "readonly IFS="):
                 with self.subTest(shell=shell, ifs=ifs):
                     body = "REGISTRY_WORKSPACE=/ws REGISTRY_CLI_LOG=/cl registry_run odd hello"
                     self.assertEqual(self.call(shell, body, ifs), (0, "answer\n", want, None))
                     self.assertEqual(self.call(shell, CALLS["stdin"], ifs),
                                      (0, "answer\n", BASELINE_STARTED["stdin"], None))
+
+    def test_an_empty_ifs_passes_every_argument_on_every_path(self):
+        # bash 3.2 expands ${a[@]+"${a[@]}"} to one word under an empty IFS (#446).
+        # set -u: an empty template must still not read as unbound.
+        cases = (
+            ("registry_run codex hello", "reader<exec><--skip-git-repo-check><->stdin=hello", None),
+            (CALLS["native"], BASELINE_STARTED["native"], "answer\n"),
+            (CALLS["answer"], BASELINE_STARTED["answer"], "answer\n"),
+            (CALLS["stdin"], BASELINE_STARTED["stdin"], None),
+            ("REGISTRY_WORKSPACE=/ws registry_run stdin-ws hello", "reader<--w></ws>stdin=hello", None),
+            ("REGISTRY_CLI_LOG=/cl registry_run stdin-log hello", "reader<--l></cl>stdin=hello", None),
+            ("REGISTRY_WORKSPACE=/ws REGISTRY_CLI_LOG=/cl registry_run stdin-both hello",
+             "reader<--l></cl><--w></ws>stdin=hello", None),
+        )
+        for shell in SHELLS:
+            for before in ("set -u; IFS=", "set -u; readonly IFS="):
+                for body, started, answer in cases:
+                    with self.subTest(shell=shell, before=before, body=body):
+                        stdout = "transcript\n" if "native" in body else "answer\n"
+                        got = self.call(shell, body, before, CODEX_CLI=str(self.root / "reader"))
+                        self.assertEqual(got, (0, stdout, started, answer))
 
     def test_an_exported_reply_still_overrides_the_command(self):
         # REPLY is a local of the run too, declared after the command is resolved.
