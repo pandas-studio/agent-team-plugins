@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jq_shim import SHELLS, write_jq_shim
+import process_group
 
 PLUGIN = Path(__file__).resolve().parents[1] / "debate-conductor"
 VERDICT = "## Verdict\nSTRENGTHEN - position is sound.\n\nVerdict: STRENGTHEN\n"
@@ -664,17 +665,15 @@ class DebateHostTests(unittest.TestCase):
                 self._role_path = self.date_shim(self.ROLE_STAMP)
             path = self._role_path
         env = self.env | {"PATH": path} | extra_env
-        proc = subprocess.Popen(
-            [str(self.plugin / "lib" / script), *args, "fixture"], cwd=self.workspace, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, preexec_fn=before_exec, start_new_session=True)
-        name = home / f"{role}-{self.ROLE_STAMP}-{proc.pid}.log"
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-            return name, None
+        with subprocess.Popen(
+                [str(self.plugin / "lib" / script), *args, "fixture"], cwd=self.workspace, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, preexec_fn=before_exec, start_new_session=True) as proc:
+            name = home / f"{role}-{self.ROLE_STAMP}-{proc.pid}.log"
+            try:
+                out, err = process_group.communicate(proc, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return name, None
         return name, subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
     def entry_state(self, path):
