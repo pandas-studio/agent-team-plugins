@@ -13,6 +13,10 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dev-trio"
 SPEC = importlib.util.spec_from_file_location("research_doctor", PLUGIN / "lib/research_doctor.py")
@@ -455,9 +459,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
             release.touch()
             out, err = proc.communicate(timeout=15)
         finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
+            process_group.end(proc)
         self.assertFalse(Path(f"{ready}.timeout").exists(), "the hold timed out")
         return out, tmp
 
@@ -541,9 +543,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
                         release.touch()
                         out, err = proc.communicate(timeout=15)
                     finally:
-                        if proc.poll() is None:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                            proc.communicate()
+                        process_group.end(proc)
                     self.assertFalse(Path(f"{ready}.timeout").exists(), "the hold timed out")
                     self.assertEqual(out, "", err)
                     self.assertIn(f"rc={code}", err.splitlines())

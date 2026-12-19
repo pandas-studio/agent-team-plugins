@@ -19,11 +19,14 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "dev-trio" / "lib" / "registry.sh"
@@ -119,18 +122,8 @@ class ReadonlyLocalTests(unittest.TestCase):
             env={"HOME": str(self.root), "PATH": os.environ["PATH"], "LC_ALL": "C",
                  "AGENT_TEAM_MODELS_CONFIG": str(self.config), "STARTED": str(started),
                  "ANSWER": str(answer), **env}) as proc:
-            try:
-                stdout, _ = proc.communicate(timeout=timeout)
-            except BaseException:  # a timeout, or ^C: the group no longer gets the SIGINT
-                # A hung subshell of the registry traps TERM and outlives `bash -c`.
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass  # gone; macOS says EPERM when only the unreaped leader is left
-                # wait(), not communicate(): a descendant that left the group would
-                # hold the pipes open forever.
-                proc.wait()
-                raise
+            # A hung subshell of the registry traps TERM and outlives `bash -c`.
+            stdout, _ = process_group.communicate(proc, timeout=timeout)
         ran = started.read_text().replace(str(answer), "ANSWER") if started.exists() else ""
         return proc.returncode, stdout, ran, answer.read_text() if answer.exists() else None
 
