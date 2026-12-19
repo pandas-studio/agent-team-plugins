@@ -1936,6 +1936,50 @@ class VerificationTests(unittest.TestCase):
         self.assertIn("spec coverage gap §5.1", (self.repo / "BACKLOG.md").read_text())
         self.assertIn("reason=coverage-requeued", self.result.stderr)
 
+    def test_coverage_arguments_stay_separate_under_a_bash_env_ifs(self):
+        # #455: a BASH_ENV file runs before spec-trio.sh and can empty IFS;
+        # bash 3.2 then joins "${a[@]+${a[@]}}" into one word. A plugin copy
+        # whose coverage helper records its argv, then runs the real helper
+        # without the BASH_ENV file (its own IFS use is not under test here).
+        plugin = self.base / "spec trio copy"
+        shutil.copytree(ROOT / "spec-trio", plugin, symlinks=True)
+        argv = self.base / "coverage-argv"
+        helper = plugin / "bin/spec-coverage.sh"
+        helper.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$#\" \"$@\" > {shlex.quote(str(argv))}\n"
+            f"exec env -u BASH_ENV {shlex.quote(str(ROOT / 'spec-trio/bin/spec-coverage.sh'))} \"$@\"\n"
+        )
+        helper.chmod(0o755)
+        baseline = {p: p.read_bytes() for p in (self.repo / "BACKLOG.md", self.repo / "fix_plan.md") if p.exists()}
+        for before in ("", "IFS=", "IFS=3"):
+            with self.subTest(before=before):
+                for path, data in baseline.items():
+                    path.write_bytes(data)
+                argv.unlink(missing_ok=True)
+                bash_env = self.base / "case.bash_env"
+                bash_env.write_text(before + "\n")
+                self.env["BASH_ENV"] = str(bash_env)
+                try:
+                    args = self.args("--coverage-requeue")
+                    args[1] = str(plugin / "bin/spec-trio.sh")
+                    with driver_process(args, cwd=self.repo, env=self.env,
+                                        scale=self.timeout_scale, test_id=self.id()) as driver:
+                        self.result = driver.wait()
+                finally:
+                    self.env.pop("BASH_ENV")
+                self.rc(3)
+                words = argv.read_text().split("\n")[:-1]
+                self.assertEqual(int(words[0]), len(words) - 1, words)
+                words = words[1:]
+                self.assertEqual(words[-1], "--quiet", words)
+                for flag in ("--requeue", "--manifest-history"):
+                    self.assertEqual(words.count(flag), 1, words)
+                requeue = words[words.index("--requeue") + 1]
+                self.assertTrue(Path(requeue).name.startswith("coverage-additions."), words)
+                history = words[words.index("--manifest-history") + 1]
+                self.assertTrue(list(Path(history).glob("*.manifest.json")), words)
+
     def test_worktree_success(self):
         self.run_driver("--worktree")
         self.rc(0)

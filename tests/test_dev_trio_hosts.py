@@ -1631,6 +1631,42 @@ run_begin_metadata reviewer default reviewer codex native
                 with self.subTest(shell=shell, before=before):
                     self.assertEqual(self.run_under_ifs(shell, before, script), want)
 
+    # A fresh bash never imports IFS, but a BASH_ENV file runs before the
+    # script and can set it (#455). Each wrapper restores the default IFS
+    # first. The timing values are checked as integers, not as present keys:
+    # a joined argument still yields all three keys, each null.
+    def bash_env(self, name, text):
+        path = self.root / f"{name}.bash_env"
+        path.write_text(text + "\n")
+        return str(path)
+
+    def test_wrappers_restore_the_default_ifs_a_bash_env_file_empties(self):
+        for wrapper in ("ask-reviewer.sh", "ask-researcher.sh"):
+            for before in self.IFS_CASES[:2] + self.IFS_CASES[3:]:
+                with self.subTest(wrapper=wrapper, before=before):
+                    shutil.rmtree(self.workspace / ".dev-trio", ignore_errors=True)
+                    result = self.run_cli(wrapper, "focus", BASH_ENV=self.bash_env("case", before),
+                                          DEV_TRIO_RESEARCHER_MODEL="claude")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    run_json = next(self.logdir().glob("*.run.json"))
+                    timing = json.loads(run_json.read_text())["completion"]["timing"]
+                    self.assertEqual(sorted(timing), ["model_s", "post_model_s", "pre_model_s"])
+                    for key, value in timing.items():
+                        self.assertIsInstance(value, int, f"{key}: {timing}")
+                        self.assertGreaterEqual(value, 0, key)
+
+    def test_wrappers_refuse_a_readonly_ifs_from_bash_env(self):
+        for wrapper in ("ask-reviewer.sh", "ask-researcher.sh"):
+            with self.subTest(wrapper=wrapper):
+                shutil.rmtree(self.workspace / ".dev-trio", ignore_errors=True)
+                result = self.run_cli(wrapper, "focus", BASH_ENV=self.bash_env("ro", "readonly IFS="),
+                                      DEV_TRIO_RESEARCHER_MODEL="claude")
+                name = wrapper.removesuffix(".sh")
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, "", f"{name}: IFS is readonly; refusing to run\n"))
+                self.assertEqual(self.recorded(), [])
+                self.assertFalse((self.workspace / ".dev-trio").exists())
+
     def test_exit_trap_publishes_a_completion_without_a_clock(self):
         # The EXIT trap is where a failed clock would cost the most: an error
         # there ends the trap before the completion is published. Only the
