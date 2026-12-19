@@ -1235,7 +1235,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
             stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             deadline = time.monotonic() + 20
-            while not ready.exists() and process.poll() is None \
+            while not ready.exists() and not process_group.exited(process) \
                     and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(ready.exists(), "research denial snapshot did not start")

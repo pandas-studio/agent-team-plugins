@@ -1,6 +1,7 @@
 """tests/process_group.py, and the rule that test modules end their children through it (#453)."""
 
 import ast
+import contextlib
 import os
 from pathlib import Path
 import platform
@@ -72,6 +73,25 @@ def killpg_references():
 
         visit(tree, None)
     return found
+
+
+@contextlib.contextmanager
+def without_waitid():
+    """process_group.exited() as on macOS before Python 3.13, where os.waitid is missing."""
+    if not hasattr(os, "waitid"):
+        yield
+        return
+    saved = os.waitid
+    del os.waitid
+    try:
+        yield
+    finally:
+        os.waitid = saved
+
+
+# exited()'s two ways of looking: os.waitid where it exists, `ps` everywhere.
+EXITED_BRANCHES = ((("waitid", contextlib.nullcontext),) if hasattr(os, "waitid") else ()) + (
+    ("ps", without_waitid),)
 
 
 class ProcessGroupTests(unittest.TestCase):
@@ -235,6 +255,48 @@ class ProcessGroupTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         if platform.system() == "Darwin" and not eperm:
             self.skipTest("this macOS did not answer EPERM for a group of one zombie")
+
+    def test_exited_is_false_while_the_child_runs(self):
+        proc = self.start("sleep 30\n")
+        for branch, context in EXITED_BRANCHES:
+            with self.subTest(branch), context():
+                self.assertFalse(process_group.exited(proc))
+        self.assertIsNone(proc.returncode)
+
+    def test_exited_leaves_the_leader_unreaped_for_the_group_kill(self):
+        # poll() here would reap the leader, and end() would then spare the heartbeat.
+        for branch, context in EXITED_BRANCHES:
+            with self.subTest(branch), context():
+                self.beat.unlink(missing_ok=True)
+                proc = self.start(HEARTBEAT + "exit 3\n", leader_waits=False)
+                self.await_beat()
+                deadline = time.monotonic() + 10
+                while not process_group.exited(proc):
+                    self.assertLess(time.monotonic(), deadline, "the leader did not exit")
+                    time.sleep(0.05)
+                # A second look still sees it, and the status is still there to collect:
+                # a check that consumed it would leave returncode at 0, not 3.
+                self.assertTrue(process_group.exited(proc))
+                self.assertIsNone(proc.returncode)
+                process_group.end(proc)
+                self.assertEqual(proc.returncode, 3)
+                self.assert_beat_stopped()
+                self.assertTrue(process_group.exited(proc))
+
+    def test_exited_raises_when_ps_does_not_answer(self):
+        proc = self.start("sleep 30\n")
+        answers = {
+            "no row": subprocess.CompletedProcess([], 1, "", ""),
+            "empty row": subprocess.CompletedProcess([], 0, " \n", ""),
+            "timeout": subprocess.TimeoutExpired(["ps"], 5),
+        }
+        for name, answer in answers.items():
+            with self.subTest(name), without_waitid():
+                kwargs = {"side_effect": answer} if isinstance(answer, Exception) else {"return_value": answer}
+                with mock.patch.object(process_group.subprocess, "run", **kwargs):
+                    with self.assertRaises((RuntimeError, subprocess.TimeoutExpired)):
+                        process_group.exited(proc)
+        self.assertIsNone(proc.returncode)
 
     def test_test_modules_end_their_children_through_process_group(self):
         self.assertEqual(killpg_references(), KILLPG_ALLOWED)

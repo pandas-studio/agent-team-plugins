@@ -10,16 +10,19 @@ And a child in a session of its own does not get the terminal's SIGINT, while
 `Popen.__exit__` does not kill on KeyboardInterrupt, so ^C has to be handled here too.
 
 Nothing here signals a child that has already been reaped: its pid, and so the group
-id, may then name an unrelated group. Known limits that follow from it:
-- A caller that reaped the child earlier (a readiness loop calling `poll()`) leaves any
-  descendant still running.
+id, may then name an unrelated group. So a caller that waits for such a child to get
+ready checks it with `exited()`, never `poll()`: `poll()` reaps an exited child, and its
+descendants are then left running. Known limits that follow from the same rule:
+- `Popen.send_signal()` calls `poll()` first, so a child that exited before a test
+  signals it is reaped there.
 - On KeyboardInterrupt, CPython's own `communicate()` and `wait()` wait up to 0.25 s for
-  the child and may reap it before the exception gets here; its descendants are then
-  left running too.
+  the child and may reap it before the exception gets here.
+In both cases the child's descendants are left running.
 """
 
 import os
 import signal
+import subprocess
 
 
 def _kill(proc):
@@ -31,7 +34,29 @@ def _kill(proc):
         pass
 
 
-def _kill_unreaped(proc):
+def exited(proc):
+    """True once proc has exited, without reaping it, so its group can still be killed."""
+    if proc.returncode is not None:
+        return True
+    if hasattr(os, "waitid"):
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    # macOS before Python 3.13 has no os.waitid. An exited, unreaped child is a zombie,
+    # and an unreaped child always has a row, so no row means the check itself failed.
+    result = subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)],
+                            capture_output=True, text=True, timeout=5)
+    stat = result.stdout.strip()
+    if result.returncode != 0 or not stat:
+        raise RuntimeError(f"ps found no row for unreaped pid {proc.pid}: "
+                           f"rc {result.returncode}, {result.stderr.strip()!r}")
+    return stat.startswith("Z")
+
+
+def kill(proc):
+    """Kill proc's process group and reap proc, unless proc has already been reaped.
+    The parent's ends of proc's pipes stay open, for a caller that still reads them.
+
+    Also safe for an exited child that was not started in a session of its own: while it
+    is unreaped, its pid can name no group but one the child itself started."""
     if proc.returncode is None:
         _kill(proc)
         # wait(), not communicate(): a descendant that left the group would hold the
@@ -42,7 +67,7 @@ def _kill_unreaped(proc):
 def end(proc):
     """Kill proc's process group and reap proc, unless proc has already been reaped,
     then close the parent's ends of proc's pipes."""
-    _kill_unreaped(proc)
+    kill(proc)
     for stream in (proc.stdin, proc.stdout, proc.stderr):
         if stream is not None:
             stream.close()
@@ -53,7 +78,7 @@ def communicate(proc, input=None, timeout=None):
     try:
         return proc.communicate(input, timeout=timeout)
     except BaseException:
-        _kill_unreaped(proc)
+        kill(proc)
         raise
 
 
@@ -62,5 +87,5 @@ def wait(proc, timeout=None):
     try:
         return proc.wait(timeout=timeout)
     except BaseException:
-        _kill_unreaped(proc)
+        kill(proc)
         raise
