@@ -1951,11 +1951,14 @@ class VerificationTests(unittest.TestCase):
             f"exec env -u BASH_ENV {shlex.quote(str(ROOT / 'spec-trio/bin/spec-coverage.sh'))} \"$@\"\n"
         )
         helper.chmod(0o755)
-        baseline = {p: p.read_bytes() for p in (self.repo / "BACKLOG.md", self.repo / "fix_plan.md") if p.exists()}
+        baseline = self.git("rev-parse", "HEAD").strip()
         for before in ("", "IFS=", "IFS=3"):
             with self.subTest(before=before):
-                for path, data in baseline.items():
-                    path.write_bytes(data)
+                # Each row starts from the fixture: no earlier row's files,
+                # commits or manifests can satisfy its assertions.
+                self.git("reset", "-q", "--hard", baseline)
+                self.git("clean", "-qfdx")
+                shutil.rmtree(self.state / "logs", ignore_errors=True)
                 argv.unlink(missing_ok=True)
                 bash_env = self.base / "case.bash_env"
                 bash_env.write_text(before + "\n")
