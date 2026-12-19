@@ -709,12 +709,15 @@ done
 # result_output_failed still publishes each timing value as its own field.
 printf '. "%s"\nIFS=\n' "$TMP/fail-end-write.sh" > "$TMP/fail-end-write-empty-ifs.sh"
 actual_rc=0
+previous_log=$(readlink "$TMP/log/review-test/latest-reviewer.log")
 invoke BASH_ENV="$TMP/fail-end-write-empty-ifs.sh" END_FAILURE_FIRED="$TMP/end-write-fired" \
   DEV_TRIO_REVIEW_RECEIPT="$TMP/missing/receipt" > "$TMP/io.out" 2> "$TMP/io.err" || actual_rc=$?
 failed_log="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
 check 'artifact failure under an empty IFS keeps its status' test "$actual_rc" -eq 2
+# Its own run, not the previous one, which has the same reason and timings.
+check 'artifact failure under an empty IFS publishes its own log' test "${failed_log##*/}" != "$previous_log"
 check 'artifact failure under an empty IFS still times the run' json_is "${failed_log%.log}.run.json" \
-  ".completion.reason==\"result-write-failed\" and $TIMING_ALL"
+  ".completion.exit_code==2 and .completion.reason==\"result-write-failed\" and $TIMING_ALL"
 
 # Swapping the pathname after capture must not retarget the held END descriptor.
 mkdir "$TMP/end-open-shim"
