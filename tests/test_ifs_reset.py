@@ -13,11 +13,17 @@ this module pins the order and the refusal for all of them, and finds the
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,13 +60,18 @@ HELP_EXITS_ZERO = (
     "spec-forge/bin/spec-forge", "eval-trio/bin/eval-trio",
 )
 RESET = "IFS=$' \\t\\n'"
+SET_LINE = re.compile(r"^set -(e?uo pipefail|u)$")
 
 
 def bin_scripts():
     # Tracked files only: a local tool or a virtualenv under some */bin/ is
     # not ours, and the refusal test runs every file found here.
-    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*/bin/*"],
-                            capture_output=True, check=True).stdout.decode().split("\0")
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*/bin/*"],
+            capture_output=True, check=True, timeout=30).stdout.decode().split("\0")
+    except (OSError, subprocess.SubprocessError) as error:
+        raise unittest.SkipTest(f"no git file list to discover */bin/ from: {error}")
     found = []
     for rel in sorted(filter(None, listed)):
         path = ROOT / rel
@@ -85,7 +96,9 @@ def name_of(path):
 # The hooks read their event before refusing: the host writes it to stdin and
 # must never meet a closed pipe.
 HOOKS = {"ralph-trio/bin/stop-hook.sh", "debate-conductor/bin/announce-view.sh"}
-DRAIN = "  [ -t 0 ] || while read -r; do :; done  # never leave the host a closed pipe"
+# `command -p` finds cat under any PATH; a read loop would assign REPLY,
+# which a BASH_ENV can make readonly too.
+DRAIN = "  [ -t 0 ] || command -p cat >/dev/null 2>&1  # never leave the host a closed pipe"
 
 
 def prologue(path):
@@ -103,7 +116,8 @@ def has_prologue(path):
     code = [line for line in lines[1:]
             if line.strip() and not line.lstrip().startswith("#")]
     want = prologue(path)
-    return lines[0].startswith("#!") and code[1:1 + len(want)] == want, code
+    return (lines[0].startswith("#!") and bool(code) and bool(SET_LINE.match(code[0]))
+            and code[1:1 + len(want)] == want), code
 
 
 def shells():
@@ -124,7 +138,7 @@ class IfsResetTests(unittest.TestCase):
         for path in scripts():
             with self.subTest(path=path):
                 ok, code = has_prologue(path)
-                self.assertRegex(code[0], r"^set -(e?uo pipefail|u)$")
+                self.assertRegex(code[0], SET_LINE)
                 self.assertEqual(code[1:1 + len(prologue(path))], prologue(path))
                 self.assertTrue(ok)
 
@@ -173,28 +187,40 @@ class IfsResetTests(unittest.TestCase):
     def test_a_refusing_hook_still_reads_its_whole_event(self):
         # A host that writes more than a pipe buffer must not meet EPIPE.
         event = ("x" * 1023 + "\n") * 1024
+        # The second file also makes REPLY readonly, which a `read` drain
+        # would assign on every line.
+        bash_envs = ("readonly IFS=\n", "readonly IFS=; readonly REPLY=\n")
         with tempfile.TemporaryDirectory() as tmp:
-            readonly = Path(tmp) / "readonly.bash_env"
-            readonly.write_text("readonly IFS=\n")
-            env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "BASH_ENV": str(readonly)}
-            for path in sorted(HOOKS):
-                with self.subTest(path=path):
-                    proc = subprocess.Popen(
-                        ["/bin/bash", str(ROOT / path)], cwd=tmp, env=env,
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, text=True)
-                    try:
-                        proc.stdin.write(event)
-                        proc.stdin.close()
-                    except BrokenPipeError:
-                        proc.kill()
-                        proc.wait(timeout=20)
-                        self.fail(f"{path} closed its stdin before reading the event")
-                    stdout = proc.stdout.read()
-                    stderr = proc.stderr.read()
-                    proc.wait(timeout=20)
-                    proc.stdout.close()
-                    proc.stderr.close()
+            for index, path in ((i, p) for i in range(len(bash_envs)) for p in sorted(HOOKS)):
+                with self.subTest(path=path, bash_env=bash_envs[index]):
+                    readonly = Path(tmp) / f"readonly-{index}.bash_env"
+                    readonly.write_text(bash_envs[index])
+                    env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "BASH_ENV": str(readonly)}
+                    out, err = Path(tmp) / "out", Path(tmp) / "err"
+                    with out.open("w") as stdout_file, err.open("w") as stderr_file:
+                        proc = subprocess.Popen(
+                            ["/bin/bash", str(ROOT / path)], cwd=tmp, env=env,
+                            stdin=subprocess.PIPE, stdout=stdout_file, stderr=stderr_file,
+                            text=True, start_new_session=True)
+                    broken = []
+
+                    def write():
+                        try:
+                            proc.stdin.write(event)
+                            proc.stdin.close()
+                        except BrokenPipeError as error:
+                            broken.append(error)
+
+                    writer = threading.Thread(target=write, daemon=True)
+                    writer.start()
+                    # A hook that stalls is killed with its group on the timeout,
+                    # and that also ends a write blocked on the full pipe.
+                    process_group.wait(proc, timeout=20)
+                    writer.join(timeout=20)
+                    self.assertFalse(writer.is_alive())
+                    self.assertEqual(broken, [],
+                                     f"{path} closed its stdin before reading the event")
+                    stdout, stderr = out.read_text(), err.read_text()
                     expected = ("" if path in SILENT else
                                 f"{name_of(path)}: IFS is readonly; refusing to run\n")
                     self.assertEqual((proc.returncode, stdout, stderr),
