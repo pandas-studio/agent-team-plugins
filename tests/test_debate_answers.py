@@ -349,7 +349,7 @@ class DebateAnswerTests(unittest.TestCase):
             )
         self.addCleanup(process_group.end, proc)
         deadline = time.monotonic() + 10
-        while not ready.exists() and time.monotonic() < deadline and proc.poll() is None:
+        while not ready.exists() and time.monotonic() < deadline and not process_group.exited(proc):
             time.sleep(.02)
         self.assertTrue(ready.exists(), "model never reached readiness")
         return proc, output, release
@@ -373,7 +373,7 @@ class DebateAnswerTests(unittest.TestCase):
                 while output.read_text() != ANSWER and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertEqual(output.read_text(), ANSWER)
-                self.assertIsNone(proc.poll())
+                self.assertFalse(process_group.exited(proc))
                 release.touch()
                 self.assertEqual(proc.wait(timeout=10), 0)
 
