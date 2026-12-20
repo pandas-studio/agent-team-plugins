@@ -14,6 +14,14 @@
 # starts a tmux session and runs `claude` in it. Panes inherit cwd from the
 # caller, so workspace-relative log paths resolve correctly.
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "team-3pane: IFS is readonly; refusing to run" >&2 || :; exit 2; }
+IFS=$' \t\n'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TAIL="$SCRIPT_DIR/tail-role.sh"

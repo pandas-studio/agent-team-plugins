@@ -30,7 +30,7 @@
 # Exit codes:
 #   0  ok (regardless of coverage outcome — coverage gaps don't fail the run)
 #   1  requeue persistence failure (earlier successfully appended rows remain)
-#   2  usage error / missing spec / invalid since-ref / no §5.N criteria
+#   2  usage error / missing spec / invalid since-ref / no §5.N criteria / readonly IFS
 #
 # Standalone use:
 #   spec-coverage.sh --spec spec.md --since-ref HEAD~10
@@ -40,6 +40,14 @@
 #                    [--requeue BACKLOG.md]
 
 set -uo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "spec-coverage: IFS is readonly; refusing to run" >&2 || :; exit 2; }
+IFS=$' \t\n'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

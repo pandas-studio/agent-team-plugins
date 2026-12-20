@@ -1611,9 +1611,15 @@ class DebateHostTests(unittest.TestCase):
                                 AGY_CLI=str(stub)) | env,
         )
         self.addCleanup(self.reap, proc, release)
+        if new_session:
+            # Runs before reap: the stub and the tees die with the group even
+            # when the run never got ready. exited() checks without reaping,
+            # so the group can still be killed.
+            self.addCleanup(process_group.kill, proc)
         deadline = time.monotonic() + 30
         while not ready.exists():
-            self.assertIsNone(proc.poll(), "debate.sh exited before its first round")
+            gone = process_group.exited(proc) if new_session else proc.poll() is not None
+            self.assertFalse(gone, "debate.sh exited before its first round")
             self.assertLess(time.monotonic(), deadline, "first round never started")
             time.sleep(0.02)
         return proc, ready, release
@@ -1831,6 +1837,42 @@ kill() {
                     if c[:2] in (["-s", "TERM"], ["-s", "KILL"]) and stopped & set(c[2:]))
         resumed = {p for c in calls[:term] if c[:2] == ["-s", "CONT"] for p in c[2:]}
         self.assertEqual(stopped - resumed, set(), calls)
+
+    def test_stop_attempt_signals_each_pid_under_a_bash_env_that_empties_ifs(self):
+        # #458: `kill -s CONT $tree` and `kill -s TERM $tree` split the tree on
+        # IFS. A BASH_ENV file that set IFS= made it one argument, "pid pid",
+        # which kill rejects, so neither signal reached the tree.
+        kill_log = self.root / "kill.log"
+        empty_ifs = self.root / "empty-ifs.bash_env"
+        empty_ifs.write_text("IFS=\n")
+        self.inject_debate_hooks(r'''
+kill() {
+  local arg line=""
+  for arg in "$@"; do line="$line$arg"$'\037'; done
+  printf '%s\n' "$line" >> "$KILL_LOG"
+  builtin kill "$@"
+}
+''')
+        # Its own group: a regression leaves the tree STOPped, and only a kill
+        # of the whole group on the timeout ends it.
+        proc, _ready, release = self.start_blocked_debate(
+            "-n", "1", "t", new_session=True, KILL_LOG=str(kill_log),
+            BASH_ENV=str(empty_ifs))
+        proc.send_signal(signal.SIGTERM)
+        process_group.communicate(proc, timeout=30)
+        self.assertEqual(proc.returncode, -signal.SIGTERM)
+        release.touch()
+        calls = [line.split("\037")[:-1] for line in kill_log.read_text().splitlines()]
+        stopped = {p for c in calls if c[:2] == ["-s", "STOP"] for p in c[2:]}
+        self.assertGreaterEqual(len(stopped), 2, calls)
+        for name in ("CONT", "TERM"):
+            with self.subTest(signal=name):
+                tree_call = next((c for c in calls
+                                  if c[:2] == ["-s", name] and stopped & set(c[2:])), None)
+                self.assertIsNotNone(tree_call, calls)
+                pids = tree_call[2:]
+                self.assertTrue(all(p.isdigit() for p in pids), tree_call)
+                self.assertGreaterEqual(len(set(pids)), 2, tree_call)
 
     def test_failed_continue_preflight_leaves_no_lock(self):
         self.assertEqual(self.run_cli("debate.sh", "-n", "1", "t").returncode, 0)

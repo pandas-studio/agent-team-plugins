@@ -6,7 +6,8 @@
 # of the outcome stay in the wrapper.
 #
 # Definitions, plus emptying the four timing marks (RUN_MODEL_STARTED,
-# RUN_MODEL_T0, RUN_MODEL_RETURNED, RUN_MODEL_T1); sourcing runs no command.
+# RUN_MODEL_T0, RUN_MODEL_RETURNED, RUN_MODEL_T1) and RUNSTATE_TMP; sourcing
+# runs no command.
 # The caller sets RUN_TAG (its name
 # without .sh, which prefixes every message) and the LOG_DIR, TEAM and PM_HOST
 # it already resolves. Values that differ by role come in as arguments. The
@@ -106,6 +107,10 @@ RUN_MODEL_STARTED=""
 RUN_MODEL_T0=""
 RUN_MODEL_RETURNED=""
 RUN_MODEL_T1=""
+# run_cleanup removes RUNSTATE_TMP (#427). runstate.sh empties it too; emptied
+# here as well, so a caller that sources this file alone never has an
+# inherited path removed.
+RUNSTATE_TMP=""
 
 # _run_count VALUE — predicate: VALUE is a clock reading run_timing may do
 # arithmetic on, digits with no leading zero. A failed `date` leaves it empty,
@@ -156,17 +161,24 @@ run_timing() {
 _run_add_timing() { RUN_TIMING+=("$1"); }
 
 # run_cleanup — best-effort; the EXIT trap. Its first command captures the
-# status the shell is exiting with. The completion backstop runs first: a run
+# status the shell is exiting with. Apart from the one removal below, the
+# completion backstop runs first: a run
 # whose completion is never published would read as live forever on the
 # dashboard, and a failing cleanup step must not take the handler down before
 # it records one. It is a no-op once a real completion has been published, and
 # it checks that before reading the clock: after a published completion the
 # trap runs as little as it can, because a signal that lands during a command
 # here can still change the status the caller sees.
+# One removal comes before the backstop: a run.json temporary a signal left
+# between mktemp and the rename (#427). The backstop's own publish would put
+# its temporary in RUNSTATE_TMP and lose that name. The removal is best-effort:
+# a failed rm cannot end the handler.
 # The caller defines run_cleanup_files, which removes its temporaries in its
 # own order (run_remove_latest_tmp included) and returns 0.
 run_cleanup() {
   _cleanup_rc=$?
+  [ -z "${RUNSTATE_TMP:-}" ] || rm -f "$RUNSTATE_TMP" 2>/dev/null || true
+  RUNSTATE_TMP=""
   if [ -n "$RUNSTATE_LOG" ] && ! runstate_published "$RUNSTATE_LOG" 2>/dev/null; then
     run_timing
     if [ "${#RUN_TIMING[@]}" -gt 0 ]; then

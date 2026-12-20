@@ -2054,6 +2054,41 @@ class VerificationTests(unittest.TestCase):
         self.assertNotIn("NOT-COVERED", result.stdout)
         self.assertIn("COVERED", result.stdout)
 
+    def test_partial_keywords_split_under_a_bash_env_that_empties_ifs(self):
+        # #458: the keyword fallback loops over `$kws` unquoted. A BASH_ENV
+        # file that sets IFS= made "alpha beta" one keyword, which no commit
+        # matches. The heading stays uncommitted so -G cannot match the phrase.
+        (self.repo / "spec.md").write_text(
+            "# Contract\n## §5 Test criteria\n### §5.1 alpha beta\nSomething.\n"
+        )
+        (self.repo / "file.txt").write_text("changed\n")
+        self.git("add", "file.txt")
+        self.git("commit", "-qm", "beta only")
+        empty_ifs = self.base / "empty-ifs.bash_env"
+        empty_ifs.write_text("IFS=\n")
+        args = [
+            "bash",
+            str(ROOT / "spec-trio/bin/spec-coverage.sh"),
+            "--spec",
+            str(self.repo / "spec.md"),
+        ]
+        for bash_env in (None, str(empty_ifs)):
+            with self.subTest(bash_env=bash_env):
+                env = {k: v for k, v in self.env.items() if k != "BASH_ENV"}
+                if bash_env:
+                    env["BASH_ENV"] = bash_env
+                result = subprocess.run(
+                    args,
+                    cwd=self.repo,
+                    env=env,
+                    timeout=TIMEOUTS["execution"] * self.timeout_scale,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertIn("totals: 0 covered · 1 partial · 0 not-covered",
+                              result.stdout)
+
 
 if __name__ == "__main__" and sys.argv[1:] != ["--check-config"]:
     unittest.main()

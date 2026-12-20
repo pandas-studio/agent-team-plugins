@@ -21,7 +21,7 @@ Violations print as `file:line: RULE message`.
 
 Needs spec-trio (on PATH, installed for this host, or SPEC_TRIO_BIN=<spec-trio>/bin).
 
-Exit: 0 clean · 5 violations · 2 usage error or missing dependency · 6 I/O failure
+Exit: 0 clean · 5 violations · 2 usage error, missing dependency or readonly IFS · 6 I/O failure
 EOF
 }
 
