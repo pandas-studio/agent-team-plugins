@@ -1,10 +1,13 @@
-"""The five wrappers restore bash's default IFS before anything else runs (#455).
+"""Every bash script that runs as its own process restores the default IFS first.
 
 A fresh bash never imports IFS from the environment, but a BASH_ENV file runs
-before the script and can set it. Each wrapper's first commands are its `set`
-line, a subshell probe that refuses a readonly IFS, and the reset. The
-behavioral tests for each wrapper's own lists live with that wrapper's tests;
-this module pins the order and the refusal for all five.
+before the script and can set it. #455 put the reset in the five wrappers; #458
+extends it to every regular bash file under */bin/ and to the library files
+that are run as a child process rather than sourced. Each one's first commands
+are its `set` line, a subshell probe that refuses a readonly IFS, and the reset.
+The behavioral tests for a script's own lists live with that script's tests;
+this module pins the order and the refusal for all of them, and finds the
+*/bin/ files itself so that a new one without the reset fails here.
 """
 
 from __future__ import annotations
@@ -17,19 +20,69 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WRAPPERS = {
-    "dev-trio/bin/ask-reviewer.sh": "ask-reviewer",
-    "dev-trio/bin/ask-researcher.sh": "ask-researcher",
-    "ralph-trio/bin/ralph-debate.sh": "ralph-debate",
-    "ralph-trio/bin/ralph-meta.sh": "ralph-meta",
-    "spec-trio/bin/spec-trio.sh": "spec-trio",
+
+# Library files that run as their own process. Every other lib/*.sh is sourced
+# and keeps its caller's IFS (#458 part 1), so lib/ is never discovered.
+CHILD_LIBRARIES = (
+    "debate-conductor/lib/ask-generator.sh",   # run by debate.sh
+    "debate-conductor/lib/ask-critic.sh",      # run by debate.sh
+    "debate-conductor/lib/prepare-view.sh",    # exec bash from team-3pane.sh
+    "debate-conductor/lib/prune-views.sh",     # exec bash from team-3pane.sh
+    "dev-trio/lib/ledger-helpers.sh",          # run by review_ledger.py
+)
+
+# Where exit 2 already means something to the caller.
+REFUSAL_STATUS = {
+    "ralph-trio/bin/stop-hook.sh": 1,            # a Stop hook's 2 blocks the stop
+    "debate-conductor/bin/announce-view.sh": 0,  # a PreToolUse hook must not block
+    "eval-trio/bin/eval-trio": 3,                # 2 is HOLD, 3 is ERROR
 }
+SILENT = {"debate-conductor/bin/announce-view.sh"}
+
+# Scripts whose --help has no side effects and exits 0.
+HELP_EXITS_ZERO = (
+    "dev-trio/bin/agent-team-models.sh", "dev-trio/bin/ask-researcher.sh",
+    "dev-trio/bin/ask-reviewer.sh", "dev-trio/bin/dev-trio-doctor.sh",
+    "dev-trio/bin/pr-context.sh", "dev-trio/bin/review-ledger.sh",
+    "dev-trio/bin/team-layout.sh",
+    "debate-conductor/bin/agent-team-models.sh", "debate-conductor/bin/debate.sh",
+    "debate-conductor/bin/open-view.sh", "debate-conductor/bin/run-debate.sh",
+    "debate-conductor/bin/team-3pane.sh",
+    "ralph-trio/bin/ralph-debate.sh", "ralph-trio/bin/ralph-meta.sh",
+    "ralph-trio/bin/ralph-solo.sh", "ralph-trio/bin/ralph-trio.sh",
+    "spec-trio/bin/spec-coverage.sh", "spec-trio/bin/spec-trio.sh",
+    "spec-forge/bin/spec-forge", "eval-trio/bin/eval-trio",
+)
 RESET = "IFS=$' \\t\\n'"
 
 
-def probe(name):
-    return (f'( IFS=x ) 2>/dev/null || {{ echo "{name}: IFS is readonly; '
-            'refusing to run" >&2; exit 2; }')
+def bin_scripts():
+    found = []
+    for path in sorted(ROOT.glob("*/bin/*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as handle:
+            first = handle.readline()
+        if first.startswith(b"#!") and b"bash" in first:
+            found.append(path.relative_to(ROOT).as_posix())
+    return found
+
+
+def scripts():
+    return bin_scripts() + list(CHILD_LIBRARIES)
+
+
+def name_of(path):
+    base = path.rsplit("/", 1)[-1]
+    return base[:-3] if base.endswith(".sh") else base
+
+
+def probe(path):
+    status = REFUSAL_STATUS.get(path, 2)
+    if path in SILENT:
+        return f"( IFS=x ) 2>/dev/null || exit {status}"
+    return (f'( IFS=x ) 2>/dev/null || {{ echo "{name_of(path)}: IFS is readonly; '
+            f'refusing to run" >&2; exit {status}; }}')
 
 
 def shells():
@@ -38,37 +91,73 @@ def shells():
 
 
 class IfsResetTests(unittest.TestCase):
+    def test_discovery_finds_the_known_scripts(self):
+        found = scripts()
+        # 30 under */bin/ and 5 child-process libraries at the time of #458.
+        self.assertGreaterEqual(len(found), 35, found)
+        for path in ("spec-trio/bin/spec-coverage.sh", "debate-conductor/bin/debate.sh",
+                     "dev-trio/bin/ask-reviewer.sh", *REFUSAL_STATUS, *HELP_EXITS_ZERO):
+            self.assertIn(path, found)
+
     def test_set_probe_and_reset_come_first(self):
-        for path, name in WRAPPERS.items():
+        for path in scripts():
             with self.subTest(path=path):
                 lines = (ROOT / path).read_text().splitlines()
                 self.assertTrue(lines[0].startswith("#!"), lines[0])
                 code = [line for line in lines[1:]
                         if line.strip() and not line.lstrip().startswith("#")]
-                self.assertRegex(code[0], r"^set -e?uo pipefail$")
-                self.assertEqual(code[1:3], [probe(name), RESET])
+                self.assertRegex(code[0], r"^set -(e?uo pipefail|u)$")
+                self.assertEqual(code[1:3], [probe(path), RESET])
 
     def test_a_readonly_ifs_is_refused_before_anything_runs(self):
+        # A script whose guard went missing would run for real, so the child
+        # gets nothing to run with: an empty PATH and a scratch HOME and cwd.
         with tempfile.TemporaryDirectory() as tmp:
             readonly = Path(tmp) / "readonly.bash_env"
             readonly.write_text("readonly IFS=\n")
-            env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
+            empty_path = Path(tmp) / "path"
+            empty_path.mkdir()
+            home = Path(tmp) / "home"
+            home.mkdir()
+            env = {"PATH": str(empty_path), "HOME": str(home), "TMPDIR": tmp,
+                   "BASH_ENV": str(readonly)}
             for shell in shells():
-                for path, name in WRAPPERS.items():
+                for path in scripts():
                     with self.subTest(shell=shell, path=path):
                         result = subprocess.run(
-                            [shell, str(ROOT / path), "--help"], cwd=tmp,
-                            env=env | {"BASH_ENV": str(readonly)}, stdin=subprocess.DEVNULL,
-                            text=True, capture_output=True, timeout=20)
+                            [shell, str(ROOT / path), "--help"], cwd=home, env=env,
+                            stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                            timeout=20)
+                        stderr = ("" if path in SILENT else
+                                  f"{name_of(path)}: IFS is readonly; refusing to run\n")
                         self.assertEqual(
                             (result.returncode, result.stdout, result.stderr),
-                            (2, "", f"{name}: IFS is readonly; refusing to run\n"))
-                        # The probe itself refuses nothing without the file.
+                            (REFUSAL_STATUS.get(path, 2), "", stderr))
+                        self.assertEqual(sorted(os.listdir(home)), [])
+
+    def test_the_probe_refuses_nothing_without_the_file(self):
+        env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
+        env["DEV_TRIO_PM_HOST"] = "claude"
+        with tempfile.TemporaryDirectory() as tmp:
+            for shell in shells():
+                for path in HELP_EXITS_ZERO:
+                    with self.subTest(shell=shell, path=path):
                         result = subprocess.run(
                             [shell, str(ROOT / path), "--help"], cwd=tmp, env=env,
                             stdin=subprocess.DEVNULL, text=True, capture_output=True,
                             timeout=20)
                         self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertNotIn("IFS is readonly", result.stderr)
+
+    def test_ralph_solo_help_is_the_header_only(self):
+        result = subprocess.run(
+            ["bash", str(ROOT / "ralph-trio/bin/ralph-solo.sh"), "--help"],
+            stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        help_lines = result.stderr.splitlines()
+        self.assertTrue(help_lines[-1].startswith("#   latest-ralph.log"), help_lines[-1])
+        self.assertFalse(any(line.startswith("set -") for line in help_lines))
+        self.assertNotIn("IFS", result.stderr)
 
 
 if __name__ == "__main__":

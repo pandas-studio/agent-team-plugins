@@ -16,6 +16,14 @@
 #   - its window has had no activity for an hour.
 # One tmux server per run: the one a view would be prepared on from here.
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "prune-views: IFS is readonly; refusing to run" >&2; exit 2; }
+IFS=$' \t\n'
 # The lock scan globs: a noglob inherited through SHELLOPTS, or a GLOBIGNORE
 # set by a BASH_ENV file, would hide locks from it, and a failglob set there
 # would end the whole report at a log directory that holds no run. A

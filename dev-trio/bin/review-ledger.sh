@@ -22,6 +22,14 @@
 # 3 the summary cannot be recorded, or a read was incomplete; 4 the destination
 # holds something else, or something damaged. README.md, "Review ledger".
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "review-ledger: IFS is readonly; refusing to run" >&2; exit 2; }
+IFS=$' \t\n'
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 2
 PLUGIN_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd) || exit 2

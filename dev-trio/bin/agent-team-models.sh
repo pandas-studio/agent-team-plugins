@@ -21,12 +21,21 @@
 # Config file: $AGENT_TEAM_MODELS_CONFIG, else
 #              ${XDG_CONFIG_HOME:-$HOME/.config}/agent-team-plugins/models.json
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "agent-team-models: IFS is readonly; refusing to run" >&2; exit 2; }
+IFS=$' \t\n'
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
 # by the time the CLI is resolved this script has assigned variables of its own
 # and the registry functions declare locals (`id`, `cmd`, …), so a live
 # `${!name}` would return those whenever the names coincide. Defined and run
-# here, before any assignment and before anything is loaded.
+# here, before any assignment but the IFS reset above (IFS itself is never
+# recorded) and before anything is loaded.
 #
 # Two indexed arrays, _REGISTRY_ENV_NAMES and _REGISTRY_ENV_VALUES: bash never
 # passes an array to a child, even under `set -a`, and never imports one, so a

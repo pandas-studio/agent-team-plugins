@@ -32,7 +32,17 @@
 # A tool that fails where no check expects it (a library that vanishes after
 # its check, an rm that cannot remove) ends the run under set -e with that
 # tool's status and no marker; any status other than 0 means discard stdout.
+# A readonly IFS is refused with exit 2 before any argument is read, and
+# with no marker.
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "pr-context: IFS is readonly; refusing to run" >&2; exit 2; }
+IFS=$' \t\n'
 # What this script makes is private, here-string temporaries included: under a
 # caller's mask of 0400 Bash 3.2 cannot reopen its own. gh gets the caller's.
 CALLER_UMASK=$(umask)
@@ -77,7 +87,8 @@ is printed, nothing is fetched) or the two share no history here; 2 a usage
 error or any other failure. After a usage error the last stderr line is the
 --help hint; after a failure the script detects it is "(pr: N, missing: ...,
 rc=4)" or "(pr: N, failed: ..., rc=2)". A signal, or a tool failing where no
-check expects it, ends it with that status and no marker. Discard stdout
+check expects it, ends it with that status and no marker. A readonly IFS is
+refused with exit 2 before any argument is read, with no marker. Discard stdout
 whenever the exit status is not 0.
 EOF
 }

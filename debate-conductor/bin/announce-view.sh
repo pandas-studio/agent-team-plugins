@@ -2,6 +2,15 @@
 # Claude host-visible viewing notice, not a permission or security boundary.
 # Skill hooks persist for the session; ignore everything except debate dispatch.
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+# Silent exit 0: this PreToolUse hook must never block the tool call.
+( IFS=x ) 2>/dev/null || exit 0
+IFS=$' \t\n'
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 input=$(cat) || exit 0
 # Every jq read below is a checked assignment with jq's stderr suppressed: this
