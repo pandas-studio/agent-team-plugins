@@ -371,6 +371,10 @@ class RunTests(unittest.TestCase):
                     if time.monotonic() > deadline:
                         self.fail(f"the fixture never got ready: {[str(p) for p in paths]}")
                     time.sleep(0.05)
+                # Ready, but past the deadline (the parent was held up): the 30 s holder
+                # could then fit the bound, so the run proves nothing.
+                if time.monotonic() > deadline:
+                    self.fail("the fixture got ready only after the 10 s deadline")
             except BaseException:
                 # The real communicate() has not taken over yet: end the group here,
                 # also on ^C.
