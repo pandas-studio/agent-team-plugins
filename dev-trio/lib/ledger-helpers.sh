@@ -15,7 +15,8 @@
 #                        team-directory rule on <dir>; creates nothing
 #   read-result          review_result_read on stdin; prints the document
 #
-# Exit 2: usage, a missing library or tool, a directory the checks refuse.
+# Exit 2: usage, a missing library or tool, a directory the checks refuse, a
+# readonly IFS.
 # Exit 3: read-result rejected the document. Exit 4: prepare-dir could not
 # create a directory. main-worktree fails with the status of the git probe.
 set -euo pipefail
@@ -25,7 +26,7 @@ set -euo pipefail
 # splitting. A readonly IFS is refused: the probe runs in a subshell because the
 # assignment alone does not report it reliably (measured: under set -e it kills
 # the script with rc 1, without -e the script goes on with the empty IFS).
-( IFS=x ) 2>/dev/null || { echo "ledger-helpers: IFS is readonly; refusing to run" >&2; exit 2; }
+( IFS=x ) 2>/dev/null || { echo "ledger-helpers: IFS is readonly; refusing to run" >&2 || :; exit 2; }
 IFS=$' \t\n'
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) || exit 2

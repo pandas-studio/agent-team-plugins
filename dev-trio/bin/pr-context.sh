@@ -41,7 +41,7 @@ set -euo pipefail
 # splitting. A readonly IFS is refused: the probe runs in a subshell because the
 # assignment alone does not report it reliably (measured: under set -e it kills
 # the script with rc 1, without -e the script goes on with the empty IFS).
-( IFS=x ) 2>/dev/null || { echo "pr-context: IFS is readonly; refusing to run" >&2; exit 2; }
+( IFS=x ) 2>/dev/null || { echo "pr-context: IFS is readonly; refusing to run" >&2 || :; exit 2; }
 IFS=$' \t\n'
 # What this script makes is private, here-string temporaries included: under a
 # caller's mask of 0400 Bash 3.2 cannot reopen its own. gh gets the caller's.

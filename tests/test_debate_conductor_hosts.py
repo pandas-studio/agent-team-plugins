@@ -1611,9 +1611,15 @@ class DebateHostTests(unittest.TestCase):
                                 AGY_CLI=str(stub)) | env,
         )
         self.addCleanup(self.reap, proc, release)
+        if new_session:
+            # Runs before reap: the stub and the tees die with the group even
+            # when the run never got ready. exited() checks without reaping,
+            # so the group can still be killed.
+            self.addCleanup(process_group.kill, proc)
         deadline = time.monotonic() + 30
         while not ready.exists():
-            self.assertIsNone(proc.poll(), "debate.sh exited before its first round")
+            gone = process_group.exited(proc) if new_session else proc.poll() is not None
+            self.assertFalse(gone, "debate.sh exited before its first round")
             self.assertLess(time.monotonic(), deadline, "first round never started")
             time.sleep(0.02)
         return proc, ready, release

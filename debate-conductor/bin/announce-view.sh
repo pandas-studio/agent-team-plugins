@@ -10,7 +10,7 @@ set -euo pipefail
 # the script with rc 1, without -e the script goes on with the empty IFS).
 # Silent exit 0: this PreToolUse hook must never block the tool call.
 ( IFS=x ) 2>/dev/null || {
-  [ -t 0 ] || command -p cat >/dev/null 2>&1  # never leave the host a closed pipe
+  [ -t 0 ] || command -p cat >/dev/null 2>&1 || :  # never leave the host a closed pipe
   exit 0
 }
 IFS=$' \t\n'

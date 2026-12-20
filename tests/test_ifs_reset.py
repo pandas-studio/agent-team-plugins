@@ -98,13 +98,14 @@ def name_of(path):
 HOOKS = {"ralph-trio/bin/stop-hook.sh", "debate-conductor/bin/announce-view.sh"}
 # `command -p` finds cat under any PATH; a read loop would assign REPLY,
 # which a BASH_ENV can make readonly too.
-DRAIN = "  [ -t 0 ] || command -p cat >/dev/null 2>&1  # never leave the host a closed pipe"
+DRAIN = "  [ -t 0 ] || command -p cat >/dev/null 2>&1 || :  # never leave the host a closed pipe"
 
 
 def prologue(path):
     """The code lines that must follow the `set` line, in order."""
     status = REFUSAL_STATUS.get(path, 2)
-    message = f'echo "{name_of(path)}: IFS is readonly; refusing to run" >&2'
+    # `|| :`: a closed stderr must not turn the refusal into set -e's exit 1.
+    message = f'echo "{name_of(path)}: IFS is readonly; refusing to run" >&2 || :'
     if path in HOOKS:
         refuse = f"  exit {status}" if path in SILENT else f"  {message}; exit {status}"
         return ["( IFS=x ) 2>/dev/null || {", DRAIN, refuse, "}", RESET]
@@ -168,6 +169,31 @@ class IfsResetTests(unittest.TestCase):
                         self.assertEqual(
                             (result.returncode, result.stdout, result.stderr),
                             (REFUSAL_STATUS.get(path, 2), "", stderr))
+                        self.assertEqual(sorted(os.listdir(home)), [])
+
+    def test_a_closed_descriptor_keeps_the_refusal_status(self):
+        # Under set -e a failing echo (stderr closed) or drain (stdin closed)
+        # would end the refusal with exit 1 instead of its own status.
+        with tempfile.TemporaryDirectory() as tmp:
+            readonly = Path(tmp) / "readonly.bash_env"
+            readonly.write_text("readonly IFS=\n")
+            empty_path = Path(tmp) / "path"
+            empty_path.mkdir()
+            home = Path(tmp) / "home"
+            home.mkdir()
+            env = {"PATH": str(empty_path), "HOME": str(home), "TMPDIR": tmp,
+                   "BASH_ENV": str(readonly)}
+            for closed in (0, 2):
+                for path in scripts():
+                    with self.subTest(closed=closed, path=path):
+                        self.assertTrue(has_prologue(path)[0], path)
+                        result = subprocess.run(
+                            ["/bin/bash", str(ROOT / path), "--help"], cwd=home, env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=20,
+                            preexec_fn=lambda fd=closed: os.close(fd))
+                        self.assertEqual((result.returncode, result.stdout),
+                                         (REFUSAL_STATUS.get(path, 2), b""))
                         self.assertEqual(sorted(os.listdir(home)), [])
 
     def test_the_probe_refuses_nothing_without_the_file(self):

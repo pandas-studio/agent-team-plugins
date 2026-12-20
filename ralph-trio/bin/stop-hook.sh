@@ -54,8 +54,8 @@ set -uo pipefail
 # the script with rc 1, without -e the script goes on with the empty IFS).
 # Exit 1, not 2: a Stop hook's exit 2 blocks the stop and loops.
 ( IFS=x ) 2>/dev/null || {
-  [ -t 0 ] || command -p cat >/dev/null 2>&1  # never leave the host a closed pipe
-  echo "stop-hook: IFS is readonly; refusing to run" >&2; exit 1
+  [ -t 0 ] || command -p cat >/dev/null 2>&1 || :  # never leave the host a closed pipe
+  echo "stop-hook: IFS is readonly; refusing to run" >&2 || :; exit 1
 }
 IFS=$' \t\n'
 

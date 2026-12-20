@@ -22,7 +22,7 @@ set -euo pipefail
 # splitting. A readonly IFS is refused: the probe runs in a subshell because the
 # assignment alone does not report it reliably (measured: under set -e it kills
 # the script with rc 1, without -e the script goes on with the empty IFS).
-( IFS=x ) 2>/dev/null || { echo "prune-views: IFS is readonly; refusing to run" >&2; exit 2; }
+( IFS=x ) 2>/dev/null || { echo "prune-views: IFS is readonly; refusing to run" >&2 || :; exit 2; }
 IFS=$' \t\n'
 # The lock scan globs: a noglob inherited through SHELLOPTS, or a GLOBIGNORE
 # set by a BASH_ENV file, would hide locks from it, and a failglob set there
