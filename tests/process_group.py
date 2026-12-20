@@ -18,7 +18,11 @@ descendants are then left running. Known limits that follow from the same rule:
   signals it is reaped there.
 - On KeyboardInterrupt, CPython's own `communicate()` and `wait()` wait up to 0.25 s for
   the child and may reap it before the exception gets here.
-In both cases the child's descendants are left running.
+- ^C between the fork and the end of the exec escapes `run()` and the Popen sites alike:
+  CPython's Popen constructor closes the pipes and re-raises without killing the child,
+  and no Popen object comes back to kill it with. That child, in a session of its own,
+  also misses the terminal's SIGINT.
+In all these cases the child's descendants are left running.
 """
 
 import os

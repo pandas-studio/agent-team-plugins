@@ -81,8 +81,6 @@ def killpg_references():
 # nothing of its own.
 TIMED_RUN_ALLOWED = {
     ("process_group.py", "exited"): 1,
-    # The oracle process_group.run is compared with.
-    ("test_process_group.py", "test_a_completed_call_matches_subprocess_run"): 1,
 }
 
 
@@ -347,6 +345,7 @@ class RunTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.beat, self.held = self.root / "beat", self.root / "held"
         self.env = dict(os.environ, BEAT=str(self.beat), HELD=str(self.held))
+        self.ready_at = time.monotonic()  # timeout_after() moves it to when the fixture is up
 
     def python(self, code, **kwargs):
         return process_group.run([sys.executable, "-c", code], **kwargs)
@@ -354,9 +353,28 @@ class RunTests(unittest.TestCase):
     def assert_beat_stopped(self):
         ProcessGroupTests.assert_beat_stopped(self)
 
+    @contextlib.contextmanager
+    def timeout_after(self, *paths):
+        """run()'s communicate() timeout starts only once every path exists, so a slow
+        start under load cannot fail the test: the start has its own 10 s deadline."""
+        real = process_group.communicate
+
+        def ready_then_communicate(proc, input=None, timeout=None):
+            deadline = time.monotonic() + 10
+            while not all(path.exists() for path in paths):
+                if time.monotonic() > deadline:
+                    process_group.kill(proc)
+                    self.fail(f"the fixture never got ready: {[str(p) for p in paths]}")
+                time.sleep(0.05)
+            self.ready_at = time.monotonic()
+            return real(proc, input, timeout=timeout)
+
+        with mock.patch.object(process_group, "communicate", ready_then_communicate):
+            yield
+
     def test_a_timeout_kills_the_whole_group(self):
-        script = HEARTBEAT + 'until [ -e "$BEAT" ]; do sleep 0.05; done\nwait\n'
-        with self.assertRaises(subprocess.TimeoutExpired):
+        script = HEARTBEAT + "wait\n"
+        with self.timeout_after(self.beat), self.assertRaises(subprocess.TimeoutExpired):
             process_group.run(["/bin/bash", "-c", script], env=self.env,
                               capture_output=True, text=True, timeout=3)
         self.assert_beat_stopped()
@@ -369,15 +387,14 @@ class RunTests(unittest.TestCase):
                 super().__init__(*args, **kwargs)
                 made.append(self)
 
-        script = HEARTBEAT + HOLDER + ('until [ -e "$BEAT" ] && [ -e "$HELD" ]; do sleep 0.05; done\n'
-                                       "wait\n")
-        started = time.monotonic()
+        script = HEARTBEAT + HOLDER + "wait\n"
         with mock.patch.object(process_group.subprocess, "Popen", RecordingPopen):
-            with self.assertRaises(subprocess.TimeoutExpired):
+            with self.timeout_after(self.beat, self.held), \
+                    self.assertRaises(subprocess.TimeoutExpired):
                 process_group.run(["/bin/bash", "-c", script], env=self.env,
                                   capture_output=True, text=True, timeout=3)
-        self.assertLess(time.monotonic() - started, 10, "the cleanup waited for the pipes")
-        self.assertTrue(self.held.exists(), "the pipe holder never left the group")
+        # The holder keeps the pipes open for 15 s from before ready_at.
+        self.assertLess(time.monotonic() - self.ready_at, 10, "the cleanup waited for the pipes")
         self.assert_beat_stopped()
         self.assertEqual(len(made), 1)
         self.assertIsNotNone(made[0].returncode)
@@ -395,7 +412,7 @@ class RunTests(unittest.TestCase):
                 "print('err', file=sys.stderr); sys.exit(3)")
         args = [sys.executable, "-c", code]
         result = process_group.run(args, input="hi", capture_output=True, text=True, timeout=10)
-        expected = subprocess.run(args, input="hi", capture_output=True, text=True, timeout=10)
+        expected = subprocess.run(args, input="hi", capture_output=True, text=True)
         for field in ("args", "returncode", "stdout", "stderr"):
             self.assertEqual(getattr(result, field), getattr(expected, field), field)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "HI\n", "err\n"))
