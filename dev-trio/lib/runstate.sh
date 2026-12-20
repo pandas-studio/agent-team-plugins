@@ -90,6 +90,13 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 RUNSTATE_SCHEMA_VERSION=1
+# The temporary _runstate_publish is writing, empty otherwise. With
+# run_cleanup (run-lifecycle.sh) installed as the EXIT trap, a temporary that
+# a trapped signal leaves between mktemp and the rename of a wrapper's publish
+# is still named here, and the trap removes it, best-effort (#427); a signal
+# during the trap's own publish is not covered. Emptied here because the
+# cleanup must never remove a path the environment brought in.
+RUNSTATE_TMP=""
 
 _runstate_now_iso() {
   # ISO-8601 with timezone, portable across BSD (macOS) and GNU date.
@@ -104,26 +111,32 @@ runstate_path() {
   printf '%s/%s.run.json' "$dir" "${base%.log}"
 }
 
-# _runstate_publish <dst> <json> — atomic write, mode 0600.
+# _runstate_publish <dst> <json> — atomic write, mode 0600. The temporary is
+# named straight in RUNSTATE_TMP, never through a local first: a trapped
+# signal handled after mktemp returns then finds it there (#427).
 _runstate_publish() {
-  local dst="$1" json="$2" tmp
-  tmp=$(mktemp "$dst.tmp.XXXXXX") || {
+  local dst="$1" json="$2"
+  RUNSTATE_TMP=$(mktemp "$dst.tmp.XXXXXX") || {
+    RUNSTATE_TMP=""
     echo "runstate: cannot create a temporary file next to $dst" >&2
     return 1
   }
-  chmod 600 "$tmp" 2>/dev/null || true
-  if ! printf '%s\n' "$json" > "$tmp"; then
-    rm -f "$tmp"
-    echo "runstate: cannot write $tmp" >&2
+  chmod 600 "$RUNSTATE_TMP" 2>/dev/null || true
+  if ! printf '%s\n' "$json" > "$RUNSTATE_TMP"; then
+    rm -f "$RUNSTATE_TMP"
+    echo "runstate: cannot write $RUNSTATE_TMP" >&2
+    RUNSTATE_TMP=""
     return 1
   fi
   # Reject directories (including symlinks to them); the check is best-effort
   # against a concurrent replacement before mv.
-  if [ -d "$dst" ] || ! mv "$tmp" "$dst"; then
-    rm -f "$tmp"
+  if [ -d "$dst" ] || ! mv "$RUNSTATE_TMP" "$dst"; then
+    rm -f "$RUNSTATE_TMP"
+    RUNSTATE_TMP=""
     echo "runstate: cannot publish $dst" >&2
     return 1
   fi
+  RUNSTATE_TMP=""
 }
 
 # _runstate_sha256 <string> — sha256 of the literal string, no newline added.
