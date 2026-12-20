@@ -1659,6 +1659,72 @@ exit 143
         self.assertIsNone(completion["timing"]["model_s"])
         self.assertIsNone(completion["timing"]["post_model_s"])
 
+    def test_a_signal_around_the_metadata_publish_leaves_no_live_run(self):
+        # The EXIT trap completes the run.json only when it knows the path, so
+        # run_begin_metadata names it before the publish (#426): a signal right
+        # after the rename must still find a completion written. "after": a mv
+        # shim sends TERM to the shell once the run.json rename has succeeded,
+        # inside _runstate_publish. "before": TERM lands before runstate_begin
+        # runs, and there is nothing to complete. "fails": a failed publish
+        # leaves RUNSTATE_LOG empty for the wrapper's own completion lines.
+        shims = self.root / "publish shims"
+        shims.mkdir()
+        (shims / "mv").write_text(
+            "#!/bin/sh\n"
+            "for destination do :; done\n"
+            "/bin/mv \"$@\" || exit $?\n"
+            # Once only: the EXIT trap's completion renames onto *.run.json too.
+            "case \"$destination\" in *.run.json)\n"
+            "  [ -e \"$D/signalled\" ] || { : > \"$D/signalled\"; kill -TERM \"$PPID\"; } ;;\n"
+            "esac\n")
+        (shims / "mv").chmod(0o755)
+        prelude = r"""
+set -euo pipefail
+. "$P/lib/runstate.sh"
+. "$P/lib/run-lifecycle.sh"
+run_cleanup_files() { return 0; }
+manifest_cleanup() { return 0; }
+manifest_is_nested() { return 1; }
+RUNSTATE_LOG=""
+LOG="$D/held.log" RUN_TAG=ask-reviewer TS=t TEAM=team PM_HOST=claude FINAL="$D/held.final.md"
+run_install_traps
+"""
+        cases = {
+            "after": ("", 143),
+            "before": ('eval "_real_$(declare -f runstate_begin)"\n'
+                       'runstate_begin() { kill -TERM $$; _real_runstate_begin "$@"; }\n', 143),
+            "fails": ("runstate_begin() { return 1; }\n", 0),
+        }
+        for shell_index, shell in enumerate(self.ifs_shells()):
+            for case, (override, want_rc) in cases.items():
+                with self.subTest(shell=shell, case=case):
+                    directory = self.root / f"{case}-{shell_index}"
+                    directory.mkdir()
+                    script = prelude.replace("run_install_traps\n", override + "run_install_traps\n")
+                    script += "run_begin_metadata reviewer dev-trio-review reviewer codex native\n"
+                    script += "printf '<%s>\\n' \"$RUNSTATE_LOG\"\n"
+                    path = f"{shims}:{self.env['PATH']}" if case == "after" else self.env["PATH"]
+                    result = subprocess.run(
+                        [shell, "-c", script],
+                        env=self.env | dict(P=str(self.plugin), D=str(directory), PATH=path),
+                        text=True, capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, want_rc, result.stderr)
+                    sidecar = directory / "held.run.json"
+                    if case == "after":
+                        self.assertEqual((result.stdout, result.stderr), ("", ""))
+                        completion = json.loads(sidecar.read_text())["completion"]
+                        self.assertIsNotNone(completion)
+                        self.assertEqual((completion["reason"], completion["exit_code"]), ("aborted", 143))
+                    elif case == "before":
+                        self.assertEqual((result.stdout, result.stderr), ("", ""))
+                        self.assertFalse(sidecar.exists())
+                    else:
+                        self.assertEqual(result.stdout, "<>\n")
+                        self.assertEqual(
+                            result.stderr,
+                            "[ask-reviewer] run metadata unavailable; the dashboard will show this run as legacy\n")
+                        self.assertFalse(sidecar.exists())
+
     def test_exit_trap_reads_no_clock_after_a_published_completion(self):
         # Once the wrapper has published its completion, the EXIT trap does as
         # little as it can: a signal during a command there can still change

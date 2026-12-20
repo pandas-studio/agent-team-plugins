@@ -255,6 +255,15 @@ run_write_header() {
 # `native` or `stdout`; any other value is recorded as "none". It is never read
 # from the registry here: a read of its own could disagree with the run's
 # decision when the models config changes in between (#334).
+#
+# RUNSTATE_LOG names the log before runstate_begin runs, because the EXIT trap
+# completes the run.json only when it knows the path: set after the call, a
+# signal handled once the rename had published the file, before the assignment,
+# left a run.json with completion null, which reads as a run still going
+# (#426). A signal before the rename finds no file there (unless one already
+# existed), and the trap's completion then fails silently. A failed publish
+# empties RUNSTATE_LOG again, so the wrapper's own completion is skipped as
+# before.
 run_begin_metadata() {
   local channel="$1" variant="$2" role="$3" model="$4" final_source="$5" nested
   shift 5
@@ -264,13 +273,13 @@ run_begin_metadata() {
   else
     nested=false
   fi
-  if runstate_begin "$LOG" channel="$channel" wrapper="$RUN_TAG.sh" \
+  RUNSTATE_LOG="$LOG"
+  if ! runstate_begin "$LOG" channel="$channel" wrapper="$RUN_TAG.sh" \
        variant="$variant" team="$TEAM" run_stem="$channel-$TS" \
        started_display="$TS" pid="$$" role="$role" model="$model" \
        pm_host="$PM_HOST" final_path="$FINAL" final_source="$final_source" \
        nested="$nested" "$@"; then
-    RUNSTATE_LOG="$LOG"
-  else
+    RUNSTATE_LOG=""
     echo "[$RUN_TAG] run metadata unavailable; the dashboard will show this run as legacy" >&2
   fi
 }
