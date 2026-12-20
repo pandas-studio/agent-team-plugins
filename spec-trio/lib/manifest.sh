@@ -38,6 +38,9 @@
 # Caller responsibility: source this file, then on any cleanup path
 # (trap INT TERM, error exits, normal exit) call manifest_finalize on
 # success or manifest_cleanup on abort. The tmp file otherwise leaks.
+# Known limit (#428): a signal sent to the whole process group can kill
+# mktemp after it created a temporary and before it printed the name; no
+# variable then names that file, and manifest_cleanup cannot remove it.
 #
 # Nesting contract (RFC 0004 PR 6, env var MANIFEST_PARENT_TMP):
 #   When a parent variant (ralph-trio, spec-trio, …) invokes a child
