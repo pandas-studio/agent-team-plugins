@@ -6,6 +6,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "ralph-trio/lib/stage-result.sh"
@@ -44,8 +48,8 @@ class StageResultTests(unittest.TestCase):
 
     def run_stage(self, command, role="coder", expected=0, cli="0", evidence=None, setup=""):
         script = RUN.replace("rc=0\n", setup + "\nrc=0\n", 1)
-        result = subprocess.run(["bash", "-c", script, "test", str(LIB), str(self.repo), role, command],
-                                env=self.env, capture_output=True, text=True, timeout=15)
+        result = process_group.run(["bash", "-c", script, "test", str(LIB), str(self.repo), role, command],
+                                   env=self.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data["rc"], expected, result.stderr)
@@ -248,9 +252,9 @@ class StageResultTests(unittest.TestCase):
         script = RUN.replace("rc=0\n", "STAGE_PROMPT=first\nrc=0\n", 1) + \
             'echo "left=${STAGE_PROMPT+set}"\n' \
             'stage_run "$3" "$2" "$2/.harness/second.log" bash -c "cat > .harness/second-seen; echo ok"\n'
-        result = subprocess.run(["bash", "-c", script, "test", str(LIB), str(self.repo), "planner",
-                                 "cat > .harness/first-seen; echo ok"],
-                                env=self.env, capture_output=True, text=True, timeout=15)
+        result = process_group.run(["bash", "-c", script, "test", str(LIB), str(self.repo), "planner",
+                                    "cat > .harness/first-seen; echo ok"],
+                                   env=self.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("left=\n", result.stdout)
         self.assertEqual((self.repo / ".harness/first-seen").read_text(), "first\n")
@@ -264,9 +268,9 @@ class NeedSectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="need-section-") as tmp:
             answer = Path(tmp) / "answer.md"
             answer.write_bytes(text.encode())
-            result = subprocess.run(["bash", "-c", '. "$1"; stage_need_section "$2" "$3"', "test",
-                                     str(LIB), str(answer), heading],
-                                    capture_output=True, text=True, timeout=15)
+            result = process_group.run(["bash", "-c", '. "$1"; stage_need_section "$2" "$3"', "test",
+                                        str(LIB), str(answer), heading],
+                                       capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
@@ -309,9 +313,9 @@ class NeedSectionTests(unittest.TestCase):
 
     def test_crlf_and_missing_file(self):
         self.assertEqual(self.section("## NEED RESEARCH\r\n- q\r\n"), "- q\n")
-        result = subprocess.run(["bash", "-c", '. "$1"; stage_need_section "" "NEED RESEARCH" </dev/null; echo rc=$?',
-                                 "test", str(LIB)], input="## NEED RESEARCH\n- stdin\n",
-                                capture_output=True, text=True, timeout=15)
+        result = process_group.run(["bash", "-c", '. "$1"; stage_need_section "" "NEED RESEARCH" </dev/null; echo rc=$?',
+                                    "test", str(LIB)], input="## NEED RESEARCH\n- stdin\n",
+                                   capture_output=True, text=True, timeout=15)
         self.assertEqual(result.stdout, "rc=0\n")
 
 

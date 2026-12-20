@@ -8,6 +8,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 COPIES = ("dev-trio", "ralph-trio", "spec-trio")
@@ -53,7 +57,7 @@ manifest_add_input kind=big value="$big"
         for copy in COPIES:
             with self.subTest(copy=copy):
                 env = {k: v for k, v in os.environ.items() if not k.startswith("MANIFEST_")}
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", script],
                     env=env | dict(P=str(ROOT / copy), R=str(self.root), C=copy, PATH=self.path),
                     text=True, capture_output=True, timeout=20)

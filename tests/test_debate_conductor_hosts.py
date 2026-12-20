@@ -88,7 +88,7 @@ class DebateHostTests(unittest.TestCase):
         executable = self.plugin / "bin" / script
         if not executable.exists():
             executable = self.plugin / "lib" / script
-        result = subprocess.run(
+        result = process_group.run(
             [str(executable), *args], cwd=self.workspace,
             env=self.env | env, input="", text=True, capture_output=True, timeout=20,
         )
@@ -225,7 +225,7 @@ class DebateHostTests(unittest.TestCase):
             tool.write_text("#!/usr/bin/env sh\nexit 0\n")
             tool.chmod(0o755)
 
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin" / "debate-conductor-doctor.sh")],
             cwd=self.workspace,
             env=self.env | {
@@ -250,11 +250,11 @@ class DebateHostTests(unittest.TestCase):
         script = self.root / "doctor-generator-stub.sh"
         script.write_text(stub + "\n")
         flags = ["--input-format", "text", "--output-format", "text"]
-        valid = subprocess.run(["bash", str(script), *flags], input="draft", text=True,
-                               capture_output=True, timeout=5)
+        valid = process_group.run(["bash", str(script), *flags], input="draft", text=True,
+                                  capture_output=True, timeout=5)
         self.assertEqual(valid.returncode, 0, valid.stderr)
-        invalid = subprocess.run(["bash", str(script), *flags[:-1], "json"], input="draft",
-                                 text=True, capture_output=True, timeout=5)
+        invalid = process_group.run(["bash", str(script), *flags[:-1], "json"], input="draft",
+                                    text=True, capture_output=True, timeout=5)
         self.assertEqual(invalid.returncode, 2, invalid.stdout + invalid.stderr)
         self.assertIn("expected stdin text flags", invalid.stderr)
 
@@ -769,7 +769,7 @@ class DebateHostTests(unittest.TestCase):
         for entry in (empty, dangling):
             with self.subTest(entry=entry.name):
                 before = self.entry_state(entry)
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", '. "$1"; set -euo pipefail; _debate_create_role_log "$2"; echo created',
                      "_", str(self.plugin / "lib/answer.sh"), str(entry)],
                     env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
@@ -778,7 +778,7 @@ class DebateHostTests(unittest.TestCase):
                 self.assertEqual(self.entry_state(entry), before)
                 self.assertFalse((cases / "would-be-created").exists())
         fresh = cases / "fresh.log"
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", '. "$1"; set -euo pipefail; _debate_create_role_log "$2"; echo created',
              "_", str(self.plugin / "lib/answer.sh"), str(fresh)],
             env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
@@ -815,7 +815,7 @@ class DebateHostTests(unittest.TestCase):
         for flag, setting in (("-C", "on"), ("+C", "off")):
             with self.subTest(noclobber=setting):
                 new = cases / f"new-{setting}.log"
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", script, "_", str(self.plugin / "lib/answer.sh"), flag,
                      str(new), str(cases / "taken.log")],
                     env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
@@ -851,7 +851,7 @@ class DebateHostTests(unittest.TestCase):
         }
         for path, rc in expected.items():
             with self.subTest(entry=path.name):
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", '. "$1"; exec 8<"$2"; _debate_role_log_fd_is_new "$2"',
                      "_", str(self.plugin / "lib/answer.sh"), str(path)],
                     env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
@@ -2323,7 +2323,7 @@ stream_header() {
             '{"v":1,"t":"end","id":"x","round":2,"role":"gen","rc":0}\n' * 60000)
         for n in range(1, 200):
             (debate / f".round-{n}-gen.done").touch()
-        probe = subprocess.run(
+        probe = process_group.run(
             ["bash", "-c",
              'set -euo pipefail; . "$1"; for n in 1 2 500; do '
              'rc=0; round_is_complete "$2" "$n" || rc=$?; printf "%s:%s " "$n" "$rc"; done',
@@ -2466,7 +2466,7 @@ stream_header() {
 
     def read_receipt(self, receipt):
         """Run the plugin's own strict reader over a receipt file."""
-        return subprocess.run(
+        return process_group.run(
             ["bash", "-c", 'set -uo pipefail; . "$1"; debate_receipt_read "$2"',
              "bash", str(self.plugin / "lib" / "debate-result.sh"), str(receipt)],
             text=True, capture_output=True, timeout=60)
@@ -2570,7 +2570,7 @@ stream_header() {
                 (debate / "index.jsonl").write_text("".join(l + "\n" for l in lines))
             for name in sidecars:
                 (debate / name).touch()
-            return subprocess.run(
+            return process_group.run(
                 ["bash", "-c",
                  'set -uo pipefail; . "$1"; completed_round_file "$2" "$3" "$4"',
                  "bash", str(self.plugin / "lib" / "index.sh"), str(debate),
@@ -3124,8 +3124,8 @@ stream_header() {
     def library(self, shell, call, **env):
         lib = self.plugin / "lib" / "index.sh"
         script = f"set -euo pipefail; . '{lib}'; {call}"
-        return subprocess.run([shell, "-c", script, "bash"], env=self.env | env, stdin=subprocess.DEVNULL,
-                              text=True, capture_output=True, timeout=20)
+        return process_group.run([shell, "-c", script, "bash"], env=self.env | env, stdin=subprocess.DEVNULL,
+                                 text=True, capture_output=True, timeout=20)
 
     def test_ledger_readers_report_a_failed_read(self):
         debate = self.completed_debate("-n", "2")
@@ -3401,7 +3401,7 @@ stream_header() {
             tool.chmod(0o755)
         # Printed and then failed: a smoke check that ignores the status would pass.
         env = self.jq_shim(("-rRn", ""), mode="output")
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin" / "debate-conductor-doctor.sh")],
             cwd=self.workspace,
             env=self.env | {"PATH": str(tools) + os.pathsep + env["PATH"]},

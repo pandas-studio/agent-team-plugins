@@ -75,6 +75,39 @@ def killpg_references():
     return found
 
 
+# Every `subprocess.run` with a `timeout=` keyword in tests/**/*.py, by (file, enclosing
+# function). A timed call goes through process_group.run, which kills the whole group on a
+# timeout; subprocess.run kills only the direct child (#453). `exited()`'s `ps` starts
+# nothing of its own.
+TIMED_RUN_ALLOWED = {
+    ("process_group.py", "exited"): 1,
+    # The oracle process_group.run is compared with.
+    ("test_process_group.py", "test_a_completed_call_matches_subprocess_run"): 1,
+}
+
+
+def timed_run_references():
+    """{(file, enclosing function): count} of timed `subprocess.run` calls in tests/**/*.py."""
+    found = {}
+    for path in sorted(TESTS.rglob("*.py")):
+        tree = ast.parse(path.read_text(), str(path))
+
+        def visit(node, function):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function = node.name
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "run" and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "subprocess"
+                    and any(keyword.arg == "timeout" for keyword in node.keywords)):
+                key = (str(path.relative_to(TESTS)), function)
+                found[key] = found.get(key, 0) + 1
+            for child in ast.iter_child_nodes(node):
+                visit(child, function)
+
+        visit(tree, None)
+    return found
+
+
 @contextlib.contextmanager
 def without_waitid():
     """process_group.exited() as on macOS before Python 3.13, where os.waitid is missing."""
@@ -300,6 +333,95 @@ class ProcessGroupTests(unittest.TestCase):
 
     def test_test_modules_end_their_children_through_process_group(self):
         self.assertEqual(killpg_references(), KILLPG_ALLOWED)
+
+    def test_timed_calls_go_through_process_group_run(self):
+        self.assertEqual(timed_run_references(), TIMED_RUN_ALLOWED)
+
+
+class RunTests(unittest.TestCase):
+    """process_group.run(): subprocess.run's contract, with the whole group ended."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.beat, self.held = self.root / "beat", self.root / "held"
+        self.env = dict(os.environ, BEAT=str(self.beat), HELD=str(self.held))
+
+    def python(self, code, **kwargs):
+        return process_group.run([sys.executable, "-c", code], **kwargs)
+
+    def assert_beat_stopped(self):
+        ProcessGroupTests.assert_beat_stopped(self)
+
+    def test_a_timeout_kills_the_whole_group(self):
+        script = HEARTBEAT + 'until [ -e "$BEAT" ]; do sleep 0.05; done\nwait\n'
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process_group.run(["/bin/bash", "-c", script], env=self.env,
+                              capture_output=True, text=True, timeout=3)
+        self.assert_beat_stopped()
+
+    def test_a_timeout_returns_and_closes_the_pipes_a_process_outside_the_group_holds(self):
+        made = []
+
+        class RecordingPopen(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                made.append(self)
+
+        script = HEARTBEAT + HOLDER + ('until [ -e "$BEAT" ] && [ -e "$HELD" ]; do sleep 0.05; done\n'
+                                       "wait\n")
+        started = time.monotonic()
+        with mock.patch.object(process_group.subprocess, "Popen", RecordingPopen):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process_group.run(["/bin/bash", "-c", script], env=self.env,
+                                  capture_output=True, text=True, timeout=3)
+        self.assertLess(time.monotonic() - started, 10, "the cleanup waited for the pipes")
+        self.assertTrue(self.held.exists(), "the pipe holder never left the group")
+        self.assert_beat_stopped()
+        self.assertEqual(len(made), 1)
+        self.assertIsNotNone(made[0].returncode)
+        self.assertTrue(made[0].stdout.closed and made[0].stderr.closed,
+                        "the parent's pipe ends were left open")
+
+    def test_a_timeout_carries_the_output_so_far(self):
+        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+            self.python("import sys, time; print('partial', flush=True); time.sleep(30)",
+                        capture_output=True, text=True, timeout=3)
+        self.assertIn(b"partial", caught.exception.stdout)
+
+    def test_a_completed_call_matches_subprocess_run(self):
+        code = ("import sys; print(sys.stdin.read().upper()); "
+                "print('err', file=sys.stderr); sys.exit(3)")
+        args = [sys.executable, "-c", code]
+        result = process_group.run(args, input="hi", capture_output=True, text=True, timeout=10)
+        expected = subprocess.run(args, input="hi", capture_output=True, text=True, timeout=10)
+        for field in ("args", "returncode", "stdout", "stderr"):
+            self.assertEqual(getattr(result, field), getattr(expected, field), field)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "HI\n", "err\n"))
+
+    def test_check_raises_with_the_output(self):
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.python("import sys; print('out'); print('err', file=sys.stderr); sys.exit(4)",
+                        capture_output=True, text=True, check=True, timeout=10)
+        self.assertEqual((caught.exception.returncode, caught.exception.output,
+                          caught.exception.stderr), (4, "out\n", "err\n"))
+        self.assertEqual(self.python("pass", check=True, timeout=10).returncode, 0)
+
+    def test_the_child_leads_a_session_of_its_own(self):
+        result = self.python("import os; print(os.getsid(0) == os.getpid() == os.getpgrp())",
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.stdout, "True\n")
+
+    def test_arguments_subprocess_run_refuses_are_refused(self):
+        with self.assertRaises(ValueError):
+            self.python("pass", input="x", stdin=subprocess.DEVNULL, timeout=10)
+        with self.assertRaises(ValueError):
+            self.python("pass", capture_output=True, stdout=subprocess.DEVNULL, timeout=10)
+        with self.assertRaises(TypeError):
+            self.python("pass", start_new_session=False, timeout=10)
+        with self.assertRaises(TypeError):
+            process_group.run([sys.executable, "-c", "pass"])  # no timeout
 
 
 if __name__ == "__main__":

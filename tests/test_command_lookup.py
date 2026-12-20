@@ -17,6 +17,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELLS = tuple(dict.fromkeys(s for s in ("/bin/bash", shutil.which("bash")) if s and os.path.exists(s)))
@@ -56,9 +60,9 @@ class CommandLookupTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def check(self, shell, plugin, function, host_var, override, model):
-        return subprocess.run([shell, "-c", CHECK, "_", str(ROOT / plugin), function, override, model],
-                              capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
-                              env=self.env | {host_var: "codex"})
+        return process_group.run([shell, "-c", CHECK, "_", str(ROOT / plugin), function, override, model],
+                                 capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                                 env=self.env | {host_var: "codex"})
 
     def test_check_cli_refuses_a_function_or_a_non_executable_file(self):
         for shell in SHELLS:
@@ -82,9 +86,9 @@ class CommandLookupTests(unittest.TestCase):
         # registry_list_model_ids is a function of agent-team-models.sh's own shell.
         for plugin in ("dev-trio", "debate-conductor"):
             with self.subTest(plugin=plugin):
-                result = subprocess.run([str(ROOT / plugin / "bin" / "agent-team-models.sh"), "doctor"],
-                                        capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
-                                        env=self.env | {"CODEX_CLI": "registry_list_model_ids"})
+                result = process_group.run([str(ROOT / plugin / "bin" / "agent-team-models.sh"), "doctor"],
+                                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                                           env=self.env | {"CODEX_CLI": "registry_list_model_ids"})
                 lines = [line for line in result.stdout.splitlines() if line.lstrip().startswith("[")
                          and " codex -> " in line]
                 self.assertEqual(lines, ["  [warn] codex -> registry_list_model_ids "
@@ -92,10 +96,10 @@ class CommandLookupTests(unittest.TestCase):
 
     def test_dev_trio_doctor_reports_a_function_named_reviewer_cli_missing(self):
         # Default mode: --smoke-only skips the role check.
-        result = subprocess.run([str(ROOT / "dev-trio" / "bin" / "dev-trio-doctor.sh")],
-                                capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL,
-                                env=self.env | {"DEV_TRIO_PM_HOST": "claude", "DEV_TRIO_REVIEWER_MODEL": "codex",
-                                                "REVIEWER_CLI": "registry_list_model_ids"})
+        result = process_group.run([str(ROOT / "dev-trio" / "bin" / "dev-trio-doctor.sh")],
+                                   capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL,
+                                   env=self.env | {"DEV_TRIO_PM_HOST": "claude", "DEV_TRIO_REVIEWER_MODEL": "codex",
+                                                   "REVIEWER_CLI": "registry_list_model_ids"})
         lines = [line for line in (result.stdout + result.stderr).splitlines() if "reviewer -> " in line]
         self.assertEqual(len(lines), 1, result.stdout + result.stderr)
         self.assertIn("reviewer -> codex: registry_list_model_ids missing; live invocation unavailable", lines[0])
@@ -186,11 +190,11 @@ class StageOverrideTests(unittest.TestCase):
                                       for var, stub in overrides.items()}
                     env[f"BASH_FUNC_{name}%%"] = f'() {{ echo "FUNCTION {name}" >> "$TRACE"; }}'
                     # The collision is real only if this bash imports the function.
-                    imported = subprocess.run([shell, "-c", f"type -t {name}"], env=env, capture_output=True,
-                                              text=True, timeout=20, stdin=subprocess.DEVNULL)
+                    imported = process_group.run([shell, "-c", f"type -t {name}"], env=env, capture_output=True,
+                                                 text=True, timeout=20, stdin=subprocess.DEVNULL)
                     self.assertEqual(imported.stdout, "function\n", imported.stderr)
-                    result = subprocess.run([shell, str(ROOT / argv[0]), *argv[1:]], cwd=repo, env=env,
-                                            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                    result = process_group.run([shell, str(ROOT / argv[0]), *argv[1:]], cwd=repo, env=env,
+                                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
                     trace = self.trace.read_text().splitlines() if self.trace.exists() else []
                     expected = [f"EXECUTABLE {(self.path_bin if var == colliding else self.abs_bin) / stub} -p"
                                 for var, stub in overrides.items()]

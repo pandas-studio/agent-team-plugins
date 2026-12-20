@@ -5,6 +5,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +23,7 @@ class PublicationSafetyTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("MANIFEST_")}
 
     def shell(self, plugin, script, **extra_env):
-        return subprocess.run(
+        return process_group.run(
             ["bash", "-c", script],
             env=self.env | dict(P=str(ROOT / plugin), R=str(self.root), C=plugin) | extra_env,
             text=True, capture_output=True, timeout=20,
@@ -112,7 +116,7 @@ exit 95
                     else:
                         destination.mkdir()
                         directory = destination
-                    result = subprocess.run(
+                    result = process_group.run(
                         ["bash", "-c", '''
 set -eu
 . "$P/lib/manifest.sh"
@@ -140,7 +144,7 @@ printf '%s\n' "$MANIFEST_TMP"
                 else:
                     destination.mkdir()
                     directory = destination
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", '''
 set -eu
 . "$P/lib/runstate.sh"

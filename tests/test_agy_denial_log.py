@@ -6,6 +6,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 LIB = Path(__file__).resolve().parents[1] / "dev-trio/lib/agy-denial.sh"
 
@@ -47,7 +51,7 @@ class AgyDenialLogTests(unittest.TestCase):
         script = '. "$1"; shift; "$@"'
         if strict:
             script = f'set -euo pipefail; {script}; printf "%s" "$AFTER"'
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script, "bash", str(LIB), function, *args],
             stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=15, check=False,
             env={**os.environ, "AFTER": self.AFTER},
