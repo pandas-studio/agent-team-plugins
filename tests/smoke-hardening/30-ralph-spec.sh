@@ -142,6 +142,21 @@ chmod +x "$TMP/meta-bin/ask-reviewer.sh"
   "$ROOT/ralph-trio/bin/ralph-meta.sh" --since "1 hour ago" >/dev/null 2>"$TMP/meta.err" </dev/null) || true
 assert_eq "$(sed -n 's/.*ralph commits found: //p' "$TMP/meta.err")" "1"
 assert_eq "$(sed -n 's/.*ralph logs found: //p' "$TMP/meta.err")" "1"
+# #455: a BASH_ENV file runs before ralph-meta and can empty IFS. ralph-meta
+# restores the default first; a git function defined in that file records the
+# IFS each git call runs under, including the one in the process substitution
+# that walks --base-ref's range.
+printf 'IFS=\ngit() { printf "%%s %%q\\n" "$1" "$IFS" >> "%s"; command git "$@"; }\n' "$TMP/meta-ifs" > "$TMP/meta-ifs.sh"
+: > "$TMP/meta-ifs"
+META_BASE=$(git -C "$DRV" rev-list --max-parents=0 HEAD | head -n 1)
+(cd "$DRV" && env PATH="$TMP/meta-bin:$PATH" AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/meta-ws" \
+  BASH_ENV="$TMP/meta-ifs.sh" "$ROOT/ralph-trio/bin/ralph-meta.sh" --since "1 hour ago" --base-ref "$META_BASE" \
+  >/dev/null 2>"$TMP/meta-ifs.err" </dev/null) || true
+assert_eq "$(sed -n 's/.*ralph commits found: //p' "$TMP/meta-ifs.err")" \
+  "$(git -C "$DRV" log "$META_BASE..HEAD" --since="1 hour ago" --grep='^ralph' --pretty=tformat:%h | wc -l | tr -d ' ')"
+# The range walk itself ran through the function, and every call saw the default.
+assert_ok grep -q '^log ' "$TMP/meta-ifs"
+assert_eq "$(cut -d' ' -f2- "$TMP/meta-ifs" | sort -u)" "\$' \\t\\n'"
 
 # A failed BSD-style probe may write stdout on GNU stat; it must not contaminate
 # the successful fallback's numeric mtime. Reproduce on every host.
