@@ -32,6 +32,11 @@ HOLDER = (shlex.quote(sys.executable) + " -c " + shlex.quote(
     "import os, time; os.setsid(); open(os.environ['HELD'], 'w').close(); time.sleep(15)")
     + " &\n")
 
+# HOLDER for process_group.run, whose timeout can start up to 10 s after the holder: it
+# outlives that wait plus the 10 s bound, so a cleanup that drains the pipes still fails.
+LONG_HOLDER = HOLDER.replace("time.sleep(15)", "time.sleep(30)")
+assert LONG_HOLDER != HOLDER
+
 # Every `os.killpg` in tests/**/*.py outside process_group.py, by (file, enclosing
 # function): each sends the signal a test is about, already ignores both errors, or
 # kills tmux viewers that are not the test's children. A child that a test merely has to
@@ -361,11 +366,16 @@ class RunTests(unittest.TestCase):
 
         def ready_then_communicate(proc, input=None, timeout=None):
             deadline = time.monotonic() + 10
-            while not all(path.exists() for path in paths):
-                if time.monotonic() > deadline:
-                    process_group.kill(proc)
-                    self.fail(f"the fixture never got ready: {[str(p) for p in paths]}")
-                time.sleep(0.05)
+            try:
+                while not all(path.exists() for path in paths):
+                    if time.monotonic() > deadline:
+                        self.fail(f"the fixture never got ready: {[str(p) for p in paths]}")
+                    time.sleep(0.05)
+            except BaseException:
+                # The real communicate() has not taken over yet: end the group here,
+                # also on ^C.
+                process_group.kill(proc)
+                raise
             self.ready_at = time.monotonic()
             return real(proc, input, timeout=timeout)
 
@@ -387,13 +397,13 @@ class RunTests(unittest.TestCase):
                 super().__init__(*args, **kwargs)
                 made.append(self)
 
-        script = HEARTBEAT + HOLDER + "wait\n"
+        script = HEARTBEAT + LONG_HOLDER + "wait\n"
         with mock.patch.object(process_group.subprocess, "Popen", RecordingPopen):
             with self.timeout_after(self.beat, self.held), \
                     self.assertRaises(subprocess.TimeoutExpired):
                 process_group.run(["/bin/bash", "-c", script], env=self.env,
                                   capture_output=True, text=True, timeout=3)
-        # The holder keeps the pipes open for 15 s from before ready_at.
+        # The holder keeps the pipes open for 30 s from at most 10 s before ready_at.
         self.assertLess(time.monotonic() - self.ready_at, 10, "the cleanup waited for the pipes")
         self.assert_beat_stopped()
         self.assertEqual(len(made), 1)
@@ -402,8 +412,12 @@ class RunTests(unittest.TestCase):
                         "the parent's pipe ends were left open")
 
     def test_a_timeout_carries_the_output_so_far(self):
-        with self.assertRaises(subprocess.TimeoutExpired) as caught:
-            self.python("import sys, time; print('partial', flush=True); time.sleep(30)",
+        printed = self.root / "printed"
+        code = ("import os, time; print('partial', flush=True); "
+                "open(os.environ['PRINTED'], 'w').close(); time.sleep(30)")
+        with self.timeout_after(printed), \
+                self.assertRaises(subprocess.TimeoutExpired) as caught:
+            self.python(code, env=dict(os.environ, PRINTED=str(printed)),
                         capture_output=True, text=True, timeout=3)
         self.assertIn(b"partial", caught.exception.stdout)
 
