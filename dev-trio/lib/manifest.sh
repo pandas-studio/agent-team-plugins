@@ -201,8 +201,12 @@ manifest_init() {
   log_base=$(basename "$log_path")
   log_base="${log_base%.log}"
   MANIFEST_PATH="$log_dir/$log_base.manifest.json"
-  local manifest_tmp
-  manifest_tmp=$(mktemp "$MANIFEST_PATH.tmp.XXXXXX") || {
+  # Straight into the variable manifest_cleanup reads: a trapped signal
+  # handled while the temporary is filled then finds it named (#427). Held
+  # in a local until the write succeeded, it was left behind (#418 did the
+  # same for the research snapshot).
+  MANIFEST_TMP=$(mktemp "$MANIFEST_PATH.tmp.XXXXXX") || {
+    MANIFEST_TMP=""
     echo "manifest_init: cannot create a private temporary file next to $MANIFEST_PATH" >&2
     return 1
   }
@@ -225,12 +229,12 @@ manifest_init() {
        inputs: [],
        verdict: null,
        log_path: $log_path
-     }' > "$manifest_tmp"; then
-    rm -f "$manifest_tmp"
+     }' > "$MANIFEST_TMP"; then
+    rm -f "$MANIFEST_TMP"
+    MANIFEST_TMP=""
     echo "manifest_init: cannot initialize $MANIFEST_PATH" >&2
     return 1
   fi
-  MANIFEST_TMP="$manifest_tmp"
   MANIFEST_RUN_ID="$run_id"
 }
 
