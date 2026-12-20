@@ -82,12 +82,22 @@
 # an out-of-band transcript (see run_cleanup_files) is kept and named at exit,
 # after the `(log: …)` line, even when the review was published.
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455). A fresh bash
+# never imports IFS from the environment, but a BASH_ENV file runs first and can
+# set it. Under an empty IFS, bash 3.2 expands ${a[@]+"${a[@]}"} and ${1+"$@"}
+# as one word, and every unquoted expansion here and in the libraries stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "ask-reviewer: IFS is readonly; refusing to run" >&2; exit 2; }
+IFS=$' \t\n'
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
 # by the time the CLI is resolved this script has assigned variables of its own
 # and the registry functions declare locals (`id`, `cmd`, …), so a live
 # `${!name}` would return those whenever the names coincide. Defined and run
-# here, before any assignment and before anything is loaded.
+# here, before any assignment but the IFS reset above (IFS itself is never
+# recorded) and before anything is loaded.
 #
 # Two indexed arrays, _REGISTRY_ENV_NAMES and _REGISTRY_ENV_VALUES: bash never
 # passes an array to a child, even under `set -a`, and never imports one, so a
@@ -712,9 +722,9 @@ REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" |
 
 # The capture mode, decided once for this run (#299): the dispatch and the
 # transcript fallback after it both follow this decision, whatever the models
-# config says by then. It is kept as a function, not a variable: the registry
-# reads an env_command override with ${!name}, so a variable set here is one a
-# model's env_command could resolve to. Unreadable is a setup error (#296).
+# config says by then. It is kept as a function, not a variable, which no
+# env_command can name (the registry reads the override from the entry
+# snapshot, #317). Unreadable is a setup error (#296).
 # The definition rule first, on every PM host (a Claude PM's dev_trio_check_cli
 # checks nothing): a malformed final_args gets the rule's reason, not a read error.
 registry_check_model "$REVIEWER_MODEL" || exit $?
@@ -932,6 +942,9 @@ fi
 # below reaches the caller. Nothing extra is handed to the CLI: a descriptor of
 # the caller's own streams is exactly what a leaked descendant must not be
 # given, which is why a saved duplicate was rejected for this.
+# The status is recorded in _REGISTRY_ABORT_RC[1], the slot the registry checks
+# right before it starts the CLI (registry.sh's header): a signal that arrives
+# while the call is still being set up starts no CLI (#425).
 # reviewer_dispatch — run the reviewer CLI; its status is the CLI's.
 # A fresh round is a registry call: registry_run_native for a native capture
 # mode, registry_run with no final file otherwise. A resumed one runs the Codex command
@@ -964,21 +977,27 @@ reviewer_dispatch() {
   # status is returned. A caller that did not set the variable needs nothing
   # here: the pin then made a plain shell variable, which no child inherits.
   [ -z "$RESUME_CONFIG_WAS_SET" ] || AGENT_TEAM_MODELS_CONFIG="$RESUME_CONFIG_ENV"
-  if [ -n "$_REGISTRY_STDBUF" ]; then
-    "$_REGISTRY_STDBUF" -oL "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+  # The registry's launch check, as the last step before the start (#425); a
+  # refused start goes through the pin's restore below like a finished one.
+  if _registry_launch_gate "$REVIEWER_MODEL"; then
+    if [ -n "$_REGISTRY_STDBUF" ]; then
+      "$_REGISTRY_STDBUF" -oL "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+    else
+      # As registry.sh does: not a shell function of that name (#370).
+      command -- "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+    fi
+    rc=$?
   else
-    # As registry.sh does: not a shell function of that name (#370).
-    command -- "$RESUME_BIN" "${argv[@]}" <<< "$PROMPT"
+    rc=$?
   fi
-  rc=$?
   AGENT_TEAM_MODELS_CONFIG=/dev/null/built-in-models-only
   return "$rc"
 }
 run_mark_model_start
-SIGNAL_RC=0
-trap 'SIGNAL_RC=130' INT
-trap 'SIGNAL_RC=143' TERM
-trap 'SIGNAL_RC=129' HUP
+_REGISTRY_ABORT_RC[1]=0
+trap '_REGISTRY_ABORT_RC[1]=130' INT
+trap '_REGISTRY_ABORT_RC[1]=143' TERM
+trap '_REGISTRY_ABORT_RC[1]=129' HUP
 set +e
 reviewer_dispatch >&8 2>&8 7<&- 9>&-
 RC=$?
@@ -1000,9 +1019,9 @@ run_mark_model_end
 # Printing it here rather than from the EXIT trap is deliberate: a trap firing
 # during the call runs with its `>&8 2>&8` still in effect, so the line would
 # land in the log instead of on stderr. The EXIT trap records the abort.
-if [ "$SIGNAL_RC" -ne 0 ]; then
-  echo "(log: $LOG, final: $FINAL, rc=$SIGNAL_RC)" >&2 || true
-  exit "$SIGNAL_RC"
+if [ "${_REGISTRY_ABORT_RC[1]}" -ne 0 ]; then
+  echo "(log: $LOG, final: $FINAL, rc=${_REGISTRY_ABORT_RC[1]})" >&2 || true
+  exit "${_REGISTRY_ABORT_RC[1]}"
 fi
 # Read the exact bytes present at the post-call boundary through the held
 # descriptor. Path replacement after creation cannot alter replay or parsing.

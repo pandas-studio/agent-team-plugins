@@ -48,7 +48,7 @@ class CheckShArgumentTests(unittest.TestCase):
                 result, ran = self.run_check(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(
-                    result.stderr, "usage: scripts/check.sh [all|tests|tests-dev|smoke|rest]\n"
+                    result.stderr, "usage: scripts/check.sh [all|tests|tests-dev|tests-debate|smoke|rest]\n"
                 )
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(ran, "a check ran after a refused argument")
@@ -56,7 +56,7 @@ class CheckShArgumentTests(unittest.TestCase):
     def test_each_part_is_accepted(self):
         # The stub python3 ends the run at the preflight with its own code, so
         # 97 and the marker mean the argument was accepted and nothing else ran.
-        for args in ((), ("all",), ("tests",), ("tests-dev",), ("smoke",), ("rest",)):
+        for args in ((), ("all",), ("tests",), ("tests-dev",), ("tests-debate",), ("smoke",), ("rest",)):
             with self.subTest(args=args):
                 result, ran = self.run_check(*args)
                 self.assertEqual(result.returncode, 97, result.stderr)
@@ -75,7 +75,7 @@ class CheckShTestPartsTests(unittest.TestCase):
             stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(log))}\n')
             stub.chmod(0o755)
             env = os.environ | {"PATH": tmp + os.pathsep + os.environ["PATH"]}
-            for part, half in (("tests", "other"), ("tests-dev", "dev")):
+            for part, half in (("tests", "other"), ("tests-dev", "dev"), ("tests-debate", "debate")):
                 with self.subTest(part=part):
                     log.write_text("")
                     result = subprocess.run(["bash", str(CHECK), part], cwd=ROOT, env=env,
@@ -90,7 +90,7 @@ ROOT_TESTS = ROOT / "scripts" / "root_tests.py"
 
 
 class RootTestsPartTests(unittest.TestCase):
-    """scripts/root_tests.py splits tests/test_*.py into `dev` and `other` (#345)."""
+    """scripts/root_tests.py splits tests/test_*.py into `dev`, `debate` and `other` (#345, #373)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="root tests ")
@@ -99,15 +99,16 @@ class RootTestsPartTests(unittest.TestCase):
         self.dir.mkdir()
         self.ran = Path(tmp.name) / "ran"
         self.ran.mkdir()
-        self.dev = self.dev_modules()
-        for name in [*self.dev, "test_other_a", "test_other_b"]:
+        self.dev = self.listed_modules("DEV_MODULES")
+        self.debate = self.listed_modules("DEBATE_MODULES")
+        for name in [*self.dev, *self.debate, "test_other_a", "test_other_b"]:
             self.module(name)
 
-    def dev_modules(self):
+    def listed_modules(self, name):
         result = subprocess.run(
             [sys.executable, "-c",
-             "import runpy, sys; print('\\n'.join(sorted(runpy.run_path(sys.argv[1])['DEV_MODULES'])))",
-             str(ROOT_TESTS)],
+             "import runpy, sys; print('\\n'.join(sorted(runpy.run_path(sys.argv[1])[sys.argv[2]])))",
+             str(ROOT_TESTS), name],
             capture_output=True, text=True, timeout=30, check=True)
         names = result.stdout.split()
         self.assertTrue(names)
@@ -132,30 +133,34 @@ class RootTestsPartTests(unittest.TestCase):
         return sorted(path.name for path in self.ran.iterdir())
 
     def test_the_parts_split_every_module_between_them(self):
-        result = self.run_part("dev", str(self.dir))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.ran_modules(), sorted(self.dev))
-        self.assertIn("Ran %d tests" % len(self.dev), result.stderr)
-        for path in self.ran.iterdir():
-            path.unlink()
-        result = self.run_part("other", str(self.dir))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.ran_modules(), ["test_other_a", "test_other_b"])
+        for part, expected in (("dev", sorted(self.dev)), ("debate", sorted(self.debate)),
+                               ("other", ["test_other_a", "test_other_b"])):
+            with self.subTest(part=part):
+                for path in self.ran.iterdir():
+                    path.unlink()
+                result = self.run_part(part, str(self.dir))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.ran_modules(), expected)
+                # unittest says "Ran 1 test" for one.
+                self.assertRegex(result.stderr, r"\bRan %d tests? in " % len(expected))
 
     def test_every_listed_module_exists_in_tests(self):
         # The real directory: a renamed module must not silently leave the split.
-        listed = set(self.dev)
+        listed = set(self.dev) | set(self.debate)
         present = {path.stem for path in (ROOT / "tests").glob("test_*.py")}
         self.assertEqual(listed - present, set())
+        self.assertEqual(set(self.dev) & set(self.debate), set())
 
     def test_a_listed_module_that_is_gone_is_refused(self):
-        (self.dir / f"{self.dev[0]}.py").unlink()
-        for part in ("dev", "other"):
-            with self.subTest(part=part):
-                result = self.run_part(part, str(self.dir))
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(self.dev[0], result.stderr)
-                self.assertEqual(self.ran_modules(), [])
+        for gone in (self.dev[0], self.debate[0]):
+            (self.dir / f"{gone}.py").unlink()
+            for part in ("dev", "debate", "other"):
+                with self.subTest(gone=gone, part=part):
+                    result = self.run_part(part, str(self.dir))
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(gone, result.stderr)
+                    self.assertEqual(self.ran_modules(), [])
+            self.module(gone)
 
     def test_load_tests_is_honoured_and_a_broken_module_fails(self):
         self.module("test_other_b", "import unittest\n"
@@ -265,7 +270,7 @@ class RootTestsPartTests(unittest.TestCase):
             with self.subTest(args=args):
                 result = self.run_part(*args)
                 self.assertEqual(result.returncode, 2)
-                self.assertEqual(result.stderr, "usage: PYTHONPATH=scripts python3 -m root_tests dev|other [TESTS_DIR]\n")
+                self.assertEqual(result.stderr, "usage: PYTHONPATH=scripts python3 -m root_tests dev|debate|other [TESTS_DIR]\n")
                 self.assertEqual(self.ran_modules(), [])
 
 

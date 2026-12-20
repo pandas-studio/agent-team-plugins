@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jq_shim import SHELLS
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "debate-conductor"
@@ -84,13 +85,8 @@ class DebateAnswerTests(unittest.TestCase):
             env=self.env | env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, start_new_session=True,
         ) as proc:
-            try:
-                out, err = proc.communicate("", timeout=timeout)
-            except subprocess.TimeoutExpired:
-                # A regressed FIFO guard can strand grep and its parent shells.
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
-                raise
+            # A regressed FIFO guard can strand grep and its parent shells.
+            out, err = process_group.communicate(proc, "", timeout=timeout)
             return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
     def logs(self):
@@ -273,10 +269,8 @@ class DebateAnswerTests(unittest.TestCase):
             proc.stdin.write("INHERITED-STDIN-SENTINEL\n")
             proc.stdin.flush()
             try:
-                proc.wait(timeout=60)
+                process_group.wait(proc, timeout=60)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
                 self.fail("debate.sh hung reading its inherited stdin")
             finally:
                 proc.stdin.close()
@@ -353,13 +347,9 @@ class DebateAnswerTests(unittest.TestCase):
                 cwd=self.root, env=self.env | {"STUB_READY": str(ready), "STUB_RELEASE": str(release)},
                 stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.DEVNULL, start_new_session=True,
             )
-        def cleanup():
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=10)
-        self.addCleanup(cleanup)
+        self.addCleanup(process_group.end, proc)
         deadline = time.monotonic() + 10
-        while not ready.exists() and time.monotonic() < deadline and proc.poll() is None:
+        while not ready.exists() and time.monotonic() < deadline and not process_group.exited(proc):
             time.sleep(.02)
         self.assertTrue(ready.exists(), "model never reached readiness")
         return proc, output, release
@@ -383,7 +373,7 @@ class DebateAnswerTests(unittest.TestCase):
                 while output.read_text() != ANSWER and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertEqual(output.read_text(), ANSWER)
-                self.assertIsNone(proc.poll())
+                self.assertFalse(process_group.exited(proc))
                 release.touch()
                 self.assertEqual(proc.wait(timeout=10), 0)
 

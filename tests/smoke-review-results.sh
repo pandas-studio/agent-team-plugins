@@ -705,6 +705,19 @@ for invocation_rc in 0 7; do
     ".completion.exit_code==$expected_rc and .completion.verdict==null and .completion.reason==\"result-write-failed\""
   check 'artifact failure still times the run' json_is "${failed_log%.log}.run.json" "$TIMING_ALL"
 done
+# #455: the same failure path under a BASH_ENV file that also empties IFS:
+# result_output_failed still publishes each timing value as its own field.
+printf '. "%s"\nIFS=\n' "$TMP/fail-end-write.sh" > "$TMP/fail-end-write-empty-ifs.sh"
+actual_rc=0
+previous_log=$(readlink "$TMP/log/review-test/latest-reviewer.log")
+invoke BASH_ENV="$TMP/fail-end-write-empty-ifs.sh" END_FAILURE_FIRED="$TMP/end-write-fired" \
+  DEV_TRIO_REVIEW_RECEIPT="$TMP/missing/receipt" > "$TMP/io.out" 2> "$TMP/io.err" || actual_rc=$?
+failed_log="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
+check 'artifact failure under an empty IFS keeps its status' test "$actual_rc" -eq 2
+# Its own run, not the previous one, which has the same reason and timings.
+check 'artifact failure under an empty IFS publishes its own log' test "${failed_log##*/}" != "$previous_log"
+check 'artifact failure under an empty IFS still times the run' json_is "${failed_log%.log}.run.json" \
+  ".completion.exit_code==2 and .completion.reason==\"result-write-failed\" and $TIMING_ALL"
 
 # Swapping the pathname after capture must not retarget the held END descriptor.
 mkdir "$TMP/end-open-shim"
@@ -1453,7 +1466,7 @@ mkdir "$TMP/stage352"
 mkdir "$TMP/stage352/shim"
 cat > "$TMP/stage352/shim/ln" <<SHIM
 #!/bin/sh
-if [ "\$#" -eq 3 ] && [ "\$1" = -s ]; then
+if [ "\$#" -eq 3 ] && { [ "\$1" = -s ] || [ "\$1" = -sn ]; }; then
   case "\$2" in
     *.log)
       old="\$TEST_STAGE352_DIR/.latest-\${2%.log}"
@@ -1461,6 +1474,8 @@ if [ "\$#" -eq 3 ] && [ "\$1" = -s ]; then
         case "\$TEST_STAGE352_KIND" in
           file) printf 'planted\n' > "\$old" ;;
           link) $(command -v ln) -s planted-elsewhere "\$old" ;;
+          dir) mkdir "\$old" && printf 'planted\n' > "\$old/sentinel" ;;
+          dirlink) $(command -v ln) -s "\$TEST_STAGE352_OUTSIDE" "\$old" ;;
           newline)
             text=\$(printf '%s\nx' "\$2")
             $(command -v ln) -s "\${text%x}" "\$old"
@@ -1480,40 +1495,52 @@ fi
 $(command -v ln) "\$@"
 rc=\$?
 # Marks the run's first staging ln failing, for the setup checks.
-if [ "\$rc" -ne 0 ] && [ "\$#" -eq 3 ] && [ "\$1" = -s ] \
+if [ "\$rc" -ne 0 ] && [ "\$#" -eq 3 ] && { [ "\$1" = -s ] || [ "\$1" = -sn ]; } \
    && [ "\$3" = "\$TEST_STAGE352_DIR/.latest-\${2%.log}" ]; then
   : > "\$TEST_STAGE352_DIR/../../ln-failed"
 fi
 exit "\$rc"
 SHIM
-# The "same" kind plants a link with the run's own text before publishing
-# starts: when manifest_init makes its temporary, before run_publish_latest.
+# The "same", "dir-before" and "dirlink-before" kinds plant an entry at the
+# staging name before publishing starts: when manifest_init makes its
+# temporary, before run_publish_latest.
 cat > "$TMP/stage352/shim/mktemp" <<SHIM
 #!/bin/sh
-if [ "\$TEST_STAGE352_KIND" = same ]; then
-  for template do :; done
-  case "\$template" in
-    "\$TEST_STAGE352_DIR"/*.manifest.json.tmp.XXXXXX)
-      stem=\${template##*/}
-      stem=\${stem%.manifest.json.tmp.XXXXXX}
-      [ -e "\$TEST_STAGE352_DIR/.latest-\$stem" ] || [ -L "\$TEST_STAGE352_DIR/.latest-\$stem" ] \
-        || $(command -v ln) -s "\$stem.log" "\$TEST_STAGE352_DIR/.latest-\$stem"
-      ;;
-  esac
-fi
+case "\$TEST_STAGE352_KIND" in
+  same|dir-before|dirlink-before)
+    for template do :; done
+    case "\$template" in
+      "\$TEST_STAGE352_DIR"/*.manifest.json.tmp.XXXXXX)
+        stem=\${template##*/}
+        stem=\${stem%.manifest.json.tmp.XXXXXX}
+        old="\$TEST_STAGE352_DIR/.latest-\$stem"
+        if [ ! -e "\$old" ] && [ ! -L "\$old" ]; then
+          case "\$TEST_STAGE352_KIND" in
+            same) $(command -v ln) -s "\$stem.log" "\$old" ;;
+            dir-before) mkdir "\$old" && printf 'planted\n' > "\$old/sentinel" ;;
+            dirlink-before) $(command -v ln) -s "\$TEST_STAGE352_OUTSIDE" "\$old" ;;
+          esac
+        fi
+        ;;
+    esac
+    ;;
+esac
 exec $(command -v mktemp) "\$@"
 SHIM
 chmod +x "$TMP/stage352/shim/ln" "$TMP/stage352/shim/mktemp"
 fixture 'SHIP — staging names'
 # stage352_run WRAPPER KIND — runs WRAPPER once with the shim in its own log
-# directory; sets STAGE352_RC and STAGE352_DIR (the run's log directory).
+# directory; sets STAGE352_RC, STAGE352_DIR (the run's log directory) and
+# STAGE352_OUTSIDE (a directory beside it, outside the log directory).
 stage352_run() {
   local base="$TMP/stage352/$1-$2"
   STAGE352_DIR="$base/log/review-test"
+  STAGE352_OUTSIDE="$base/outside"
   STAGE352_RC=0
-  mkdir -p "$STAGE352_DIR"
+  mkdir -p "$STAGE352_DIR" "$STAGE352_OUTSIDE"
   set -- "$1" "$2" PATH="$TMP/stage352/shim:$PATH" DEV_TRIO_LOG_DIR="$base/log" \
-    TEST_STAGE352_DIR="$STAGE352_DIR" TEST_STAGE352_KIND="$2"
+    TEST_STAGE352_DIR="$STAGE352_DIR" TEST_STAGE352_KIND="$2" \
+    TEST_STAGE352_OUTSIDE="$STAGE352_OUTSIDE"
   if [ "$1" = reviewer ]; then
     invoke "${@:3}" > "$base/out" 2> "$TMP/wrapper.err" || STAGE352_RC=$?
   else
@@ -1530,6 +1557,36 @@ stage352_planted() {
   [ "$(printf '%s\n' "$old" | grep -c .)" -eq 1 ] || return 1
   printf '%s\n' "$old"
 }
+# stage352_said TEXT — the last run's stderr holds TEXT as written.
+stage352_said() { grep -Fq -- "$1" "$TMP/wrapper.err"; }
+# stage352_empty_dir DIR — DIR is a directory, not a link, and a listing of it
+# that succeeded is empty.
+stage352_empty_dir() {
+  local listing
+  [ -d "$1" ] && [ ! -L "$1" ] && listing=$(ls -A "$1") && [ -z "$listing" ]
+}
+# stage352_link_is PATH TEXT — PATH is a symbolic link whose text is exactly
+# TEXT (readlink -n and a sentinel: $( ) would strip a trailing newline).
+stage352_link_is() {
+  local text
+  [ -L "$1" ] || return 1
+  text=$(readlink -n "$1" && printf x) || return 1
+  [ "${text%x}" = "$2" ]
+}
+# stage352_no_staging — a listing of the last run's log directory that
+# succeeded shows no .latest-* entry.
+stage352_no_staging() {
+  local listing
+  listing=$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print) && [ -z "$listing" ]
+}
+# stage352_no_latest WRAPPER — neither latest-WRAPPER.* name exists, as an
+# entry of any type.
+stage352_no_latest() {
+  local name
+  for name in "$STAGE352_DIR/latest-$1.log" "$STAGE352_DIR/latest-$1.final.md"; do
+    if [ -e "$name" ] || [ -L "$name" ]; then return 1; fi
+  done
+}
 for stage352_wrapper in reviewer researcher; do
   stage352_run "$stage352_wrapper" file
   check "#352 setup: a $stage352_wrapper run beside a file at the staging name stops at ln (rc $STAGE352_RC)" \
@@ -1545,12 +1602,12 @@ for stage352_wrapper in reviewer researcher; do
   check "#352 the link at the staging name survives a $stage352_wrapper run" \
     test "$(readlink "$stage352_old" 2>/dev/null)" = planted-elsewhere
 
-  # A link with exactly the run's own text, there before publishing starts: ln
-  # fails on it, so it is not the run's.
+  # A link with exactly the run's own text, there before publishing starts: the
+  # run refuses the taken name before ln (#377), so it is not the run's.
   stage352_run "$stage352_wrapper" same
-  check "#352 setup: a $stage352_wrapper run beside a link with its own text stops at ln (rc $STAGE352_RC)" \
-    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-same/ln-failed" ]'
   stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  check "#377 setup: a $stage352_wrapper run beside a link with its own text is refused before ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ ! -e "$TMP/stage352/$stage352_wrapper-same/ln-failed" ] && stage352_said "$stage352_old already exists; the latest link is not staged there"'
   stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
   check "#352 a link with the run's own text, there before publishing, survives a $stage352_wrapper run" \
     test -n "$stage352_log" -a "$(readlink "$stage352_old" 2>/dev/null)" = "${stage352_log##*/}"
@@ -1565,6 +1622,57 @@ for stage352_wrapper in reviewer researcher; do
   check "#352 a link whose text only adds a newline survives a $stage352_wrapper run" \
     test -n "$stage352_log" -a "$stage352_text" = "${stage352_log##*/}
 x"
+
+  # #377: a directory, or a link to one, at the staging name. One planted
+  # during the run's ln (the shim) and one there before publishing starts (the
+  # mktemp shim): neither is moved or published, and only a real directory
+  # made during ln receives the one link ln writes into it.
+  stage352_run "$stage352_wrapper" dir
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#377 a $stage352_wrapper run beside a directory made at the staging name during ln exits nonzero" \
+    test "$STAGE352_RC" -ne 0
+  check "#377 the directory made during ln stays at the staging name ($stage352_wrapper)" \
+    eval '[ -d "$stage352_old" ] && [ ! -L "$stage352_old" ] && [ "$(cat "$stage352_old/sentinel")" = planted ]'
+  # The one link ln writes into a directory made during it is a known limit.
+  check "#377 that directory holds its sentinel and only the link ln wrote into it ($stage352_wrapper)" \
+    eval '[ -n "$stage352_log" ] && [ "$(LC_ALL=C ls -A "$stage352_old")" = "${stage352_log##*/}
+sentinel" ] && [ -L "$stage352_old/${stage352_log##*/}" ] && stage352_link_is "$stage352_old/${stage352_log##*/}" "${stage352_log##*/}"'
+  check "#377 the refusal names the staging directory ($stage352_wrapper)" \
+    stage352_said "$stage352_old is a directory; the latest link is not published from it"
+  check "#377 nothing is published beside a directory made during ln ($stage352_wrapper)" \
+    stage352_no_latest "$stage352_wrapper"
+
+  stage352_run "$stage352_wrapper" dirlink
+  check "#377 setup: a $stage352_wrapper run beside a directory link made during ln stops at ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ -e "$TMP/stage352/$stage352_wrapper-dirlink/ln-failed" ]'
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  check "#377 the directory link made during ln stays at the staging name ($stage352_wrapper)" \
+    stage352_link_is "$stage352_old" "$STAGE352_OUTSIDE"
+  check "#377 nothing is written into the directory that link names ($stage352_wrapper)" \
+    stage352_empty_dir "$STAGE352_OUTSIDE"
+  check "#377 nothing is published beside a directory link made during ln ($stage352_wrapper)" \
+    stage352_no_latest "$stage352_wrapper"
+
+  stage352_run "$stage352_wrapper" dir-before
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  check "#377 a $stage352_wrapper run beside a directory at the staging name is refused before ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ ! -e "$TMP/stage352/$stage352_wrapper-dir-before/ln-failed" ] && stage352_said "$stage352_old already exists; the latest link is not staged there"'
+  check "#377 that directory is left as it was ($stage352_wrapper)" \
+    eval '[ -d "$stage352_old" ] && [ ! -L "$stage352_old" ] && [ "$(ls -A "$stage352_old")" = sentinel ] && [ "$(cat "$stage352_old/sentinel")" = planted ]'
+  check "#377 nothing is published beside a directory at the staging name ($stage352_wrapper)" \
+    stage352_no_latest "$stage352_wrapper"
+
+  stage352_run "$stage352_wrapper" dirlink-before
+  stage352_old=$(stage352_planted "$stage352_wrapper") || stage352_old="$STAGE352_DIR/(none)"
+  check "#377 a $stage352_wrapper run beside a directory link at the staging name is refused before ln (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && [ ! -e "$TMP/stage352/$stage352_wrapper-dirlink-before/ln-failed" ] && stage352_said "$stage352_old already exists; the latest link is not staged there"'
+  check "#377 that directory link keeps its text ($stage352_wrapper)" \
+    stage352_link_is "$stage352_old" "$STAGE352_OUTSIDE"
+  check "#377 nothing is written into the directory it names ($stage352_wrapper)" \
+    stage352_empty_dir "$STAGE352_OUTSIDE"
+  check "#377 nothing is published beside a directory link at the staging name ($stage352_wrapper)" \
+    stage352_no_latest "$stage352_wrapper"
 
   # A failed second ln: the published log link stays, and nothing is left at
   # the staging name.
@@ -1595,6 +1703,47 @@ x"
     test -n "$stage352_log" -a "$(readlink "$STAGE352_DIR/latest-$stage352_wrapper.final.md" 2>/dev/null)" = "$(basename "${stage352_log%.log}").final.md"
   check "#352 no staging entry is left after a umask 0100 $stage352_wrapper run" \
     test -z "$(find "$STAGE352_DIR" -maxdepth 1 -name '.latest-*' -print)"
+
+  # #377: a directory, or a link to one, at a published name. mv would move the
+  # staged link into it (#358's case: over an entry named "link" there); the
+  # run refuses instead, names it, and leaves no staging entry.
+  mkdir -p "$TMP/stage352/$stage352_wrapper-destdir/log/review-test/latest-$stage352_wrapper.log"
+  printf 'sentinel\n' > "$TMP/stage352/$stage352_wrapper-destdir/log/review-test/latest-$stage352_wrapper.log/link"
+  stage352_run "$stage352_wrapper" destdir
+  stage352_dest="$STAGE352_DIR/latest-$stage352_wrapper.log"
+  check "#377 a $stage352_wrapper run refuses a directory at latest-$stage352_wrapper.log (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && stage352_said "$stage352_dest is a directory; the latest link is not published into it"'
+  check "#377 that directory holds only its own entry, unchanged ($stage352_wrapper)" \
+    eval '[ -d "$stage352_dest" ] && [ ! -L "$stage352_dest" ] && [ "$(ls -A "$stage352_dest")" = link ] && [ -f "$stage352_dest/link" ] && [ ! -L "$stage352_dest/link" ] && [ "$(cat "$stage352_dest/link")" = sentinel ]'
+  check "#377 no staging entry is left after refusing latest-$stage352_wrapper.log ($stage352_wrapper)" \
+    stage352_no_staging
+
+  mkdir -p "$TMP/stage352/$stage352_wrapper-destdirlink/log/review-test" "$TMP/stage352/$stage352_wrapper-destdirlink/outside"
+  ln -s "$TMP/stage352/$stage352_wrapper-destdirlink/outside" \
+    "$TMP/stage352/$stage352_wrapper-destdirlink/log/review-test/latest-$stage352_wrapper.log"
+  stage352_run "$stage352_wrapper" destdirlink
+  stage352_dest="$STAGE352_DIR/latest-$stage352_wrapper.log"
+  check "#377 a $stage352_wrapper run refuses a directory link at latest-$stage352_wrapper.log (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && stage352_said "$stage352_dest is a directory; the latest link is not published into it"'
+  check "#377 that link keeps its text ($stage352_wrapper)" \
+    stage352_link_is "$stage352_dest" "$STAGE352_OUTSIDE"
+  check "#377 nothing is moved into the directory it names ($stage352_wrapper)" \
+    stage352_empty_dir "$STAGE352_OUTSIDE"
+  check "#377 no staging entry is left after refusing that link ($stage352_wrapper)" \
+    stage352_no_staging
+
+  mkdir -p "$TMP/stage352/$stage352_wrapper-finaldir/log/review-test/latest-$stage352_wrapper.final.md"
+  stage352_run "$stage352_wrapper" finaldir
+  stage352_dest="$STAGE352_DIR/latest-$stage352_wrapper.final.md"
+  stage352_log=$(find "$STAGE352_DIR" -maxdepth 1 -type f -name "$stage352_wrapper-*.log" -print)
+  check "#377 a $stage352_wrapper run refuses a directory at latest-$stage352_wrapper.final.md (rc $STAGE352_RC)" \
+    eval '[ "$STAGE352_RC" -ne 0 ] && stage352_said "$stage352_dest is a directory; the latest link is not published into it"'
+  check "#377 that directory stays empty ($stage352_wrapper)" \
+    stage352_empty_dir "$stage352_dest"
+  check "#377 latest-$stage352_wrapper.log, published first, names that run" \
+    eval '[ -n "$stage352_log" ] && stage352_link_is "$STAGE352_DIR/latest-$stage352_wrapper.log" "${stage352_log##*/}"'
+  check "#377 no staging entry is left after refusing latest-$stage352_wrapper.final.md ($stage352_wrapper)" \
+    stage352_no_staging
 done
 
 # #352: the result temporary's denial companion is the run's own. A name
@@ -1905,6 +2054,23 @@ check 'manifest records the conversation' json_is "$MANIFEST" ".inputs | any(.ki
 check "agy's allow list is not copied into the wrapper's logs" no_match_tree SENTINEL-RULE "$TMP/log"
 check "agy's allow list is not echoed" no_match SENTINEL-RULE "$TMP/wrapper.err"
 check "agy's allow list is not on stdout" no_match SENTINEL-RULE "$TMP/wrapper.out"
+# #455: a BASH_ENV file runs before the wrapper and can empty IFS. Two
+# conversations and several denied targets must still reach the result as
+# separate elements: bash 3.2 joins ${a[@]+"${a[@]}"} under an empty IFS, and
+# agy_denial_targets splits the conversation list on the default IFS.
+printf 'IFS=\n' > "$TMP/empty-ifs.sh"
+AGY_ID2=2b9c4f8e-3a1d-4e6b-9f0a-7c5d3e2b1a03
+mkdir -p "$AGY_HOME/brain/$AGY_ID2/.system_generated/logs"
+jq -cn '{status:"ERROR",error:"permission check failed for command \"git log 3\": user denied"}' \
+  > "$AGY_HOME/brain/$AGY_ID2/.system_generated/logs/transcript_full.jsonl"
+AGY_DENIED_BOTH=$(printf '%s' "$AGY_DENIED" | jq -c '. + ["command(git log 3)"]')
+for before in '' "$TMP/empty-ifs.sh"; do
+  agy_review 3 BASH_ENV="$before" TEST_AGY_ID="$AGY_ID" TEST_AGY_NOTICE=1 \
+    TEST_AGY_EXTRA_LOG="I0923 17:51:49.3 1 server.go:1239] Created conversation $AGY_ID2"
+  check "two conversations stay separate (BASH_ENV=${before:-none})" json_is "$RESULT" \
+    ".status==\"permission-denied\" and .conversation_ids==[\"$AGY_ID\",\"$AGY_ID2\"] and .denied==$AGY_DENIED_BOTH"
+done
+rm -rf "$AGY_HOME/brain/$AGY_ID2"
 receipt=$(review_receipt_create "$TMP/receipt")
 agy_review 3 TEST_AGY_ID="$AGY_ID" TEST_AGY_NOTICE=1 DEV_TRIO_REVIEW_RECEIPT="$receipt"
 review_result_from_receipt "$receipt" 3 > "$TMP/receipt-result.json"

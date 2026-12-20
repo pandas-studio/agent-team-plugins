@@ -13,6 +13,10 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dev-trio"
 SPEC = importlib.util.spec_from_file_location("research_doctor", PLUGIN / "lib/research_doctor.py")
@@ -406,9 +410,55 @@ class ResearchDiagnosticsTests(unittest.TestCase):
     def wait_for(self, path, what, proc):
         deadline = time.monotonic() + 15
         while not path.exists():
-            if proc.poll() is not None or time.monotonic() > deadline:
-                self.fail(f"{what} (rc {proc.poll()}): {proc.communicate()[1] if proc.poll() is not None else ''}")
+            if process_group.exited(proc):
+                # Kill the group before reading: a descendant left behind would hold
+                # stderr open, and poll() here would reap the leader and spare it.
+                try:
+                    process_group.kill(proc)
+                    try:
+                        err = proc.communicate(timeout=5)[1]
+                    except subprocess.TimeoutExpired as e:
+                        err = ((e.stderr or b"").decode(errors="replace")
+                               + "\n(an output pipe still held open after 5 s)")
+                finally:
+                    process_group.end(proc)
+                self.fail(f"{what} (rc {proc.returncode}): {err}")
+            if time.monotonic() > deadline:
+                self.fail(f"{what} (rc None): ")
             time.sleep(0.02)
+
+    def test_wait_for_reports_an_exited_leader_while_a_descendant_holds_stderr(self):
+        # The leader exits without getting ready; a descendant outside its group keeps
+        # stderr open for up to 15 s. wait_for must fail within its 5 s read, not wait for it.
+        # The holder marks $HELD once it has left the group and stops once $HELD is gone,
+        # whether the test removes it or the temporary directory goes.
+        holder = (shlex.quote(sys.executable) + " -c " + shlex.quote(
+            "import os, time; os.setsid(); open(os.environ['HELD'], 'w').close()\n"
+            "end = time.monotonic() + 15\n"
+            "while time.monotonic() < end and os.path.exists(os.environ['HELD']):\n"
+            "    time.sleep(0.05)") + " &\n")
+        for name, written in (("empty", ""), ("partial", "echo partial >&2\n")):
+            with self.subTest(name):
+                held = self.root / f"held {name}"
+                self.addCleanup(held.unlink, missing_ok=True)
+                proc = subprocess.Popen(
+                    ["/bin/bash", "-c", holder + 'until [ -e "$HELD" ]; do sleep 0.02; done\n'
+                     + written + "exit 7\n"],
+                    env=dict(os.environ, HELD=str(held)),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                    start_new_session=True)
+                self.addCleanup(process_group.end, proc)
+                started = time.monotonic()
+                with self.assertRaises(AssertionError) as failure:
+                    self.wait_for(self.root / "never", "never ready", proc)
+                self.assertLess(time.monotonic() - started, 10)
+                message = str(failure.exception)
+                self.assertIn("never ready (rc 7)", message)
+                self.assertIn("output pipe still held open", message)
+                self.assertEqual("partial" in message, name == "partial", message)
+                self.assertTrue(proc.stderr.closed)
+                held.unlink()
 
     def test_temporary_log_is_removed_when_the_run_is_interrupted(self):
         shutil.rmtree(self.agy_home / "log")
@@ -459,9 +509,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
             release.touch()
             out, err = proc.communicate(timeout=15)
         finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
+            process_group.end(proc)
         self.assertFalse(Path(f"{ready}.timeout").exists(), "the hold timed out")
         return out, tmp
 
@@ -545,9 +593,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
                         release.touch()
                         out, err = proc.communicate(timeout=15)
                     finally:
-                        if proc.poll() is None:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                            proc.communicate()
+                        process_group.end(proc)
                     self.assertFalse(Path(f"{ready}.timeout").exists(), "the hold timed out")
                     self.assertEqual(out, "", err)
                     self.assertIn(f"rc={code}", err.splitlines())

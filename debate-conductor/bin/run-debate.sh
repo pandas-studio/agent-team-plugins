@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/../lib/view.sh"
 . "$SCRIPT_DIR/../lib/debate-result.sh"
+. "$SCRIPT_DIR/../lib/host.sh"
 
 usage() {
   echo 'Usage: run-debate.sh --host=claude|codex|agy --context FILE [--continue-from ABS] -- ENGINE_ARGS...'
@@ -60,11 +61,23 @@ KIND=$(printf '%s' "$DATA" | jq -r .kind) &&
 ARGS=("$@")
 if [ -n "$CONTINUE" ]; then
   case "$CONTINUE" in /*) ;; *) view_error 'continuation must be absolute'; exit 2 ;; esac
-  CONTINUE=$(cd "$CONTINUE" && pwd -P) || exit 2
+  # Checked as given, as debate.sh checks it (#373), before it is resolved:
+  # `cd && pwd -P` would drop a trailing newline from the name and hide a link
+  # through a directory others may write. The physical path it prints is what
+  # is compared and forwarded.
+  # The check creates a missing directory; a missing debate is an error.
+  [ -d "$CONTINUE" ] || { view_error 'continuation directory not found'; exit 2; }
+  _continue_rc=0
+  CONTINUE=$(debate_conductor_prepare_log_dir "$CONTINUE") || _continue_rc=$?
+  case "$_continue_rc" in 0) ;; 3) exit 1 ;; *) exit 2 ;; esac
   [ "${CONTINUE%/*}" = "$LOG_DIR" ] || { view_error 'continuation is outside the prepared log directory'; exit 2; }
   ARGS=(--continue-from "$CONTINUE" "$@")
 elif [ "$KIND" = log-dir ]; then
   view_error 'raw log-directory contexts are continuation-only'; exit 2
+elif [ -L "$LOG_DIR" ]; then
+  # Prepared before the link was made, or by a version that accepted one: the
+  # receipt would name the directory it leads to and be refused after the debate.
+  view_error 'the team log directory is a link; make it a real directory and prepare a fresh context'; exit 2
 fi
 if [ "$KIND" = team ]; then
   AGENT_TEAM=$(printf '%s' "$DATA" | jq -r .team) &&

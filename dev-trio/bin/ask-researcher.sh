@@ -42,12 +42,22 @@
 # is not covered — the header write above still aborts the wrapper under
 # errexit, as it did before this change.
 set -euo pipefail
+# Restore bash's default IFS before anything else runs (#455). A fresh bash
+# never imports IFS from the environment, but a BASH_ENV file runs first and can
+# set it. Under an empty IFS, bash 3.2 expands ${a[@]+"${a[@]}"} and ${1+"$@"}
+# as one word, and every unquoted expansion here and in the libraries stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "ask-researcher: IFS is readonly; refusing to run" >&2; exit 2; }
+IFS=$' \t\n'
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
 # by the time the CLI is resolved this script has assigned variables of its own
 # and the registry functions declare locals (`id`, `cmd`, …), so a live
 # `${!name}` would return those whenever the names coincide. Defined and run
-# here, before any assignment and before anything is loaded.
+# here, before any assignment but the IFS reset above (IFS itself is never
+# recorded) and before anything is loaded.
 #
 # Two indexed arrays, _REGISTRY_ENV_NAMES and _REGISTRY_ENV_VALUES: bash never
 # passes an array to a child, even under `set -a`, and never imports one, so a
@@ -376,10 +386,10 @@ fi
 # The capture mode, decided once for this run (#299, #334): the run metadata
 # and registry_run_answer both take this decision, and neither reads the models
 # config for it again. It is kept as a function that prints `native` or
-# `stdout`, not a variable: the registry
-# reads an env_command override with ${!name}, so a variable set here is one a
-# model's env_command could resolve to. A definition the registry's rule refuses,
-# or a capture mode that cannot be read, starts nothing and leaves no log: exit 3,
+# `stdout`, not a variable, which no env_command can name (the registry reads
+# the override from the entry snapshot, #317). A definition the registry's rule
+# refuses, or a capture mode that cannot be read, starts nothing and leaves no
+# log: exit 3,
 # as registry_run_answer gives for the same failures.
 registry_check_model "$RESEARCHER_MODEL" || { research_failure_hint 3 || true; exit 3; }
 if registry_has_final "$RESEARCHER_MODEL"; then

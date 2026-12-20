@@ -51,6 +51,10 @@ the selection/log directory. For normal `<base>/<team>/debate-*`, pass both
 For a nonstandard parent that is not a valid team namespace, use
 `--log-dir='<absolute-parent>'`: auto/none return manual tails; strict tmux refuses.
 Never construct a different namespace from the PM's current tmux window.
+A team directory that is a link or fails the log directory check is refused
+(exit 2) before any viewer starts. A debate in a linked one is continued by its
+physical path, as above. If a discovery-only call is refused this way, the
+message names `<absolute-log-base>/<team>`: search that base.
 
 `auto` can fall back to manual tails; `tmux` requires a ready view and exits 2
 otherwise. A zero CLI exit is insufficient: inspect the returned status.
@@ -85,17 +89,20 @@ command is given only as that message gives it: never copy `attach_command` or
 `switch_command` from the opener's JSON or from preparation's result. After a
 view the opener could not verify (`view_verified: false`) the message gives no
 attach command, and none is shown. The raw `attach_command` and
-`switch_command` are for `ready-detached` when no opener returned a result.
+`switch_command` (from preparation's result) apply to `ready-detached` only when
+`--open-view` was not requested, or in `auto` when the opener gave no usable
+result.
 
-- Strict `--view=tmux`: dispatch a context the opener ran for only after an
+- Strict `--view=tmux`: dispatch a context this run called the opener for only after an
   opener result with `view_verified: true` for that same `context_file`. With
-  `view_verified: false`, send the opener's message verbatim; with no opener
-  result (host timeout, no JSON), say that the opener gave no result. Either
+  `view_verified: false`, send the opener's message verbatim; when the opener
+  gave no usable result (a host timeout, no JSON, a tool denial before the
+  launch), say that the opener gave no result. Either
   way do not call `run-debate.sh`; the user can prepare again. A fresh context (another invocation, an authentication retry) is
   judged by its own preparation and opener result, never by an earlier one.
 - `auto` with `view_verified: false`: send the opener's message verbatim, then,
   in a separate paragraph, both `tail_commands` from the opener result as the
-  manual fallback; dispatch may follow. `auto` with no usable opener result:
+  manual fallback; dispatch may follow. `auto` when the opener gave no usable result:
   check for an attached client as above; the view was not found unverified, so
   preparation's message still applies.
 
@@ -109,7 +116,8 @@ reply after setup/optional opening and before the dispatch tool call**.
 
 - `present`: verified Generator/Critic viewers are in this tmux window.
 - `ready-detached`: a background view is prepared, **no terminal is visible
-  yet**. With no opener, show the exact `attach_command` and say to use another
+  yet**. When `--open-view` was not requested, or in `auto` when the opener gave
+  no usable result, show the exact `attach_command` and say to use another
   terminal tab/window on the **same machine and user**. After the opener, its
   message decides (above). If opening confirmed an attached client, report that
   fact. `launch-requested` is not verified attachment.
@@ -118,7 +126,8 @@ reply after setup/optional opening and before the dispatch tool call**.
 Do not wait for a recurring preference question: the default immediately
 continues. Offer “뷰 열어줘” as a later action. Mid-command handling may wait
 until the host yields; `--open-view` is for watching from the beginning.
-With no opener, `switch_command` is only for a terminal inside the **same tmux
+When `--open-view` was not requested, or in `auto` when the opener gave no
+usable result, `switch_command` is only for a terminal inside the **same tmux
 server/socket**; otherwise open a tab outside that tmux and use `attach_command`.
 
 Default tmux keys: `Ctrl-b d` detaches, `Ctrl-b [` scrolls; `space` pauses one

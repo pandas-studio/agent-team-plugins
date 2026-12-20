@@ -463,7 +463,10 @@ own, before the model runs, so it names the run that published it last — under
 concurrent runs not necessarily the one that started or finished last — and its
 target may not exist yet. Whether that run finished is recorded in its
 `run.json`, not by the link. Automation should use the paths the wrapper prints,
-never a link.
+never a link. A directory, or a link to one, that is at a `latest-*` name or at
+the run's staging name `.latest-<channel>-<TS>-<PID>` when the run checks it
+ends the run before the model call, and nothing is moved into or out of it. One
+put there while the run publishes is not guaranteed to be refused.
 
 New raw researcher and reviewer logs, and new RFC 0004 manifests in dev-trio,
 ralph-trio, and spec-trio, are created with mode `0600`. Existing artifacts are
@@ -561,6 +564,15 @@ exits on the signal's own status (130 for `SIGINT`, 143 for `SIGTERM`, 129 for
 log path out of it and recovers the partial transcript from the log itself, so
 naming the artifacts serves it better than replaying bytes onto a stdout it may
 not have captured. `result:` is absent because no review exists.
+
+The same holds for a signal that arrives while the call is still being prepared
+(the model's command and arguments, the `stdbuf` choice), before the CLI has
+started: the CLI is then not started at all, and the run ends as above. When
+the preparation reaches the last check before the start, the log says
+`nothing was started` (a preparation that fails earlier, such as a command that
+cannot be resolved, logs its own error instead). A signal that arrives between that last check and
+the CLI's start is still followed by the start; the check narrows that window,
+it cannot close it.
 
 **`--summary`.** With `ask-reviewer.sh --summary`, stdout carries one JSON
 document on one line instead of the transcript replay (median 498 KB in local

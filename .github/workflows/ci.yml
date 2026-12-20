@@ -85,14 +85,17 @@ jobs:
   # run: tests 17.5 min, smoke 11.7, rest 9.6; a slow run spent 20.8 min in
   # tests). By 2026-11-30 tests took 24-30 min and once hit its 30-min step
   # limit, so its tests/test_*.py modules run as two parts, tests-dev and
-  # tests (#345). The limits cap a hung run; they are not a budget to fill.
+  # tests (#345). On 2026-12-16 the log directory checks (#373) doubled
+  # test_debate_conductor_hosts locally (383 s to 812 s) and tests hit the
+  # limit at 30m44s, so that module runs as its own part, tests-debate.
+  # The limits cap a hung run; they are not a budget to fill.
   macos-part:
     runs-on: macos-latest
     strategy:
       # A failed part does not cancel the others, so a re-run is of that part.
       fail-fast: false
       matrix:
-        part: [tests, tests-dev, smoke, rest]
+        part: [tests, tests-dev, tests-debate, smoke, rest]
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4

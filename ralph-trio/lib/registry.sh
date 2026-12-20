@@ -55,6 +55,23 @@
 # assignments on the call (empty for other models); like REGISTRY_CMD_OVERRIDE,
 # a caller that exports them gets them applied, and the CLI inherits them.
 #
+# A caller that records a signal instead of exiting on it (ask-reviewer.sh,
+# #425) stores the signal's status in _REGISTRY_ABORT_RC[1]. registry_run checks
+# that slot as the last step before it starts the CLI: when it holds anything
+# but empty or 0, nothing is started and the call returns that status. It is an
+# array slot on purpose: an inherited environment variable of that name only
+# ever fills slot 0, and bash never exports an array, so the environment cannot
+# set it and no CLI inherits it. This file never assigns it. A signal whose
+# trap runs after the check and before the CLI starts is still followed by the
+# launch: the check narrows the window, it cannot close it.
+#
+# A caller's readonly variable named like a local of a function here makes that
+# `local` fail, and going on would work with the caller's value: another model,
+# prompt or answer path (#437). So every `local` is guarded: the call returns 3
+# and starts nothing, and bash names the variable on stderr. A name the call does
+# not use is no obstacle. A readonly IFS is not one either, nor an empty one, and
+# template elements still arrive as written (#446).
+#
 # Built-in models: agy, codex, codex-plan, codex-write,
 # codex-no-memories, claude, claude-write ("claude"
 # is read-only in headless -p mode; "claude-write" adds --permission-mode
@@ -76,8 +93,12 @@
 # or this file assigns can stand in for it, and an env_command naming the
 # snapshot's own arrays is refused (rc 3) unless REGISTRY_CMD_OVERRIDE wins
 # first. Names the snapshot skips read as
-# unset. Without a snapshot (a direct caller of this file) it is the live
-# variable, as it always was.
+# unset. Without a snapshot (a direct caller of this file) it is the value a
+# child process would get, read with printenv when the CLI is resolved (#336):
+# a variable that is not exported never stands in. One the caller exported
+# still can be shadowed by a local of this file of the same name, which bash
+# exports too, and under `set -a` every variable this file assigns is exported;
+# the entry snapshot avoids both.
 #
 # Dependency: jq (1.6+). Sourced into scripts that run `set -euo pipefail`, so
 # every helper is written to be safe under -e (guarded tests, explicit returns).
@@ -242,20 +263,23 @@ registry_config_file() {
 _registry_config_file() { registry_config_file; }
 
 # _registry_config_problem FILE — echo why FILE is not a usable config, or
-# nothing. The same shape the runtime's ModelRegistry._load accepts (#133).
+# nothing. The same shape the runtime's ModelRegistry._load accepts (#133). No
+# local: it runs only when there is a config file, so a readonly variable of the
+# caller could first get in its way in a later read, whose status is not seen
+# (_registry_run_as's template loops, #437). $2 holds the document count.
 _registry_config_problem() {
-  local docs
   # The runtime reads the path as UTF-8 text; jq would silently replace an
   # invalid byte, and would never see a directory's contents at all.
   [ -f "$1" ] || { echo "is not a regular file"; return 0; }
   iconv -f UTF-8 -t UTF-8 "$1" >/dev/null 2>&1 || { echo "is not valid UTF-8"; return 0; }
   # Exactly one document: jq reads a stream, so an empty file or two
   # documents would otherwise pass (json.loads refuses both).
-  docs="$(jq -n '[inputs] | length' "$1" 2>/dev/null)" || { echo "is not valid JSON"; return 0; }
-  case "$docs" in
+  set -- "$1" "$(jq -n '[inputs] | length' "$1" 2>/dev/null || printf invalid)"
+  case "$2" in
     1) ;;
+    *invalid) echo "is not valid JSON"; return 0 ;;
     0) echo "is empty"; return 0 ;;
-    *) echo "holds $docs JSON documents, not one"; return 0 ;;
+    *) echo "holds $2 JSON documents, not one"; return 0 ;;
   esac
   jq -r '
     if type != "object" then "root is not a JSON object"
@@ -275,7 +299,7 @@ _registry_config_problem() {
 # other than the one the user bound (#133). Every query that reads the config
 # fails with it; callers see that error first.
 _registry_config_json() {
-  local f problem
+  local f problem || return 3
   f="$(registry_config_file)"
   # Only a path that does not exist is "no config"; a directory there is an error.
   if [ ! -e "$f" ]; then
@@ -294,7 +318,7 @@ _registry_config_json() {
 # step is captured before use: a caller without pipefail would otherwise lose
 # a config failure.
 _registry_models_merged() {
-  local cfg
+  local cfg || return 3
   cfg="$(_registry_config_json)" || return 3
   jq -n \
     --argjson builtin "$(_registry_builtin_models)" \
@@ -304,16 +328,17 @@ _registry_models_merged() {
 
 # Echo one model's definition as compact JSON, or the literal "null" if absent.
 _registry_model_def() {
-  local merged
+  local merged || return 3
   merged="$(_registry_models_merged)" || return 3
   printf '%s' "$merged" | jq -c --arg id "$1" '.[$id] // null'
 }
 
 # Echo each element of a model's array field (args|final_args|workspace_args|
-# log_args), each followed by a NUL, for `while IFS= read -r -d ''`. An element
-# may hold newlines (#130); registry_check_def refuses a template holding NUL.
+# log_args), each followed by a NUL, for `while read -r -d ''` and $REPLY (see
+# _registry_run_as). An element may hold newlines (#130); registry_check_def
+# refuses a template holding NUL.
 _registry_model_array() {
-  local id="$1" field="$2" def
+  local id="$1" field="$2" def || return 3
   def="$(_registry_model_def "$id")" || return 3
   printf '%s' "$def" | jq -j --arg f "$field" '(.[$f] // [])[] | (., "\u0000")'
 }
@@ -321,7 +346,7 @@ _registry_model_array() {
 # ---- queries ----------------------------------------------------------------
 
 registry_model_exists() {
-  local def
+  local def || return 3
   def="$(_registry_model_def "$1")" || return 3
   [ -n "$def" ] && [ "$def" != "null" ]
 }
@@ -333,7 +358,7 @@ registry_model_exists() {
 # rather than on the binary's name. `if` sees 1 and 3 alike, so a caller tells
 # them apart with `case $? in` as the first statement of its else branch (#296).
 _registry_has_template() {
-  local id="$1" field="$2" def has
+  local id="$1" field="$2" def has || return 3
   def="$(_registry_model_def "$id")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then return 1; fi
   has="$(printf '%s' "$def" | jq -r --arg f "$field" '((.[$f] // []) | length) > 0' 2>/dev/null)" || {
@@ -350,7 +375,7 @@ registry_has_final() { _registry_has_template "$1" final_args; }
 # registry_prompt_via <model-id> — echo "argv" or "stdin" (#102). rc 3, with the
 # reason on stderr, for an unknown model or any other prompt_via value.
 registry_prompt_via() {
-  local def via
+  local def via || return 3
   def="$(_registry_model_def "$1")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then
     printf "registry: unknown model '%s'\n" "$1" >&2
@@ -459,7 +484,7 @@ _registry_def_problem() {
 # copy of the rule: registry_check_model applies it to a configured model,
 # agent-team-models to a definition before saving it.
 registry_check_def() {
-  local id="$1" problem reason
+  local id="$1" problem reason || return 3
   if ! problem="$(_registry_def_problem "$2")" || [ -z "$problem" ]; then
     printf "registry: model '%s' has a definition that is not valid JSON\n" "$id" >&2
     return 3
@@ -475,7 +500,7 @@ registry_check_def() {
 # registry_check_model <model-id> — registry_check_def for a configured model;
 # rc 3 for an unknown one.
 registry_check_model() {
-  local id="$1" def
+  local id="$1" def || return 3
   def="$(_registry_model_def "$id")" || return 3
   if [ -z "$def" ] || [ "$def" = "null" ]; then
     printf "registry: unknown model '%s'\n" "$id" >&2
@@ -486,12 +511,12 @@ registry_check_model() {
 
 # _registry_prompt_bytes <string> — its length in bytes, not characters.
 _registry_prompt_bytes() {
-  local LC_ALL=C
+  local LC_ALL=C || return 3
   printf '%s\n' "${#1}"
 }
 
 registry_list_model_ids() {
-  local merged
+  local merged || return 3
   merged="$(_registry_models_merged)" || return 3
   printf '%s' "$merged" | jq -r 'keys[]'
 }
@@ -500,7 +525,7 @@ registry_list_model_ids() {
 # when it is not, 3 with the reason on stderr when that cannot be checked — a
 # caller that reads 3 as "not built-in" would let `add` redefine a built-in.
 registry_model_is_builtin() {
-  local builtin
+  local builtin || return 3
   builtin="$(_registry_builtin_models | jq -r --arg id "$1" 'has($id)' 2>/dev/null)" || {
     printf "registry: cannot check whether model '%s' is built-in\n" "$1" >&2
     return 3
@@ -527,12 +552,32 @@ _registry_env_snapshot_taken() {
 
 # registry_env_value <name> — print the caller's value of an environment
 # variable: the entry snapshot's when there is one (see the precedence notes at
-# the top), otherwise the live variable. Unset prints nothing. Capture it with a
-# sentinel (`v="$(registry_env_value N; printf x)"; v="${v%x}"`) to keep
-# trailing newlines.
+# the top), otherwise what a child process started now would get (#336). Unset
+# prints nothing, rc 0. rc 3, with nothing printed, when the value cannot be
+# read (#438): the caller must not fall back as if the name were unset, or an
+# override the user exported would be lost without a word. Capture it with a
+# sentinel (`v="$(registry_env_value N && printf x)" || …; v="${v%x}"`) to
+# keep trailing newlines and the status.
+#
+# Without a snapshot the value comes from printenv (_registry_printenv), not
+# ${!name}: indirect expansion also sees a variable that is not exported (the
+# caller's, or a local of this file such as `id`), an array, and a nameref's
+# target, none of which a child receives. printenv exits 0 with the value, 1
+# for an unset name; any other status (126/127: it could not run), or output
+# with status 1, is a failed read, and no partial output is used. The subshell
+# drops an inherited ERR trap, because bash 3.2 runs it for a failing
+# `command -p printenv` even on the left of `||` (measured 3.2.57; 4.4, 5.2 and
+# 5.3 do not); `trap` is called through `builtin` so a function of that name
+# cannot answer instead. `_` is skipped, as the snapshot skips it: in the child
+# it holds printenv's own path. A name that is not a variable name reads as
+# unset and never reaches printenv: `printenv --` prints the whole environment.
+# The characters are listed, not given as ranges, because a range such as [A-Z]
+# also takes letters like `é` in a UTF-8 locale. printenv ends the value with
+# one newline, which is removed. No local: the positional parameters hold the
+# name and the result.
 registry_env_value() {
   if _registry_env_snapshot_taken; then
-    local i=0
+    local i=0 || return 3
     while [ "$i" -lt "${#_REGISTRY_ENV_NAMES[@]}" ]; do
       if [ "${_REGISTRY_ENV_NAMES[i]}" = "$1" ]; then
         printf '%s' "${_REGISTRY_ENV_VALUES[i]}"
@@ -542,7 +587,35 @@ registry_env_value() {
     done
     return 0
   fi
-  printf '%s' "${!1-}"
+  case "$1" in
+    _|''|[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_]*) return 0 ;;
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*) return 0 ;;
+  esac
+  # The substitution ends in x after a value, or in u and printenv's status:
+  # `u1` alone is unset, anything else a failed read.
+  set -- "$1" "$(builtin trap - ERR
+    if _registry_printenv "$1"; then printf x; else printf 'u%s' "$?"; fi)"
+  case "$2" in
+    *x) set -- "${2%x}"; printf '%s' "${1%$'\n'}" ;;
+    u1) ;;
+    *)
+      printf "registry: cannot read the environment variable %s: printenv exited %s\n" "$1" "${2##*u}" >&2
+      return 3
+      ;;
+  esac
+}
+
+# _registry_printenv <name> — the environment's value of <name>, as printenv
+# prints it, and printenv's status. The printenv of the default PATH
+# (`command -p`), so neither a shell function of that name nor the caller's
+# PATH can answer; the hash table is cleared first, so a cached path
+# (`hash -p`) cannot either. `hash` and `command` are called through `builtin`,
+# so functions of those names cannot answer instead (a function named
+# `command` printed its own text). A function of its own so that a test can
+# make the read fail, which no real system reproduces on demand.
+_registry_printenv() {
+  { builtin hash -r 2>/dev/null || :; }
+  builtin command -p printenv "$1"
 }
 
 # registry_command_path <command>
@@ -568,7 +641,7 @@ registry_command_path() {
 #   Echo the binary to exec. Honors REGISTRY_CMD_OVERRIDE (caller's legacy
 #   per-role *_CLI override), then the model's env_command, then command.
 registry_resolve_command() {
-  local id="$1" def envvar val cmd
+  local id="$1" def envvar val cmd || return 3
   # The model and its definition first, as the runtime's resolve_adapter does:
   # an override replaces the binary, not the checks (#133).
   def="$(_registry_model_def "$id")" || return 3
@@ -576,7 +649,8 @@ registry_resolve_command() {
     printf "registry: unknown model '%s'\n" "$id" >&2
     return 3
   fi
-  # Before ${!envvar}: a malformed env_command is the rule's to report (#133).
+  # Before the environment lookup: a malformed env_command is the rule's to
+  # report (#133).
   registry_check_def "$id" "$def" || return 3
   if [ -n "${REGISTRY_CMD_OVERRIDE:-}" ]; then
     printf '%s\n' "$REGISTRY_CMD_OVERRIDE"
@@ -588,19 +662,22 @@ registry_resolve_command() {
     return 3
   }
   if [ -n "$envvar" ]; then
-    # Read in place without a snapshot, so a caller that takes none reads
-    # exactly what it read before (#317).
+    # The entry snapshot's value, or without one the environment a child would
+    # get (registry_env_value, #317, #336).
     if _registry_env_snapshot_taken; then
       # Exact comparisons: nocasematch must not reserve `_registry_env_names`.
       if [ "$envvar" = _REGISTRY_ENV_NAMES ] || [ "$envvar" = _REGISTRY_ENV_VALUES ]; then
         printf "registry: model '%s' has env_command %s, a name the wrapper's entry snapshot of the environment reserves; name another variable\n" "$id" "$envvar" >&2
         return 3
       fi
-      val="$(registry_env_value "$envvar"; printf x)"
-      val="${val%x}"
-    else
-      val="${!envvar:-}"
     fi
+    # A failed read is not "unset": the override it names would be lost, and
+    # the model's command would run in its place (#438).
+    val="$(registry_env_value "$envvar" && printf x)" || {
+      printf "registry: cannot read the env_command value of model '%s'; nothing was started\n" "$id" >&2
+      return 3
+    }
+    val="${val%x}"
     if [ -n "$val" ]; then
       printf '%s\n' "$val"
       return 0
@@ -620,10 +697,10 @@ registry_resolve_command() {
 # registry_resolve_role <plugin> <role> [cli-flag-value]
 #   Echo the resolved model-id for a role using the documented precedence.
 registry_resolve_role() {
-  local plugin="$1" role="$2" cli="${3:-}"
-  local key="$plugin.$role"
+  local plugin="$1" role="$2" cli="${3:-}" || return 3
+  local key="$plugin.$role" || return 3
   if [ -n "$cli" ]; then printf '%s\n' "$cli"; return 0; fi
-  local envname val cfg def
+  local envname val cfg def || return 3
   envname="$(_registry_role_envname "$key")"
   if [ -n "$envname" ]; then
     val="${!envname:-}"
@@ -649,7 +726,7 @@ registry_resolve_role() {
 # Echo the config-bound model-id for a role key (empty if none) — lets callers
 # distinguish an explicit user binding from a built-in default.
 registry_config_role() {
-  local cfg
+  local cfg || return 3
   cfg="$(_registry_config_json)" || return 3
   printf '%s' "$cfg" | jq -r --arg k "$1" '.roles[$k] // ""'
 }
@@ -663,9 +740,9 @@ registry_config_role() {
 # so every model call would litter /tmp. GNU's stdbuf is gnustdbuf there and
 # leaves nothing. Any other stdbuf (GNU, BSD) is used as before; with only
 # uutils' the CLI runs unbuffered-by-us, as it does where stdbuf is missing.
-# Chosen once per PATH.
+# Chosen once per PATH. No local: the positional parameter holds the probe's
+# output, so a caller's readonly variable cannot make this fail (#437).
 _registry_pick_stdbuf() {
-  local v=""
   if [ "${_REGISTRY_STDBUF_PATH-}" = "$PATH" ] && [ -n "${_REGISTRY_STDBUF+x}" ]; then
     return 0
   fi
@@ -677,13 +754,31 @@ _registry_pick_stdbuf() {
     # stdin from /dev/null: in argv mode registry_run's stdin is the CLI's,
     # and a probe must not consume it. No deadline: real stdbufs answer at
     # once, and the CLI call that follows has none either.
-    v="$(stdbuf --version </dev/null 2>/dev/null)" || v=""
-    case "$v" in
+    set -- "$(stdbuf --version </dev/null 2>/dev/null || :)"
+    case "$1" in
       *uutils*) ;;
       *) _REGISTRY_STDBUF=stdbuf ;;
     esac
   fi
   return 0
+}
+
+# _registry_launch_gate <model-id> — status 0 when the CLI may start; otherwise
+# the status the caller recorded in _REGISTRY_ABORT_RC[1] (see the header), 1
+# when that is not a number from 1 to 255, after saying on stderr that nothing
+# was started. The status is held in $2, not a local: a local would inherit a
+# caller's readonly variable of that name and keep its value.
+_registry_launch_gate() {
+  set -- "$1" "${_REGISTRY_ABORT_RC[1]-}"
+  case "$2" in
+    ''|0) return 0 ;;
+  esac
+  printf "registry: a signal arrived before model '%s' started; nothing was started (rc %s)\n" "$1" "$2" >&2
+  case "$2" in
+    *[!0-9]*|0*) return 1 ;;
+  esac
+  [ "${#2}" -le 3 ] && [ "$2" -le 255 ] || return 1
+  return "$2"
 }
 
 # registry_run <model-id> <prompt> [final-file]
@@ -694,8 +789,11 @@ _registry_pick_stdbuf() {
 #   the plain args template runs and the caller may synthesize the final file
 #   from the streamed log (see registry_extract_response).
 #
-#   Returns the CLI's own status, or 3 for a configuration error or an argv
-#   prompt that one Linux argument cannot hold (nothing was started).
+#   Returns the CLI's own status, or 3 for a configuration error, an argv
+#   prompt that one Linux argument cannot hold, or a readonly variable of the
+#   caller that is in the way (see the header; nothing was started), or the
+#   caller's recorded status (_REGISTRY_ABORT_RC[1], see the header) when one is
+#   set at launch (nothing was started).
 #
 # registry_run_native <model-id> <prompt> <final-file>
 #   registry_run for a caller that has already decided on native capture: the
@@ -711,14 +809,15 @@ registry_run_native() { _registry_run_as native "$@"; }
 
 # _registry_run_as <auto|native> <model-id> <prompt> [final-file]. The mode
 # stays in $1 rather than a local: for a caller without an entry snapshot
-# (#317), registry_resolve_command reads an env_command override with
-# ${!name}, so any variable that holds a value at that point is one a model's
-# env_command could resolve to.
+# (#317), registry_resolve_command reads an env_command override from the
+# environment a child would get (#336), and a local here named like a variable
+# the caller exported, or any local under `set -a`, is exported too, so its
+# value is one a model's env_command could resolve to.
 _registry_run_as() {
-  local id="$2" prompt="$3" final_file="${4:-}"
-  local workspace="${REGISTRY_WORKSPACE:-}" cli_log="${REGISTRY_CLI_LOG:-}"
-  local bin field a line via
-  bin="$(registry_resolve_command "$id")" || return $?
+  local id="$2" prompt="$3" final_file="${4:-}" || return 3
+  local workspace="${REGISTRY_WORKSPACE:-}" cli_log="${REGISTRY_CLI_LOG:-}" || return 3
+  local bin field a via || return 3
+  bin="$(registry_resolve_command "$id")" || return "$?"
   via="$(registry_prompt_via "$id")" || return 3
   registry_check_model "$id" || return 3
   field="args"
@@ -745,12 +844,25 @@ _registry_run_as() {
       ;;
   esac
   # Elements arrive NUL-delimited, so one holding a newline stays one (#130).
-  # A template may be empty (a stdin CLI with no arguments): every expansion
-  # below is ${a[@]+"${a[@]}"}, since bash 3.2 under set -u calls an empty
-  # "${a[@]}" unbound.
-  local tmpl=()
-  while IFS= read -r -d '' line; do
-    tmpl+=("$line")
+  # A template may be empty (a stdin CLI with no arguments), and bash 3.2 under
+  # set -u calls an empty "${a[@]}" unbound. So every "${tmpl[@]}" below sits
+  # behind a length check, and argv starts with the command, so it is never
+  # empty. Not ${a[@]+"${a[@]}"}: under a caller's empty IFS, bash 3.2 expands
+  # that to one word, all elements joined (#446).
+  # An array local is declared and emptied in two steps: `local x=()` crashes
+  # bash 3.2 and 4.4 when the caller has a readonly x, before any `||` (#437).
+  # `read` without a name keeps an element's leading and trailing whitespace
+  # whatever IFS is; `IFS= read` would lose it under a caller's readonly IFS.
+  # REPLY is declared only here, after the command is resolved, so an
+  # env_command that names REPLY still reads the caller's. The status of
+  # _registry_model_array is not seen in these loops; every local name it uses is
+  # also declared, on every path, by this function or by
+  # registry_resolve_command above, so a caller's readonly one has already
+  # stopped the call.
+  local tmpl REPLY || return 3
+  tmpl=()
+  while read -r -d ''; do
+    tmpl+=("$REPLY")
   done < <(_registry_model_array "$id" "$field")
   # The template that runs is the one just loaded, so it decides: a native run
   # whose template has no {final} would leave its answer nowhere the caller
@@ -759,9 +871,11 @@ _registry_run_as() {
   # cleared first, so an empty template cannot leave a caller's value there.
   if [ "$1" = native ]; then
     a=""
-    for a in ${tmpl[@]+"${tmpl[@]}"}; do
-      [ "$a" != "{final}" ] || break
-    done
+    if [ "${#tmpl[@]}" -gt 0 ]; then
+      for a in "${tmpl[@]}"; do
+        [ "$a" != "{final}" ] || break
+      done
+    fi
     if [ "${a-}" != "{final}" ]; then
       printf "registry: model '%s' has no final_args template with {final}, so it cannot capture its final natively (its definition has none, or the models config changed after this run chose native capture); nothing was started\n" "$id" >&2
       return 3
@@ -772,10 +886,12 @@ _registry_run_as() {
   # argv model must carry the prompt there too (#119). Checked before the
   # prefixes are added: {prompt} in workspace_args or log_args is not delivery.
   if [ "$via" = argv ]; then
-    local has_prompt=0
-    for a in ${tmpl[@]+"${tmpl[@]}"}; do
-      [ "$a" != "{prompt}" ] || has_prompt=1
-    done
+    local has_prompt=0 || return 3
+    if [ "${#tmpl[@]}" -gt 0 ]; then
+      for a in "${tmpl[@]}"; do
+        [ "$a" != "{prompt}" ] || has_prompt=1
+      done
+    fi
     if [ "$has_prompt" = 0 ]; then
       printf "registry: model '%s' takes its prompt as an argument (prompt_via \"argv\") but its %s template has no {prompt}, so the CLI would never see the prompt; nothing was started\n" "$id" "$field" >&2
       return 3
@@ -783,29 +899,38 @@ _registry_run_as() {
   fi
   # Caller-gated prefixes: log_args, then workspace_args, then the template.
   if [ -n "$workspace" ]; then
-    local ws=()
-    while IFS= read -r -d '' line; do
-      ws+=("$line")
+    local ws || return 3
+    ws=()
+    while read -r -d ''; do
+      ws+=("$REPLY")
     done < <(_registry_model_array "$id" workspace_args)
-    [ "${#ws[@]}" -eq 0 ] || tmpl=("${ws[@]}" ${tmpl[@]+"${tmpl[@]}"})
+    if [ "${#ws[@]}" -gt 0 ]; then
+      if [ "${#tmpl[@]}" -gt 0 ]; then tmpl=("${ws[@]}" "${tmpl[@]}"); else tmpl=("${ws[@]}"); fi
+    fi
   fi
   if [ -n "$cli_log" ]; then
-    local lg=()
-    while IFS= read -r -d '' line; do
-      lg+=("$line")
+    local lg || return 3
+    lg=()
+    while read -r -d ''; do
+      lg+=("$REPLY")
     done < <(_registry_model_array "$id" log_args)
-    [ "${#lg[@]}" -eq 0 ] || tmpl=("${lg[@]}" ${tmpl[@]+"${tmpl[@]}"})
+    if [ "${#lg[@]}" -gt 0 ]; then
+      if [ "${#tmpl[@]}" -gt 0 ]; then tmpl=("${lg[@]}" "${tmpl[@]}"); else tmpl=("${lg[@]}"); fi
+    fi
   fi
-  local argv=()
-  for a in ${tmpl[@]+"${tmpl[@]}"}; do
-    case "$a" in
-      "{prompt}")  argv+=("$prompt") ;;
-      "{final}")   argv+=("$final_file") ;;
-      "{cwd}")     argv+=("$workspace") ;;
-      "{cli_log}") argv+=("$cli_log") ;;
-      *)           argv+=("$a") ;;
-    esac
-  done
+  local argv || return 3
+  argv=("$bin")
+  if [ "${#tmpl[@]}" -gt 0 ]; then
+    for a in "${tmpl[@]}"; do
+      case "$a" in
+        "{prompt}")  argv+=("$prompt") ;;
+        "{final}")   argv+=("$final_file") ;;
+        "{cwd}")     argv+=("$workspace") ;;
+        "{cli_log}") argv+=("$cli_log") ;;
+        *)           argv+=("$a") ;;
+      esac
+    done
+  fi
   if [ "$via" = stdin ]; then
     # A here-string, not `printf | cli`: a pipeline writer would wait on a
     # child the CLI leaves holding stdin, and its SIGPIPE would need handling.
@@ -814,27 +939,29 @@ _registry_run_as() {
     # would otherwise run that function (#370). stdbuf's execvp never sees a
     # function. A builtin of that name still wins over the executable here.
     _registry_pick_stdbuf
+    _registry_launch_gate "$id" || return "$?"
     if [ -n "$_REGISTRY_STDBUF" ]; then
-      "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
+      "$_REGISTRY_STDBUF" -oL "${argv[@]}" <<< "$prompt"
     else
-      command -- "$bin" ${argv[@]+"${argv[@]}"} <<< "$prompt"
+      command -- "${argv[@]}" <<< "$prompt"
     fi
     return
   fi
-  local limit bytes
+  local limit bytes || return 3
   limit="${REGISTRY_ARGV_MAX_BYTES:-131072}"
   case "$limit" in ''|*[!0-9]*) limit=131072 ;; esac
   # An argv template that runs always carries {prompt} (checked above).
-  bytes="$(_registry_prompt_bytes "$prompt")"
+  bytes="$(_registry_prompt_bytes "$prompt")" || return 3
   if [ "$bytes" -ge "$limit" ]; then
     printf "registry: model '%s' takes its prompt as one argument, and this prompt is %s bytes; Linux refuses a single argument of %s bytes or more. Bind the role to a model with \"prompt_via\": \"stdin\", or pass less context.\n" "$id" "$bytes" "$limit" >&2
     return 3
   fi
   _registry_pick_stdbuf
+  _registry_launch_gate "$id" || return "$?"
   if [ -n "$_REGISTRY_STDBUF" ]; then
-    "$_REGISTRY_STDBUF" -oL "$bin" ${argv[@]+"${argv[@]}"}
+    "$_REGISTRY_STDBUF" -oL "${argv[@]}"
   else
-    command -- "$bin" ${argv[@]+"${argv[@]}"}
+    command -- "${argv[@]}"
   fi
 }
 
@@ -872,8 +999,9 @@ _registry_run_as() {
 #     that is not `native` or `stdout` or comes without an ANSWER_PATH — and
 #     the model was not started;
 #   3 when, with ANSWER_PATH, the model's definition or its capture mode cannot
-#     be read, or a native run's final_args has no {final} (registry_run_native)
-#     — the model was not started;
+#     be read, or a native run's final_args has no {final} (registry_run_native),
+#     and, with or without it, when registry_run refuses or a readonly variable
+#     of the caller is in the way (see the header) — the model was not started;
 #   the model's exit code, when it is nonzero — an artifact never promotes it;
 #   6 when the model exited 0 but the answer could not be inspected or captured
 #     (the temp file could not be created or written, grep failed, or
@@ -900,6 +1028,11 @@ registry_run_answer() {
     echo "registry_run_answer: usage: registry_run_answer ID PROMPT [ANSWER_PATH [native|stdout]]" >&2
     return 2
   fi
+  # The subshell below assigns these four without `local`, which would hide an
+  # exported variable of that name from an env_command (#336). Try them first, so
+  # a caller's readonly one stops the call here and not after the model has run
+  # (#437). A probe ended by a signal keeps that status.
+  ( tmp="" answer_path="" statuses="" inspect="" ) || return "$(($? > 128 ? $? : 3))"
   (
     tmp=""
     trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
@@ -984,7 +1117,7 @@ registry_run_answer() {
 #   and trailing '=== END (rc=...) ===' marker. Used to synthesize a *.final.md
 #   for models lacking native final-message capture.
 registry_extract_response() {
-  local log="$1"
+  local log="$1" || return 3
   [ -f "$log" ] || return 1
   awk '
     /^=== RESPONSE ===$/   { inblk=1; buf=""; next }

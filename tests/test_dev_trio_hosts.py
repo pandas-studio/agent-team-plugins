@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 import git_isolation
+import process_group
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dev-trio"
 REVIEW = "## Verdict\nSHIP — inspected fixture\n\n## Findings\n### Blocker\n- none\n"
@@ -1234,7 +1235,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
             stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             deadline = time.monotonic() + 20
-            while not ready.exists() and process.poll() is None \
+            while not ready.exists() and not process_group.exited(process) \
                     and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(ready.exists(), "research denial snapshot did not start")
@@ -1249,9 +1250,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
             self.assertEqual(list(temporary.glob("ask-researcher-frozen.*")), [])
             self.assertEqual(list(logdir.glob("ask-researcher-frozen.*")), [])
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate(timeout=5)
+            process_group.end(process)
 
     def fenced(self, prompt, tag):
         """The exact text a wrapper placed between its own <tag> fences."""
@@ -1558,6 +1557,116 @@ date() { echo 99; return 1; }; printf 'failed-read=[%s]\n' "$(run_clock)"
             "failed-read=[]",
         ])
 
+    # bash 3.2 turns ${a[@]+"${a[@]}"} and ${1+"$@"} into one word under an
+    # empty IFS, readonly or not (#446, #450). A script that sources these
+    # libraries may hold any IFS; each list must still reach its consumer as
+    # separate words. The probes print a count and one element per line, so
+    # they never use the form under test themselves. The values hold a 3 and a
+    # space, so IFS=3 and the default IFS would show any unquoted expansion.
+    IFS_CASES = ("unset IFS", "IFS=", "readonly IFS=", "IFS=3")
+
+    def ifs_shells(self):
+        return tuple(dict.fromkeys(s for s in ("/bin/bash", shutil.which("bash")) if s and os.path.exists(s)))
+
+    def run_under_ifs(self, shell, before, script):
+        result = subprocess.run(
+            [shell, "-c", f"set -u; {before}\n{script}"], env=self.env | dict(P=str(self.plugin)),
+            text=True, capture_output=True, timeout=20)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return result.stdout
+
+    def test_permission_denied_keeps_each_id_and_target_under_any_ifs(self):
+        script = r"""
+. "$P/lib/review-result.sh"
+review_result_permission_denied '{"error":"x"}' id1 i3d -- t1 "t 3" | jq -c '[.conversation_ids, .denied]'
+review_result_permission_denied '{"error":"x"}' -- | jq -c '[.conversation_ids, .denied]'
+review_result_permission_denied '{"error":"x"}' | jq -c '[.conversation_ids, .denied]'
+"""
+        want = '[["id1","i3d"],["t1","t 3"]]\n[[],[]]\n[[],[]]\n'
+        for shell in self.ifs_shells():
+            for before in self.IFS_CASES:
+                with self.subTest(shell=shell, before=before):
+                    self.assertEqual(self.run_under_ifs(shell, before, script), want)
+
+    def test_run_timing_and_cleanup_pass_each_value_under_any_ifs(self):
+        script = r"""
+. "$P/lib/run-lifecycle.sh"
+date() { echo 20; }
+runstate_published() { return 1; }
+runstate_complete() { printf 'complete %s\n' "$#"; for a in "$@"; do printf '<%s>\n' "$a"; done; }
+run_cleanup_files() { :; }
+manifest_cleanup() { :; }
+RUNSTATE_LOG=/l
+show() {
+  printf 'timing %s\n' "${#RUN_TIMING[@]}"
+  if [ "${#RUN_TIMING[@]}" -gt 0 ]; then for a in "${RUN_TIMING[@]}"; do printf '<%s>\n' "$a"; done; fi
+}
+RUN_T0=10 RUN_MODEL_STARTED=1 RUN_MODEL_T0=13 RUN_MODEL_RETURNED=1 RUN_MODEL_T1=18
+run_timing; show
+(exit 4); run_cleanup
+unset RUN_MODEL_STARTED
+(exit 5); run_cleanup
+"""
+        want = ("timing 3\n<pre_model_s=3>\n<model_s=5>\n<post_model_s=2>\n"
+                "complete 6\n</l>\n<exit_code=4>\n<reason=aborted>\n"
+                "<pre_model_s=3>\n<model_s=5>\n<post_model_s=2>\n"
+                "complete 3\n</l>\n<exit_code=5>\n<reason=aborted>\n")
+        for shell in self.ifs_shells():
+            for before in self.IFS_CASES:
+                with self.subTest(shell=shell, before=before):
+                    self.assertEqual(self.run_under_ifs(shell, before, script), want)
+
+    def test_run_begin_metadata_passes_each_caller_argument_under_any_ifs(self):
+        script = r"""
+. "$P/lib/run-lifecycle.sh"
+manifest_is_nested() { return 1; }
+runstate_begin() { shift 14; printf 'extra %s\n' "$#"; for a in "$@"; do printf '<%s>\n' "$a"; done; }
+LOG=/l RUN_TAG=ask-reviewer TS=t TEAM=team PM_HOST=claude FINAL=/f
+run_begin_metadata reviewer default reviewer codex native result_path=p3 "input=q 3"
+run_begin_metadata reviewer default reviewer codex native
+"""
+        want = "extra 2\n<result_path=p3>\n<input=q 3>\nextra 0\n"
+        for shell in self.ifs_shells():
+            for before in self.IFS_CASES:
+                with self.subTest(shell=shell, before=before):
+                    self.assertEqual(self.run_under_ifs(shell, before, script), want)
+
+    # A fresh bash never imports IFS, but a BASH_ENV file runs before the
+    # script and can set it (#455). Each wrapper restores the default IFS
+    # first. The timing values are checked as integers, not as present keys:
+    # a joined argument still yields all three keys, each null.
+    def bash_env(self, name, text):
+        path = self.root / f"{name}.bash_env"
+        path.write_text(text + "\n")
+        return str(path)
+
+    def test_wrappers_restore_the_default_ifs_a_bash_env_file_empties(self):
+        for wrapper in ("ask-reviewer.sh", "ask-researcher.sh"):
+            for before in self.IFS_CASES[:2] + self.IFS_CASES[3:]:
+                with self.subTest(wrapper=wrapper, before=before):
+                    shutil.rmtree(self.workspace / ".dev-trio", ignore_errors=True)
+                    result = self.run_cli(wrapper, "focus", BASH_ENV=self.bash_env("case", before),
+                                          DEV_TRIO_RESEARCHER_MODEL="claude")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    run_json = next(self.logdir().glob("*.run.json"))
+                    timing = json.loads(run_json.read_text())["completion"]["timing"]
+                    self.assertEqual(sorted(timing), ["model_s", "post_model_s", "pre_model_s"])
+                    for key, value in timing.items():
+                        self.assertIsInstance(value, int, f"{key}: {timing}")
+                        self.assertGreaterEqual(value, 0, key)
+
+    def test_wrappers_refuse_a_readonly_ifs_from_bash_env(self):
+        for wrapper in ("ask-reviewer.sh", "ask-researcher.sh"):
+            with self.subTest(wrapper=wrapper):
+                shutil.rmtree(self.workspace / ".dev-trio", ignore_errors=True)
+                result = self.run_cli(wrapper, "focus", BASH_ENV=self.bash_env("ro", "readonly IFS="),
+                                      DEV_TRIO_RESEARCHER_MODEL="claude")
+                name = wrapper.removesuffix(".sh")
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, "", f"{name}: IFS is readonly; refusing to run\n"))
+                self.assertEqual(self.recorded(), [])
+                self.assertFalse((self.workspace / ".dev-trio").exists())
+
     def test_exit_trap_publishes_a_completion_without_a_clock(self):
         # The EXIT trap is where a failed clock would cost the most: an error
         # there ends the trap before the completion is published. Only the
@@ -1585,6 +1694,72 @@ exit 143
         self.assertIsInstance(completion["timing"]["pre_model_s"], int)
         self.assertIsNone(completion["timing"]["model_s"])
         self.assertIsNone(completion["timing"]["post_model_s"])
+
+    def test_a_signal_around_the_metadata_publish_leaves_no_live_run(self):
+        # The EXIT trap completes the run.json only when it knows the path, so
+        # run_begin_metadata names it before the publish (#426): a signal right
+        # after the rename must still find a completion written. "after": a mv
+        # shim sends TERM to the shell once the run.json rename has succeeded,
+        # inside _runstate_publish. "before": TERM lands before runstate_begin
+        # runs, and there is nothing to complete. "fails": a failed publish
+        # leaves RUNSTATE_LOG empty for the wrapper's own completion lines.
+        shims = self.root / "publish shims"
+        shims.mkdir()
+        (shims / "mv").write_text(
+            "#!/bin/sh\n"
+            "for destination do :; done\n"
+            "/bin/mv \"$@\" || exit $?\n"
+            # Once only: the EXIT trap's completion renames onto *.run.json too.
+            "case \"$destination\" in *.run.json)\n"
+            "  [ -e \"$D/signalled\" ] || { : > \"$D/signalled\"; kill -TERM \"$PPID\"; } ;;\n"
+            "esac\n")
+        (shims / "mv").chmod(0o755)
+        prelude = r"""
+set -euo pipefail
+. "$P/lib/runstate.sh"
+. "$P/lib/run-lifecycle.sh"
+run_cleanup_files() { return 0; }
+manifest_cleanup() { return 0; }
+manifest_is_nested() { return 1; }
+RUNSTATE_LOG=""
+LOG="$D/held.log" RUN_TAG=ask-reviewer TS=t TEAM=team PM_HOST=claude FINAL="$D/held.final.md"
+run_install_traps
+"""
+        cases = {
+            "after": ("", 143),
+            "before": ('eval "_real_$(declare -f runstate_begin)"\n'
+                       'runstate_begin() { kill -TERM $$; _real_runstate_begin "$@"; }\n', 143),
+            "fails": ("runstate_begin() { return 1; }\n", 0),
+        }
+        for shell_index, shell in enumerate(self.ifs_shells()):
+            for case, (override, want_rc) in cases.items():
+                with self.subTest(shell=shell, case=case):
+                    directory = self.root / f"{case}-{shell_index}"
+                    directory.mkdir()
+                    script = prelude.replace("run_install_traps\n", override + "run_install_traps\n")
+                    script += "run_begin_metadata reviewer dev-trio-review reviewer codex native\n"
+                    script += "printf '<%s>\\n' \"$RUNSTATE_LOG\"\n"
+                    path = f"{shims}:{self.env['PATH']}" if case == "after" else self.env["PATH"]
+                    result = subprocess.run(
+                        [shell, "-c", script],
+                        env=self.env | dict(P=str(self.plugin), D=str(directory), PATH=path),
+                        text=True, capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, want_rc, result.stderr)
+                    sidecar = directory / "held.run.json"
+                    if case == "after":
+                        self.assertEqual((result.stdout, result.stderr), ("", ""))
+                        completion = json.loads(sidecar.read_text())["completion"]
+                        self.assertIsNotNone(completion)
+                        self.assertEqual((completion["reason"], completion["exit_code"]), ("aborted", 143))
+                    elif case == "before":
+                        self.assertEqual((result.stdout, result.stderr), ("", ""))
+                        self.assertFalse(sidecar.exists())
+                    else:
+                        self.assertEqual(result.stdout, "<>\n")
+                        self.assertEqual(
+                            result.stderr,
+                            "[ask-reviewer] run metadata unavailable; the dashboard will show this run as legacy\n")
+                        self.assertFalse(sidecar.exists())
 
     def test_exit_trap_reads_no_clock_after_a_published_completion(self):
         # Once the wrapper has published its completion, the EXIT trap does as
@@ -1645,13 +1820,23 @@ exit 0
                 if wrapper == "ask-reviewer.sh":
                     # Each handled signal is recorded for the call and aborts
                     # again right after it (#382: HUP too).
-                    for recorder, aborter in (("trap 'SIGNAL_RC=130' INT", "trap 'exit 130' INT"),
-                                              ("trap 'SIGNAL_RC=143' TERM", "trap 'exit 143' TERM"),
-                                              ("trap 'SIGNAL_RC=129' HUP", "trap 'exit 129' HUP")):
+                    # The slot is the one the registry's launch check reads (#425).
+                    for recorder, aborter in (("trap '_REGISTRY_ABORT_RC[1]=130' INT", "trap 'exit 130' INT"),
+                                              ("trap '_REGISTRY_ABORT_RC[1]=143' TERM", "trap 'exit 143' TERM"),
+                                              ("trap '_REGISTRY_ABORT_RC[1]=129' HUP", "trap 'exit 129' HUP")):
                         recorded = lines.index(recorder)
                         self.assertLess(start, recorded)
                         self.assertLess(recorded, call)
                         self.assertTrue(any(line == aborter for line in lines[call:end]), aborter)
+                    # The resumed branch checks after its last setup step, the
+                    # models-config swap, and before either launch line.
+                    swap = body.index('[ -z "$RESUME_CONFIG_WAS_SET" ] || AGENT_TEAM_MODELS_CONFIG="$RESUME_CONFIG_ENV"')
+                    gate = body.index('if _registry_launch_gate "$REVIEWER_MODEL"; then')
+                    launches = [i for i, line in enumerate(body) if '"$RESUME_BIN"' in line]
+                    self.assertEqual(len(launches), 2, body)
+                    self.assertLess(swap, gate)
+                    self.assertEqual([line for line in body[swap + 1:gate] if not line.startswith("#")], [])
+                    self.assertLess(gate, min(launches))
 
     def test_reader_checks_digest_fields(self):
         name = "reviewer-20260918-090000-22222.log"
@@ -2010,14 +2195,10 @@ exit 0
                 self.assertEqual(calls[0][-1], fresh[0][-1])
                 self.assert_ran_model(model)
 
-    def test_a_bare_codex_command_runs_the_executable_not_a_function_of_that_name(self):
-        """#370: with no usable stdbuf the wrapper starts the CLI itself, which must
-        not run a shell function named like the command (here one the caller exported)."""
-        # PATH is one directory linking every command the host PATH offers, first
-        # match wins, except stdbuf and gnustdbuf: the call must be unbuffered.
-        bin_dir = self.root / "bin370"
-        bin_dir.mkdir()
-        (bin_dir / "codex").symlink_to(self.stub)
+    def link_host_path_without_stdbuf(self, bin_dir):
+        """Make bin_dir one directory linking every command the host PATH offers,
+        first match wins, except stdbuf and gnustdbuf (a name already in bin_dir
+        is kept)."""
         for entry in self.env["PATH"].split(os.pathsep):
             try:
                 # A relative entry, a missing directory, or one that cannot be listed (mode 0111).
@@ -2031,6 +2212,94 @@ exit 0
                         or not os.path.isfile(target) or not os.access(target, os.X_OK)):
                     continue
                 link.symlink_to(target)
+
+    def test_a_signal_during_the_call_setup_starts_no_cli(self):
+        """#425: a signal the wrapper records while reviewer_dispatch is still
+        setting up the call (here: held inside the stdbuf probe, the last setup
+        step on both paths) must not be followed by the CLI's launch."""
+        bin_dir = self.root / "bin425"
+        bin_dir.mkdir()
+        # On --version the shim waits to be released, then answers as a non-uutils
+        # stdbuf, so the launch goes through it: on the unfixed code it runs the
+        # CLI (the stub records the call); otherwise it is an ordinary stdbuf.
+        shim = bin_dir / "stdbuf"
+        shim.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = --version ]; then\n'
+            '  : > "$STDBUF_READY"\n'
+            "  i=0\n"
+            '  while [ ! -e "$STDBUF_RELEASE" ] && [ "$i" -lt 2000 ]; do /bin/sleep 0.01; i=$((i + 1)); done\n'
+            "  echo 'stdbuf (GNU coreutils) 9.4'\n"
+            "  exit 0\n"
+            "fi\n"
+            '[ "$1" != -oL ] || shift\n'
+            'exec "$@"\n')
+        shim.chmod(0o755)
+        self.link_host_path_without_stdbuf(bin_dir)
+        cases = [(label, args, sig)
+                 for label, args in (("fresh", ()), ("resume", ("--resume-session", self.RESUME_ID)))
+                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+        for n, (label, args, sig) in enumerate(cases):
+            with self.subTest(call=label, signal=sig.name):
+                self.reset_run_state()
+                ready = self.root / f"stdbuf ready {n}"
+                release = self.root / f"stdbuf release {n}"
+                process = subprocess.Popen(
+                    [str(self.plugin / "bin" / "ask-reviewer.sh"), *args, "setup focus"],
+                    cwd=self.workspace,
+                    env=self.env | dict(PATH=str(bin_dir), STDBUF_READY=str(ready),
+                                        STDBUF_RELEASE=str(release)),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True)
+                try:
+                    deadline = time.monotonic() + 15
+                    while not ready.exists() and process.poll() is None \
+                            and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(ready.exists(), "wrapper did not reach the stdbuf probe")
+                    # The wrapper alone, as a parent that signals its child would.
+                    os.kill(process.pid, sig)
+                    time.sleep(0.2)
+                    release.touch()
+                    _, stderr = process.communicate(timeout=15)
+                finally:
+                    release.touch()
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate(timeout=5)
+                self.assertEqual(self.recorded(), [], "the CLI was started")
+                self.assertEqual(process.returncode, 128 + sig, stderr)
+                self.assertRegex(stderr.splitlines()[-1],
+                                 rf"^\(log: .+, final: .+, rc={128 + sig}\)$")
+                logdir = self.workspace / ".dev-trio/log/host-test"
+                log = next(p for p in logdir.glob("reviewer-*.log") if not p.is_symlink())
+                self.assertIn("a signal arrived before model 'codex' started; nothing was started",
+                              log.read_text())
+                run = json.loads(next(logdir.glob("reviewer-*.run.json")).read_text())
+                self.assertEqual(run["completion"]["reason"], "aborted")
+
+    def test_the_recorded_signal_status_is_not_exported_under_allexport(self):
+        """#425: the wrapper's signal slot is an array slot, which bash never
+        exports, so even `bash -a` hands nothing of it to the CLI (the stub exits
+        97 when the named variable is in its environment)."""
+        for args in ((), ("--resume-session", self.RESUME_ID)):
+            with self.subTest(args=args):
+                self.reset_run_state()
+                result = subprocess.run(
+                    ["bash", "-a", str(self.plugin / "bin" / "ask-reviewer.sh"), *args, "focus"],
+                    cwd=self.workspace, env=self.env | dict(STUB_FORBID_ENV="_REGISTRY_ABORT_RC"),
+                    input="", text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self.recorded()), 1)
+
+    def test_a_bare_codex_command_runs_the_executable_not_a_function_of_that_name(self):
+        """#370: with no usable stdbuf the wrapper starts the CLI itself, which must
+        not run a shell function named like the command (here one the caller exported)."""
+        # The call must be unbuffered: no stdbuf on PATH.
+        bin_dir = self.root / "bin370"
+        bin_dir.mkdir()
+        (bin_dir / "codex").symlink_to(self.stub)
+        self.link_host_path_without_stdbuf(bin_dir)
         self.assertIsNone(shutil.which("stdbuf", path=str(bin_dir)))
         env = {"PATH": str(bin_dir), "CODEX_CLI": "codex",
                "BASH_FUNC_codex%%": "() { echo FUNCTION-RAN >&2; return 9; }"}
