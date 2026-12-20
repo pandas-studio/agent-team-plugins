@@ -13,6 +13,14 @@
 #
 # Reads logs from $RALPH_TRIO_WORKSPACE/log/<team>/ (default $PWD/.ralph-trio).
 set -uo pipefail
+# Restore bash's default IFS before anything else runs (#455, #458). A fresh
+# bash never imports IFS from the environment, but a BASH_ENV file runs first
+# and can set it, and under an empty IFS every unquoted expansion stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "dashboard: IFS is readonly; refusing to run" >&2 || :; exit 2; }
+IFS=$' \t\n'
 
 VARIANT="${1:-}"
 

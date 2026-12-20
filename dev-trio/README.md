@@ -267,7 +267,7 @@ claude --plugin-dir ./agent-team-plugins/dev-trio
    ask-reviewer.sh --summary --with-context '<context_file>' -- '<focus>'   # values from the JSON, single-quoted
    ```
 
-   It starts no review and never fetches: a head or base commit that is missing locally ends it with exit 4, what to fetch, and `(pr: 55, missing: head, rc=4)` as the last stderr line (`missing: base`, `missing: head base`). Head and base that share no history here end it with exit 4 and `missing: merge-base`, with nothing to fetch named. A usage error is exit 2 with the `--help` hint as the last line; any other failure it detects is exit 2 with `(pr: 55, failed: <reason>, rc=2)`. A signal, or a tool failing where no check expects it, ends it with that status and no marker. Discard stdout whenever the exit status is not 0. A PR URL must name the repository `gh` selects in this directory. `gh` runs with no timeout of its own, so the caller's time limit bounds the call.
+   It starts no review and never fetches: a head or base commit that is missing locally ends it with exit 4, what to fetch, and `(pr: 55, missing: head, rc=4)` as the last stderr line (`missing: base`, `missing: head base`). Head and base that share no history here end it with exit 4 and `missing: merge-base`, with nothing to fetch named. A usage error is exit 2 with the `--help` hint as the last line; any other failure it detects is exit 2 with `(pr: 55, failed: <reason>, rc=2)`. A signal, or a tool failing where no check expects it, ends it with that status and no marker. A readonly IFS is refused with exit 2 before any argument is read, also with no marker. Discard stdout whenever the exit status is not 0. A PR URL must name the repository `gh` selects in this directory. `gh` runs with no timeout of its own, so the caller's time limit bounds the call.
 
 ## Research troubleshooting
 
@@ -771,7 +771,7 @@ whose own ignore file does not mention it; it must stay a regular file holding `
 **Exit codes.** 0 done, a repeat that changed nothing included. 1 a file-system error: run
 the same command again. A ledger or thread directory that cannot be created is one: the
 message names the directory and the underlying error. 2 usage, an unsupported platform, a thread or record that is not
-there, a ledger that is missing or not private. A thread whose `thread.json` is missing or
+there, a ledger that is missing or not private, a readonly IFS. A thread whose `thread.json` is missing or
 damaged is not open: `record`, `void`, `show --thread` and `recall --thread` exit 2 when
 given that thread, while `open` finishes a missing one and refuses a damaged one with exit 4. 3 the summary cannot be recorded, or a read
 was incomplete: `show` and `recall` print what they could read, name each damaged file and
