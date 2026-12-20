@@ -705,6 +705,19 @@ for invocation_rc in 0 7; do
     ".completion.exit_code==$expected_rc and .completion.verdict==null and .completion.reason==\"result-write-failed\""
   check 'artifact failure still times the run' json_is "${failed_log%.log}.run.json" "$TIMING_ALL"
 done
+# #455: the same failure path under a BASH_ENV file that also empties IFS:
+# result_output_failed still publishes each timing value as its own field.
+printf '. "%s"\nIFS=\n' "$TMP/fail-end-write.sh" > "$TMP/fail-end-write-empty-ifs.sh"
+actual_rc=0
+previous_log=$(readlink "$TMP/log/review-test/latest-reviewer.log")
+invoke BASH_ENV="$TMP/fail-end-write-empty-ifs.sh" END_FAILURE_FIRED="$TMP/end-write-fired" \
+  DEV_TRIO_REVIEW_RECEIPT="$TMP/missing/receipt" > "$TMP/io.out" 2> "$TMP/io.err" || actual_rc=$?
+failed_log="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
+check 'artifact failure under an empty IFS keeps its status' test "$actual_rc" -eq 2
+# Its own run, not the previous one, which has the same reason and timings.
+check 'artifact failure under an empty IFS publishes its own log' test "${failed_log##*/}" != "$previous_log"
+check 'artifact failure under an empty IFS still times the run' json_is "${failed_log%.log}.run.json" \
+  ".completion.exit_code==2 and .completion.reason==\"result-write-failed\" and $TIMING_ALL"
 
 # Swapping the pathname after capture must not retarget the held END descriptor.
 mkdir "$TMP/end-open-shim"
@@ -2041,6 +2054,23 @@ check 'manifest records the conversation' json_is "$MANIFEST" ".inputs | any(.ki
 check "agy's allow list is not copied into the wrapper's logs" no_match_tree SENTINEL-RULE "$TMP/log"
 check "agy's allow list is not echoed" no_match SENTINEL-RULE "$TMP/wrapper.err"
 check "agy's allow list is not on stdout" no_match SENTINEL-RULE "$TMP/wrapper.out"
+# #455: a BASH_ENV file runs before the wrapper and can empty IFS. Two
+# conversations and several denied targets must still reach the result as
+# separate elements: bash 3.2 joins ${a[@]+"${a[@]}"} under an empty IFS, and
+# agy_denial_targets splits the conversation list on the default IFS.
+printf 'IFS=\n' > "$TMP/empty-ifs.sh"
+AGY_ID2=2b9c4f8e-3a1d-4e6b-9f0a-7c5d3e2b1a03
+mkdir -p "$AGY_HOME/brain/$AGY_ID2/.system_generated/logs"
+jq -cn '{status:"ERROR",error:"permission check failed for command \"git log 3\": user denied"}' \
+  > "$AGY_HOME/brain/$AGY_ID2/.system_generated/logs/transcript_full.jsonl"
+AGY_DENIED_BOTH=$(printf '%s' "$AGY_DENIED" | jq -c '. + ["command(git log 3)"]')
+for before in '' "$TMP/empty-ifs.sh"; do
+  agy_review 3 BASH_ENV="$before" TEST_AGY_ID="$AGY_ID" TEST_AGY_NOTICE=1 \
+    TEST_AGY_EXTRA_LOG="I0923 17:51:49.3 1 server.go:1239] Created conversation $AGY_ID2"
+  check "two conversations stay separate (BASH_ENV=${before:-none})" json_is "$RESULT" \
+    ".status==\"permission-denied\" and .conversation_ids==[\"$AGY_ID\",\"$AGY_ID2\"] and .denied==$AGY_DENIED_BOTH"
+done
+rm -rf "$AGY_HOME/brain/$AGY_ID2"
 receipt=$(review_receipt_create "$TMP/receipt")
 agy_review 3 TEST_AGY_ID="$AGY_ID" TEST_AGY_NOTICE=1 DEV_TRIO_REVIEW_RECEIPT="$receipt"
 review_result_from_receipt "$receipt" 3 > "$TMP/receipt-result.json"

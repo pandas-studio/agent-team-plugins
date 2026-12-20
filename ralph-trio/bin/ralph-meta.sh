@@ -22,6 +22,15 @@
 # Prerequisites: dev-trio plugin (ask-reviewer.sh via DEV_TRIO_BIN, PATH or `claude plugin list`).
 
 set -uo pipefail
+# Restore bash's default IFS before anything else runs (#455). A fresh bash
+# never imports IFS from the environment, but a BASH_ENV file runs first and can
+# set it. Under an empty IFS, bash 3.2 expands ${a[@]+"${a[@]}"} and ${1+"$@"}
+# as one word, and every unquoted expansion here and in the libraries stops
+# splitting. A readonly IFS is refused: the probe runs in a subshell because the
+# assignment alone does not report it reliably (measured: under set -e it kills
+# the script with rc 1, without -e the script goes on with the empty IFS).
+( IFS=x ) 2>/dev/null || { echo "ralph-meta: IFS is readonly; refusing to run" >&2; exit 2; }
+IFS=$' \t\n'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

@@ -26,6 +26,10 @@ SPEC.loader.exec_module(DOCTOR)
 
 class ResearchDiagnosticsTests(unittest.TestCase):
     def setUp(self):
+        # Fixtures create their directories with the process umask: under a
+        # umask of 002 (an ordinary Ubuntu user) they would build
+        # group-writable log ancestors that the wrappers refuse (#429).
+        self.addCleanup(os.umask, os.umask(0o022))
         temporary = tempfile.TemporaryDirectory(prefix="research diagnostics ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

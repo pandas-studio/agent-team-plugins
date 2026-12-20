@@ -439,4 +439,39 @@ assert_eq "$( (cd "$DRV" && env PATH="$TMP/rd61mid/bin:$ROOT/dev-trio/bin:$PATH"
 assert_ok grep -q 'update debate-conductor; debate-result.sh must define debate_critic_verdict' "$TMP/rd61mid.err"
 assert_eq "$(grep -c '^- \[ \] task mid$' "$DRV/BACKLOG.md")" "1"
 
+# #455: a BASH_ENV file runs before ralph-debate and can empty IFS; bash 3.2
+# then joins ${DEBATE_MODEL_ARGS[@]+...} into one word. The stub records the
+# argv it got, one word per line after the count, and publishes a receipt with
+# the shared writer so the iteration succeeds. Both prompt branches.
+RD455="$TMP/rd455"
+mkdir -p "$RD455/bin" "$RD455/log"
+ln -s "$ROOT/debate-conductor/lib" "$RD455/lib"
+printf 'IFS=\n' > "$RD455/empty-ifs.sh"
+cat > "$RD455/bin/debate.sh" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$#" "\$@" > "$RD455/argv"
+. "$RD455/lib/debate-result.sh"
+dir="\$DEBATE_LOG_DIR/\$AGENT_TEAM/debate-455-\$\$"
+mkdir -p "\$dir"
+printf '## Verdict\nVerdict: RECONSIDER\n' > "\$dir/round-2-crit.md"
+debate_receipt_write "\$DEBATE_RECEIPT" "\$dir" 2 2 round-2-crit.md
+SHIM
+chmod +x "$RD455/bin/debate.sh"
+for before in '' "$RD455/empty-ifs.sh"; do
+  for prompt in '' PROMPT.md; do
+    rm -f "$RD455/argv"
+    printf -- '- [ ] task 455\n' > "$DRV/BACKLOG.md"
+    assert_eq "$( (cd "$DRV" && env PATH="$RD455/bin:$ROOT/dev-trio/bin:$PATH" \
+      AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/rw455" DEBATE_LOG_DIR="$RD455/log" \
+      BASH_ENV="$before" "$ROOT/ralph-trio/bin/ralph-debate.sh" --backlog BACKLOG.md --max-iter 1 \
+      --generator-model 'gen 3' --critic-model 'crit 3' ${prompt:+--prompt "$prompt"} \
+      >/dev/null 2>"$TMP/rd455.err" </dev/null; echo "rc=$?") )" "rc=0"
+    want="--primary-gen=gen 3|--primary-crit=crit 3"
+    assert_eq "$(sed -n '4p;5p' "$RD455/argv" | paste -sd '|' -)" "$want"
+    # -n, ROUNDS, both model words, the task, and the prompt when one is given.
+    count=5; [ -z "$prompt" ] || count=6
+    assert_eq "$(sed -n 1p "$RD455/argv")" "$count"
+  done
+done
+
 smoke_done 50-ralph-debate
