@@ -57,9 +57,14 @@ RESET = "IFS=$' \\t\\n'"
 
 
 def bin_scripts():
+    # Tracked files only: a local tool or a virtualenv under some */bin/ is
+    # not ours, and the refusal test runs every file found here.
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*/bin/*"],
+                            capture_output=True, check=True).stdout.decode().split("\0")
     found = []
-    for path in sorted(ROOT.glob("*/bin/*")):
-        if path.is_symlink() or not path.is_file():
+    for rel in sorted(filter(None, listed)):
+        path = ROOT / rel
+        if rel.count("/") != 2 or path.is_symlink() or not path.is_file():
             continue
         with path.open("rb") as handle:
             first = handle.readline()
@@ -77,12 +82,28 @@ def name_of(path):
     return base[:-3] if base.endswith(".sh") else base
 
 
-def probe(path):
+# The hooks read their event before refusing: the host writes it to stdin and
+# must never meet a closed pipe.
+HOOKS = {"ralph-trio/bin/stop-hook.sh", "debate-conductor/bin/announce-view.sh"}
+DRAIN = "  [ -t 0 ] || while read -r; do :; done  # never leave the host a closed pipe"
+
+
+def prologue(path):
+    """The code lines that must follow the `set` line, in order."""
     status = REFUSAL_STATUS.get(path, 2)
-    if path in SILENT:
-        return f"( IFS=x ) 2>/dev/null || exit {status}"
-    return (f'( IFS=x ) 2>/dev/null || {{ echo "{name_of(path)}: IFS is readonly; '
-            f'refusing to run" >&2; exit {status}; }}')
+    message = f'echo "{name_of(path)}: IFS is readonly; refusing to run" >&2'
+    if path in HOOKS:
+        refuse = f"  exit {status}" if path in SILENT else f"  {message}; exit {status}"
+        return ["( IFS=x ) 2>/dev/null || {", DRAIN, refuse, "}", RESET]
+    return [f"( IFS=x ) 2>/dev/null || {{ {message}; exit {status}; }}", RESET]
+
+
+def has_prologue(path):
+    lines = (ROOT / path).read_text().splitlines()
+    code = [line for line in lines[1:]
+            if line.strip() and not line.lstrip().startswith("#")]
+    want = prologue(path)
+    return lines[0].startswith("#!") and code[1:1 + len(want)] == want, code
 
 
 def shells():
@@ -102,12 +123,10 @@ class IfsResetTests(unittest.TestCase):
     def test_set_probe_and_reset_come_first(self):
         for path in scripts():
             with self.subTest(path=path):
-                lines = (ROOT / path).read_text().splitlines()
-                self.assertTrue(lines[0].startswith("#!"), lines[0])
-                code = [line for line in lines[1:]
-                        if line.strip() and not line.lstrip().startswith("#")]
+                ok, code = has_prologue(path)
                 self.assertRegex(code[0], r"^set -(e?uo pipefail|u)$")
-                self.assertEqual(code[1:3], [probe(path), RESET])
+                self.assertEqual(code[1:1 + len(prologue(path))], prologue(path))
+                self.assertTrue(ok)
 
     def test_a_readonly_ifs_is_refused_before_anything_runs(self):
         # A script whose guard went missing would run for real, so the child
@@ -124,6 +143,8 @@ class IfsResetTests(unittest.TestCase):
             for shell in shells():
                 for path in scripts():
                     with self.subTest(shell=shell, path=path):
+                        # Run nothing whose guard is not in place.
+                        self.assertTrue(has_prologue(path)[0], path)
                         result = subprocess.run(
                             [shell, str(ROOT / path), "--help"], cwd=home, env=env,
                             stdin=subprocess.DEVNULL, text=True, capture_output=True,
@@ -149,9 +170,40 @@ class IfsResetTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertNotIn("IFS is readonly", result.stderr)
 
+    def test_a_refusing_hook_still_reads_its_whole_event(self):
+        # A host that writes more than a pipe buffer must not meet EPIPE.
+        event = ("x" * 1023 + "\n") * 1024
+        with tempfile.TemporaryDirectory() as tmp:
+            readonly = Path(tmp) / "readonly.bash_env"
+            readonly.write_text("readonly IFS=\n")
+            env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "BASH_ENV": str(readonly)}
+            for path in sorted(HOOKS):
+                with self.subTest(path=path):
+                    proc = subprocess.Popen(
+                        ["/bin/bash", str(ROOT / path)], cwd=tmp, env=env,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True)
+                    try:
+                        proc.stdin.write(event)
+                        proc.stdin.close()
+                    except BrokenPipeError:
+                        proc.kill()
+                        proc.wait(timeout=20)
+                        self.fail(f"{path} closed its stdin before reading the event")
+                    stdout = proc.stdout.read()
+                    stderr = proc.stderr.read()
+                    proc.wait(timeout=20)
+                    proc.stdout.close()
+                    proc.stderr.close()
+                    expected = ("" if path in SILENT else
+                                f"{name_of(path)}: IFS is readonly; refusing to run\n")
+                    self.assertEqual((proc.returncode, stdout, stderr),
+                                     (REFUSAL_STATUS[path], "", expected))
+
     def test_ralph_solo_help_is_the_header_only(self):
+        env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
         result = subprocess.run(
-            ["bash", str(ROOT / "ralph-trio/bin/ralph-solo.sh"), "--help"],
+            ["bash", str(ROOT / "ralph-trio/bin/ralph-solo.sh"), "--help"], env=env,
             stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         help_lines = result.stderr.splitlines()

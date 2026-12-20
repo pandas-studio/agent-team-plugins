@@ -1847,10 +1847,13 @@ kill() {
   builtin kill "$@"
 }
 ''')
+        # Its own group: a regression leaves the tree STOPped, and only a kill
+        # of the whole group on the timeout ends it.
         proc, _ready, release = self.start_blocked_debate(
-            "-n", "1", "t", KILL_LOG=str(kill_log), BASH_ENV=str(empty_ifs))
+            "-n", "1", "t", new_session=True, KILL_LOG=str(kill_log),
+            BASH_ENV=str(empty_ifs))
         proc.send_signal(signal.SIGTERM)
-        proc.communicate(timeout=30)
+        process_group.communicate(proc, timeout=30)
         self.assertEqual(proc.returncode, -signal.SIGTERM)
         release.touch()
         calls = [line.split("\037")[:-1] for line in kill_log.read_text().splitlines()]

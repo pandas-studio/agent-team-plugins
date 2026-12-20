@@ -18,7 +18,8 @@
 # the way its summary says and nothing is recorded.
 #
 # Exit codes: 0 done; 1 file-system error; 2 usage, an unsupported platform, a
-# thread or record that is not there, a ledger that is missing or not private;
+# thread or record that is not there, a ledger that is missing or not private, a
+# readonly IFS;
 # 3 the summary cannot be recorded, or a read was incomplete; 4 the destination
 # holds something else, or something damaged. README.md, "Review ledger".
 set -euo pipefail

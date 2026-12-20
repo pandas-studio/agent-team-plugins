@@ -30,7 +30,7 @@
 # Exit codes:
 #   0  ok (regardless of coverage outcome — coverage gaps don't fail the run)
 #   1  requeue persistence failure (earlier successfully appended rows remain)
-#   2  usage error / missing spec / invalid since-ref / no §5.N criteria
+#   2  usage error / missing spec / invalid since-ref / no §5.N criteria / readonly IFS
 #
 # Standalone use:
 #   spec-coverage.sh --spec spec.md --since-ref HEAD~10

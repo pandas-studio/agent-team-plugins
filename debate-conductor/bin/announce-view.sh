@@ -9,7 +9,10 @@ set -euo pipefail
 # assignment alone does not report it reliably (measured: under set -e it kills
 # the script with rc 1, without -e the script goes on with the empty IFS).
 # Silent exit 0: this PreToolUse hook must never block the tool call.
-( IFS=x ) 2>/dev/null || exit 0
+( IFS=x ) 2>/dev/null || {
+  [ -t 0 ] || while read -r; do :; done  # never leave the host a closed pipe
+  exit 0
+}
 IFS=$' \t\n'
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 input=$(cat) || exit 0

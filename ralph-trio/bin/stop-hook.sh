@@ -53,7 +53,10 @@ set -uo pipefail
 # assignment alone does not report it reliably (measured: under set -e it kills
 # the script with rc 1, without -e the script goes on with the empty IFS).
 # Exit 1, not 2: a Stop hook's exit 2 blocks the stop and loops.
-( IFS=x ) 2>/dev/null || { echo "stop-hook: IFS is readonly; refusing to run" >&2; exit 1; }
+( IFS=x ) 2>/dev/null || {
+  [ -t 0 ] || while read -r; do :; done  # never leave the host a closed pipe
+  echo "stop-hook: IFS is readonly; refusing to run" >&2; exit 1
+}
 IFS=$' \t\n'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
