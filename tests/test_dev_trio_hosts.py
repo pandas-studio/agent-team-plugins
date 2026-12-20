@@ -1761,6 +1761,31 @@ run_install_traps
                             "[ask-reviewer] run metadata unavailable; the dashboard will show this run as legacy\n")
                         self.assertFalse(sidecar.exists())
 
+    def test_a_failed_publish_continues_a_set_e_caller_with_stderr_closed(self):
+        # The diagnostic of a failed publish is best-effort (#462): with stderr
+        # closed the echo fails, and the caller under set -e must still reach
+        # its next line. Only a closed stderr is tested: one that is open but
+        # fails the write (read-only, or a broken pipe with SIGPIPE ignored)
+        # leaves the text in bash 3.2's stdout buffer, which then reaches
+        # stdout, `|| true` or not.
+        script = r"""
+set -euo pipefail
+. "$P/lib/run-lifecycle.sh"
+manifest_is_nested() { return 1; }
+runstate_begin() { return 1; }
+LOG=/l RUN_TAG=ask-reviewer TS=t TEAM=team PM_HOST=claude FINAL=/f RUNSTATE_LOG=""
+run_begin_metadata reviewer dev-trio-review reviewer codex native
+printf 'survived <%s>\n' "$RUNSTATE_LOG"
+"""
+        for shell in self.ifs_shells():
+            with self.subTest(shell=shell):
+                result = subprocess.run(
+                    [shell, "-c", 'exec 2>&-; eval "$S"'],
+                    env=self.env | dict(P=str(self.plugin), S=script),
+                    text=True, capture_output=True, timeout=20)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, "survived <>\n", ""))
+
     def test_exit_trap_reads_no_clock_after_a_published_completion(self):
         # Once the wrapper has published its completion, the EXIT trap does as
         # little as it can: a signal during a command there can still change

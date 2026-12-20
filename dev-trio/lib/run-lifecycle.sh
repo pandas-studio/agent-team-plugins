@@ -263,7 +263,11 @@ run_write_header() {
 # (#426). A signal before the rename finds no file there (unless one already
 # existed), and the trap's completion then fails silently. A failed publish
 # empties RUNSTATE_LOG again, so the wrapper's own completion is skipped as
-# before.
+# before. Its diagnostic is best-effort as well: with stderr closed the echo
+# fails, and the function still returns 0 to a set -e caller (#462). A stderr
+# that is open but fails the write is not covered: a broken pipe ends the shell
+# with SIGPIPE unless it is ignored, and bash 3.2 can then put the text on
+# stdout.
 run_begin_metadata() {
   local channel="$1" variant="$2" role="$3" model="$4" final_source="$5" nested
   shift 5
@@ -280,8 +284,9 @@ run_begin_metadata() {
        pm_host="$PM_HOST" final_path="$FINAL" final_source="$final_source" \
        nested="$nested" "$@"; then
     RUNSTATE_LOG=""
-    echo "[$RUN_TAG] run metadata unavailable; the dashboard will show this run as legacy" >&2
+    echo "[$RUN_TAG] run metadata unavailable; the dashboard will show this run as legacy" >&2 || true
   fi
+  return 0
 }
 
 # run_publish_latest CHANNEL MODEL — aborting. ln -sfn unlinks then creates
