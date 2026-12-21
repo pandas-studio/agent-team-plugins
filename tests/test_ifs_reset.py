@@ -67,7 +67,7 @@ def bin_scripts():
     # Tracked files only: a local tool or a virtualenv under some */bin/ is
     # not ours, and the refusal test runs every file found here.
     try:
-        listed = subprocess.run(
+        listed = process_group.run(
             ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*/bin/*"],
             capture_output=True, check=True, timeout=30).stdout.decode().split("\0")
     except (OSError, subprocess.SubprocessError) as error:
@@ -160,7 +160,7 @@ class IfsResetTests(unittest.TestCase):
                     with self.subTest(shell=shell, path=path):
                         # Run nothing whose guard is not in place.
                         self.assertTrue(has_prologue(path)[0], path)
-                        result = subprocess.run(
+                        result = process_group.run(
                             [shell, str(ROOT / path), "--help"], cwd=home, env=env,
                             stdin=subprocess.DEVNULL, text=True, capture_output=True,
                             timeout=20)
@@ -187,7 +187,7 @@ class IfsResetTests(unittest.TestCase):
                 for path in scripts():
                     with self.subTest(closed=closed, path=path):
                         self.assertTrue(has_prologue(path)[0], path)
-                        result = subprocess.run(
+                        result = process_group.run(
                             ["/bin/bash", str(ROOT / path), "--help"], cwd=home, env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=20,
@@ -203,7 +203,7 @@ class IfsResetTests(unittest.TestCase):
             for shell in shells():
                 for path in HELP_EXITS_ZERO:
                     with self.subTest(shell=shell, path=path):
-                        result = subprocess.run(
+                        result = process_group.run(
                             [shell, str(ROOT / path), "--help"], cwd=tmp, env=env,
                             stdin=subprocess.DEVNULL, text=True, capture_output=True,
                             timeout=20)
@@ -254,7 +254,7 @@ class IfsResetTests(unittest.TestCase):
 
     def test_ralph_solo_help_is_the_header_only(self):
         env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", str(ROOT / "ralph-trio/bin/ralph-solo.sh"), "--help"], env=env,
             stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)

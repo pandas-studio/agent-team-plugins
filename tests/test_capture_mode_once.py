@@ -19,6 +19,10 @@ import unittest
 import test_dev_trio_hosts as dev_hosts
 from test_registry_template_status import (LibraryFixture, QUERY, REAL_JQ, REGISTRY_COPIES,
                                            SHELLS)
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "old answer from an earlier run\n"
@@ -229,7 +233,7 @@ class ReviewerCases(unittest.TestCase):
     reset_run_state = dev_hosts.HostTests.reset_run_state
 
     def review(self, shell, *args, **env):
-        result = subprocess.run(
+        result = process_group.run(
             [shell, str(self.plugin / "bin/ask-reviewer.sh"), "--summary", *args, "q"],
             cwd=self.workspace, input="", text=True, capture_output=True, timeout=30,
             env=self.env | {"STUB_NO_FINAL": "1", "STUB_CONFIG_PATH": str(self.config)} | env)
@@ -254,7 +258,7 @@ class ReviewerCases(unittest.TestCase):
             for host in ("claude", "codex"):
                 with self.subTest(shell=shell, pm_host=host):
                     self.reset_run_state(config(codex=bad))
-                    r = subprocess.run(
+                    r = process_group.run(
                         [shell, str(self.plugin / "bin/ask-reviewer.sh"), "--model", "codex", "q"],
                         cwd=self.workspace, input="",
                         text=True, capture_output=True, timeout=30, env=self.env | {"DEV_TRIO_PM_HOST": host})

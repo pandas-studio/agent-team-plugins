@@ -26,6 +26,9 @@ from unittest import mock
 import git_isolation
 import test_dev_trio_hosts as hosts
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 REPO = Path(__file__).resolve().parents[1]
 PLUGIN = REPO / "dev-trio"
 SHIM = PLUGIN / "bin" / "review-ledger.sh"
@@ -76,8 +79,8 @@ NO_SEARCH_FLAG = (
 
 
 def search_probe(python3, env, search_only, link, before=""):
-    answer = subprocess.run([python3, "-I", "-c", before + SEARCH_PROBE, str(search_only),
-                             str(link)], env=env, capture_output=True, text=True, timeout=60)
+    answer = process_group.run([python3, "-I", "-c", before + SEARCH_PROBE, str(search_only),
+                                str(link)], env=env, capture_output=True, text=True, timeout=60)
     if answer.returncode != 0:
         raise AssertionError("the search probe failed: %s" % answer.stderr)
     return json.loads(answer.stdout)
@@ -206,9 +209,9 @@ class LedgerCase(unittest.TestCase):
         self.counter = 0
 
     def run_ledger(self, *args, cwd=None, env=None, prefix=()):
-        return subprocess.run([*prefix, str(SHIM), *args], cwd=cwd or self.root,
-                              env=self.env if env is None else env, capture_output=True,
-                              text=True, timeout=60)
+        return process_group.run([*prefix, str(SHIM), *args], cwd=cwd or self.root,
+                                 env=self.env if env is None else env, capture_output=True,
+                                 text=True, timeout=60)
 
     def cmd(self, command, *args, **kwargs):
         # Right after the command: recall ends its options with "--".
@@ -267,8 +270,8 @@ class LedgerCase(unittest.TestCase):
         return [sys.executable, "-c", script, str(MODULE), *args, "--ledger-dir", str(self.ledger)]
 
     def child(self, patch, *args, before=""):
-        return subprocess.run(self.child_command(patch, *args, before=before), cwd=self.root,
-                              env=self.env, capture_output=True, text=True, timeout=60)
+        return process_group.run(self.child_command(patch, *args, before=before), cwd=self.root,
+                                 env=self.env, capture_output=True, text=True, timeout=60)
 
     def probe_link(self):
         target = self.root / "probe target"
@@ -1497,7 +1500,7 @@ class SpellingTests(LedgerCase):
                 os.lchown(name, nameless, -1)
         for args in (("show",), ("recall", "--", "x")):
             with self.subTest(command=args[0]):
-                result = subprocess.run(
+                result = process_group.run(
                     [str(SHIM), args[0], "--ledger-dir", str(self.ledger), *args[1:]],
                     cwd=self.root, env=self.env, capture_output=True, text=True,
                     timeout=60, user=nameless)
@@ -1720,7 +1723,7 @@ class TailCreationTests(LedgerCase):
         nameless = next(uid for uid in range(4242, 65534) if uid not in taken)
         for path in (self.root, self.target):
             os.lchown(path, nameless, -1)
-        result = subprocess.run(
+        result = process_group.run(
             [str(SHIM), "open", "gate", "--ledger-dir", str(self.ledger)],
             cwd=self.root, env=self.env, capture_output=True, text=True,
             timeout=60, user=nameless)
@@ -1942,9 +1945,9 @@ class OutputTests(LedgerCase):
                                   "--reason", "reason" + nasty).returncode, 0)
 
         def raw(command, *args, **kwargs):
-            return subprocess.run([str(SHIM), command, "--ledger-dir", str(self.ledger), *args],
-                                  cwd=self.root, env=kwargs.get("env", self.env),
-                                  capture_output=True, timeout=60)
+            return process_group.run([str(SHIM), command, "--ledger-dir", str(self.ledger), *args],
+                                     cwd=self.root, env=kwargs.get("env", self.env),
+                                     capture_output=True, timeout=60)
 
         outputs = {"show": raw("show"), "thread": raw("show", "--thread", "gate"),
                    "recall": raw("recall", "--include-void", "--", "real"),
@@ -2158,8 +2161,8 @@ class RefusalTests(LedgerCase):
 
     def test_caller_text_in_a_refusal_is_escaped_too(self):
         def raw(*args):
-            return subprocess.run([str(SHIM), *args], cwd=self.root, env=self.env,
-                                  capture_output=True, timeout=60)
+            return process_group.run([str(SHIM), *args], cwd=self.root, env=self.env,
+                                     capture_output=True, timeout=60)
 
         plain = raw("show", "--ledger-dir", str(self.ledger), "--", "x")
         usage = raw("show", "--ledger-dir", str(self.ledger), "--", "x\x1b[2Ky\nsecond\tline")
@@ -2197,9 +2200,9 @@ class RefusalTests(LedgerCase):
         # and exits 0. GNU env and macOS env pass the closed descriptor on.
         # README.md states the limit.
         def shell(redirect, *args, via=""):
-            return subprocess.run(["bash", "-c", via + '"$@" ' + redirect, "_", str(SHIM), *args],
-                                  cwd=self.root, env=self.env, capture_output=True, text=True,
-                                  timeout=60)
+            return process_group.run(["bash", "-c", via + '"$@" ' + redirect, "_", str(SHIM), *args],
+                                     cwd=self.root, env=self.env, capture_output=True, text=True,
+                                     timeout=60)
 
         for args in (("show", "--ledger-dir", str(self.ledger)),
                      ("open", "--ledger-dir", str(self.ledger), "second"), ("--help",)):
@@ -2348,7 +2351,7 @@ class RefusalTests(LedgerCase):
         forged.write_bytes(LEDGER.file_bytes(LEDGER.sealed(stored)))
         for args in (("show", "--thread", "gate"), ("recall", "--", "formed")):
             with self.subTest(args[0]):
-                result = subprocess.run(
+                result = process_group.run(
                     [str(SHIM), args[0], "--ledger-dir", str(self.ledger), *args[1:]],
                     cwd=self.root, env=self.env, capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 3, result.stderr)

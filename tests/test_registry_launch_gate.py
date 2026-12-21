@@ -14,6 +14,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_COPIES = ("dev-trio", "debate-conductor", "ralph-trio", "spec-trio")
@@ -53,8 +57,8 @@ class LaunchGateTests(unittest.TestCase):
         self.marker.unlink(missing_ok=True)
         lib = shlex.quote(str(ROOT / plugin / "lib" / "registry.sh"))
         script = f"set -euo pipefail; LIB={lib}; . \"$LIB\" || exit 99; {body}"
-        return subprocess.run([shell, "-c", script], env={**self.env, **env},
-                              stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
+        return process_group.run([shell, "-c", script], env={**self.env, **env},
+                                 stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
 
     def started(self):
         return self.marker.read_text().splitlines() if self.marker.exists() else []

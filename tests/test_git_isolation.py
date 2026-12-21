@@ -18,6 +18,9 @@ import test_registry_jq_status as jq_status
 import test_review_ledger as ledger
 import test_trio_models as trio_models
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 ROOT = Path(__file__).resolve().parents[1]
 ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 DOCTORS = (
@@ -258,7 +261,7 @@ class DoctorGitIsolationTests(unittest.TestCase):
                         poison_logs.extend(g_logs)
                         poison_logs.extend(s_logs)
 
-                    result = subprocess.run(
+                    result = process_group.run(
                         ["bash", str(script)],
                         env=env, capture_output=True, text=True, timeout=180,
                         stdin=subprocess.DEVNULL,
@@ -335,7 +338,7 @@ class DoctorGitIsolationTests(unittest.TestCase):
                     env = self._base_env(home, shim_dir)
                     env["FAIL_ALLOW_EMPTY_COMMIT"] = "1"
 
-                    result = subprocess.run(
+                    result = process_group.run(
                         ["bash", str(script)],
                         env=env, capture_output=True, text=True, timeout=180,
                         stdin=subprocess.DEVNULL,

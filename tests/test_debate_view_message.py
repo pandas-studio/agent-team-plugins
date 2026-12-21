@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 from jq_shim import write_jq_shim
 
 HOOK = Path(__file__).resolve().parents[1] / 'debate-conductor/bin/announce-view.sh'
@@ -35,8 +36,8 @@ class ViewMessageTests(unittest.TestCase):
         self.transcript.write_text(''.join(json.dumps(e) + '\n' for e in entries))
         event = dict(tool_name='Bash', transcript_path=str(self.transcript), tool_input=dict(
             command=command or 'run-debate.sh --host=claude --context "' + self.context + '" -- topic'))
-        return subprocess.run([str(HOOK)], input=json.dumps(event), text=True,
-                              capture_output=True, timeout=5, env=env)
+        return process_group.run([str(HOOK)], input=json.dumps(event), text=True,
+                                 capture_output=True, timeout=5, env=env)
 
     def test_missing_helper_never_blocks_dispatch(self):
         result = self.check([])
@@ -75,16 +76,16 @@ class ViewMessageTests(unittest.TestCase):
         self.transcript.write_text('not JSON\n42\n"primitive"\n' + self.transcript.read_text() + '{"truncated":"')
         event = dict(tool_name='Bash', transcript_path=str(self.transcript), tool_input=dict(
             command='run-debate.sh --host=claude --context "' + self.context + '" -- topic'))
-        result = subprocess.run([str(HOOK)], input=json.dumps(event), text=True,
-                                capture_output=True, timeout=5)
+        result = process_group.run([str(HOOK)], input=json.dumps(event), text=True,
+                                   capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), json.loads(original.stdout))
 
     def test_unreadable_or_absent_transcript_is_advisory(self):
         event = dict(tool_name='Bash', transcript_path=str(self.transcript), tool_input=dict(
             command='run-debate.sh --host=claude --context missing -- topic'))
-        result = subprocess.run([str(HOOK)], input=json.dumps(event), text=True,
-                                capture_output=True, timeout=5)
+        result = process_group.run([str(HOOK)], input=json.dumps(event), text=True,
+                                   capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
 

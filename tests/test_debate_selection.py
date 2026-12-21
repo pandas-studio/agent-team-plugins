@@ -18,6 +18,9 @@ import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 PLUGIN = Path(__file__).resolve().parents[1] / "debate-conductor"
 BASH = "/bin/bash"
 
@@ -367,7 +370,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_integer_sleep_fallback_preserves_lock_timeout(self):
         self.lock.symlink_to("host=gone pid=999999 run=fixture")
-        proc = subprocess.run(
+        proc = process_group.run(
             [BASH, "-c", ('set -euo pipefail; . "$1"; '
              'sleep() { if [ "$1" = 0.1 ]; then return 1; fi; '
              '[ "$1" = 1 ] || return 9; SECONDS=$((SECONDS + 5)); }; '
@@ -383,7 +386,7 @@ class SelectionTests(unittest.TestCase):
         self.lock.symlink_to("host=gone pid=999999 run=fixture")
         # Advance bash's elapsed counter through a shell sleep shim, avoiding
         # a five-second wall-clock wait while exercising the real deadline.
-        proc = subprocess.run(
+        proc = process_group.run(
             [BASH, "-c", '. "$1"; sleep() { SECONDS=$((SECONDS + 5)); }; debate_selection_publish "$2" "$3"',
              "locked", str(PLUGIN / "lib/selection.sh"), str(self.team), str(self.dirs["A"])],
             env=self.env, capture_output=True, text=True, timeout=5, check=False,

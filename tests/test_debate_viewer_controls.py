@@ -292,8 +292,8 @@ os.execv({real!r},[{real!r},*sys.argv[1:]])
 
     def has_exited(self, viewer):
         # An exited, unreaped child stays in the table as a zombie, still holding its PID.
-        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(viewer['pid'])],
-                               capture_output=True, text=True, check=True, timeout=10).stdout
+        state = process_group.run(['ps', '-o', 'stat=', '-p', str(viewer['pid'])],
+                                  capture_output=True, text=True, check=True, timeout=10).stdout
         return state.strip().startswith('Z')
 
     def wait_status(self, viewer, seconds):
@@ -305,8 +305,8 @@ os.execv({real!r},[{real!r},*sys.argv[1:]])
                 self.end_viewer(viewer)
                 self.fail(f'viewer was still running {seconds} s later')
             self.pump(viewer, 0.1)
-        listing = subprocess.run(['ps', '-A', '-ww', '-o', 'pid=', '-o', 'pgid=', '-o', 'args='],
-                                 capture_output=True, text=True, check=True, timeout=10).stdout
+        listing = process_group.run(['ps', '-A', '-ww', '-o', 'pid=', '-o', 'pgid=', '-o', 'args='],
+                                    capture_output=True, text=True, check=True, timeout=10).stdout
         rows = [line.split(None, 2) for line in listing.splitlines()]
         viewer['left'] = [row for row in rows if len(row) > 1 and row[1] == str(viewer['pid'])
                           and row[0] != row[1]]

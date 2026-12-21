@@ -7,6 +7,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +30,7 @@ class PublicationSafetyTests(unittest.TestCase):
                     if not k.startswith("MANIFEST_") and k not in ("AGY_CLI_LOG_TMPDIR", "RUNSTATE_TMP")}
 
     def shell(self, plugin, script, interpreter="bash", **extra_env):
-        return subprocess.run(
+        return process_group.run(
             [interpreter, "-c", script],
             env=self.env | dict(P=str(ROOT / plugin), R=str(self.root), C=plugin) | extra_env,
             text=True, capture_output=True, timeout=20,
@@ -119,7 +123,7 @@ exit 95
                     else:
                         destination.mkdir()
                         directory = destination
-                    result = subprocess.run(
+                    result = process_group.run(
                         ["bash", "-c", '''
 set -eu
 . "$P/lib/manifest.sh"
@@ -147,7 +151,7 @@ printf '%s\n' "$MANIFEST_TMP"
                 else:
                     destination.mkdir()
                     directory = destination
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", '''
 set -eu
 . "$P/lib/runstate.sh"
@@ -223,7 +227,7 @@ run_begin_metadata reviewer dev-trio-review reviewer codex native
                     directory.mkdir()
                     if case == "begin":
                         (directory / "armed").touch()
-                    result = subprocess.run(
+                    result = process_group.run(
                         [shell, "-c", prelude + tail],
                         env=self.env | dict(P=str(ROOT / "dev-trio"), D=str(directory),
                                             PATH=f"{shims}{os.pathsep}{self.env['PATH']}"),
@@ -243,7 +247,7 @@ run_begin_metadata reviewer dev-trio-review reviewer codex native
         sentinel.write_text("keep")
         for shell in SHELLS:
             with self.subTest(shell=shell):
-                result = subprocess.run(
+                result = process_group.run(
                     [shell, "-c", r"""
 set -u
 . "$P/lib/run-lifecycle.sh"

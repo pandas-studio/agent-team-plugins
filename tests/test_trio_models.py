@@ -11,6 +11,9 @@ import unittest
 
 import git_isolation
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,8 +29,8 @@ class TrioModelsTest(unittest.TestCase):
                         AGENT_TEAM_MODELS_CONFIG=str(self.config))
 
     def bash(self, command, **env):
-        return subprocess.run(["bash", "-c", command], env={**self.env, **env},
-                              text=True, capture_output=True, timeout=15)
+        return process_group.run(["bash", "-c", command], env={**self.env, **env},
+                                 text=True, capture_output=True, timeout=15)
 
     def test_host_defaults_and_binding_precedence(self):
         source = '. "$PLUGIN_ROOT/lib/model-stage.sh"; '
@@ -110,7 +113,7 @@ class TrioModelsTest(unittest.TestCase):
             "print('CLI transcript, not the final answer')\n")
         cli.chmod(0o755)
         calls = self.root / "calls.jsonl"
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", str(ROOT / "spec-trio/bin/spec-trio.sh"), "--spec", "spec.md",
              "--backlog", "BACKLOG.md", "--max-iter", "1", "--test-cmd", "test -f file.txt",
              "--autoship", "--no-research"], cwd=workspace,
@@ -151,7 +154,7 @@ class TrioModelsTest(unittest.TestCase):
             "print('CLI transcript, not the final answer')\n")
         cli.chmod(0o755)
         calls = self.root / "ralph-calls.jsonl"
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", str(ROOT / "ralph-trio/bin/ralph-trio.sh"), "--backlog", "BACKLOG.md",
              "--max-iter", "1", "--autoship", "--no-research"], cwd=workspace,
             env={**self.env, "RALPH_TRIO_PM_HOST": "codex", "CODEX_CLI": str(cli),
@@ -182,7 +185,7 @@ class TrioModelsTest(unittest.TestCase):
             "print('completed')\n")
         cli.chmod(0o755)
         calls = self.root / "solo-call.json"
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", str(ROOT / "ralph-trio/bin/ralph-solo.sh"), "--max-iter", "1"],
             cwd=workspace,
             env={**self.env, "RALPH_TRIO_PM_HOST": "codex", "CODEX_CLI": str(cli),
