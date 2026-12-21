@@ -212,9 +212,9 @@ run_cleanup() {
 # cleanup is meant to remove and whose name comes from mktemp, whichever trap
 # owns it: these traps (the manifest and run.json temporaries, the reviewer's
 # transcript, result and denial files) or a subshell's own (the registry answer
-# file, the research snapshot). A signal sent to the wrapper alone is handled once mktemp
-# has returned; it is covered only where mktemp's output is assigned straight
-# to the variable a cleanup reads. The latest-* links are staged with ln under
+# file, the research snapshot). A signal sent to the wrapper alone is handled
+# once mktemp has returned; it is covered only where mktemp's output is
+# assigned straight to the variable a cleanup reads. The latest-* links are staged with ln under
 # a name set beforehand, not with mktemp, and are not affected.
 run_install_traps() {
   trap run_cleanup EXIT
