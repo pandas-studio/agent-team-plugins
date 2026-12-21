@@ -28,6 +28,7 @@ In all these cases the child's descendants are left running.
 import os
 import signal
 import subprocess
+import time
 
 
 def _kill(proc):
@@ -54,6 +55,25 @@ def exited(proc):
         raise RuntimeError(f"ps found no row for unreaped pid {proc.pid}: "
                            f"rc {result.returncode}, {result.stderr.strip()!r}")
     return stat.startswith("Z")
+
+
+def wait_exited(proc, timeout):
+    """Wait until proc has exited, without reaping it, so that its group can still be
+    listed and killed: follow it with kill() or end(). On a timeout, ^C or any other error
+    the whole group is killed, as in wait(). An exited() whose `ps` hangs can add that
+    call's own 5 s to the timeout."""
+    try:
+        deadline = time.monotonic() + timeout
+        delay = 0.0005
+        while not exited(proc):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            delay = min(delay * 2, remaining, 0.05)
+            time.sleep(delay)
+    except BaseException:
+        kill(proc)
+        raise
 
 
 def kill(proc):

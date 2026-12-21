@@ -603,45 +603,47 @@ unset ATTEMPT_WAIT_POLL
 assert_eq "$(python3 - "$ROOT" "$TMP" <<'PYWAIT'
 import os, platform, signal, subprocess, sys, time
 root, tmp = sys.argv[1:3]
+sys.path.insert(0, f"{root}/tests")
+import process_group
 def trial(case, timeout=10):
     p = subprocess.Popen(["/bin/bash", f"{tmp}/wait57.sh", f"{tmp}/wait57-funcs.sh", case],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          text=True, start_new_session=True)
     try:
-        out, _ = p.communicate(timeout=timeout)
+        out, _ = process_group.communicate(p, timeout=timeout)
         rc = p.returncode
     except subprocess.TimeoutExpired:
         out, rc = "", "timeout"
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
     return out.strip(), rc
 def group(pid):
-    out = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,command="], capture_output=True, text=True).stdout
-    return [l for l in out.splitlines() if l.split()[1] == str(pid)]
+    # What is left of the group besides its leader, which stays a zombie until it is reaped.
+    out = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,command="], capture_output=True, text=True,
+                         check=True).stdout
+    return [l for l in out.splitlines() if l.split()[1] == str(pid) != l.split()[0]]
 # 1. TERM while a step is running: the trap runs stop_attempt, and nothing of the
 #    attempt or the step is left behind.
 p = subprocess.Popen(["/bin/bash", f"{tmp}/wait57.sh", f"{tmp}/wait57-funcs.sh", "cleanup"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 stepped = False
-for _ in range(200):
-    if any(" sleep 0.2" in l for l in group(p.pid)):
-        stepped = True
-        break
-    time.sleep(0.05)
-os.kill(p.pid, signal.SIGTERM)
 try:
-    rc = p.wait(timeout=8)
+    for _ in range(200):
+        if any(" sleep 0.2" in l for l in group(p.pid)):
+            stepped = True
+            break
+        time.sleep(0.05)
+    os.kill(p.pid, signal.SIGTERM)
+    # Reaped only after the group is listed and killed: until then no other group can
+    # take its id (#466).
+    process_group.wait_exited(p, timeout=8)
+    time.sleep(0.3)
+    left = len(group(p.pid))
+    process_group.kill(p)
+    rc = p.returncode
 except subprocess.TimeoutExpired:
-    rc = "timeout"
-time.sleep(0.3)
-left = len(group(p.pid))
-try:
-    os.killpg(p.pid, signal.SIGKILL)
-except (ProcessLookupError, PermissionError):
-    pass
+    rc, left = "timeout", "unknown"
+finally:
+    process_group.kill(p)
 # 2. An attempt that exited and was reaped before the call: its status, no hang.
 reaped = trial("reaped", timeout=10)[0]
 # 3. Isolated trials: a TERM racing the start of the wait must never delay the exit
@@ -677,19 +679,21 @@ for _ in range(400 if strict else 500):
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=eh,
                              start_new_session=True, env=env)
         try:
-            code = q.wait(timeout=10)
+            process_group.wait_exited(q, timeout=10)
+            took = time.monotonic() - t0
+            # A trial leaves its attempt running. Kill it before the leader is reaped.
+            process_group.kill(q)
+            code = q.returncode
         except subprocess.TimeoutExpired:
-            code = "timeout"
+            code, took = "timeout", 10
+        finally:
+            process_group.kill(q)
     codes.add(code)
     if str(code) != "143":
         lines = open(f"{tmp}/race-err.txt").read().strip().splitlines()
         errs.add(lines[0][:120] if lines else "(no stderr)")
-    if strict and time.monotonic() - t0 >= 1.5:
+    if strict and took >= 1.5:
         late += 1
-    try:
-        os.killpg(q.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
 print(f"stepped={int(stepped)} rc={rc} left={left} reaped=[{reaped}] "
       f"codes={sorted(str(c) for c in codes)} late={late} err={sorted(errs)} gate_ok={gate_ok}")
 PYWAIT
