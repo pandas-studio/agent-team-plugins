@@ -214,8 +214,9 @@ run_cleanup() {
 # transcript, result and denial files) or a subshell's own (the registry answer
 # file, the research snapshot). A signal sent to the wrapper alone is handled
 # once mktemp has returned; it is covered only where mktemp's output is
-# assigned straight to the variable a cleanup reads. The latest-* links are staged with ln under
-# a name set beforehand, not with mktemp, and are not affected.
+# assigned straight to the variable a cleanup reads. The latest-* links are
+# staged with ln under a name set beforehand, not with mktemp, and are not
+# affected.
 run_install_traps() {
   trap run_cleanup EXIT
   trap 'exit 130' INT
