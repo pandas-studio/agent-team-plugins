@@ -1779,7 +1779,7 @@ printf 'survived <%s>\n' "$RUNSTATE_LOG"
 """
         for shell in self.ifs_shells():
             with self.subTest(shell=shell):
-                result = subprocess.run(
+                result = process_group.run(
                     [shell, "-c", 'exec 2>&-; eval "$S"'],
                     env=self.env | dict(P=str(self.plugin), S=script),
                     text=True, capture_output=True, timeout=20)
