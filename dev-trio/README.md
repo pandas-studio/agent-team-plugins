@@ -614,6 +614,27 @@ run logs). The exit code, stderr, receipt, manifest, `*.review.json` and
   written has no such line: its paths are in the
   `[ask-reviewer] result write failed: <step> (log: …, rc=…)` line.
 
+**A writable stderr is required.** Run both wrappers with a stderr that is open
+and accepts writes: a terminal, a file, or a pipe whose reader stays until the
+wrapper exits. To drop the diagnostics, use `2>/dev/null`, never `2>&-`. Anything
+else is a known limit (#467), measured on macOS with `/bin/bash` 3.2.57:
+
+- Unusable from the start (closed, read-only, a full disk, a pipe with no
+  reader): the run ends before the model is called, with exit 1 and nothing on
+  stdout. With a reader-less pipe and SIGPIPE at its default, SIGPIPE ends it.
+- Unusable from some point during the model call (the reader goes away with
+  SIGPIPE ignored, or the disk fills): the answer, the transcript replay or the
+  `--summary` document still reaches stdout, with no diagnostic text in it.
+  `ask-researcher.sh` keeps the model's exit code; `ask-reviewer.sh` exits 1
+  even when it published a review. The run's `*.run.json` keeps
+  `completion: null`, so the dashboard goes on showing it as running. With
+  SIGPIPE at its default, SIGPIPE ends the wrapper and no completion is promised.
+
+The missing completion comes from bash 3.2: text a builtin could not write to
+stderr stays in its stdout buffer, and the next `$(…)` captures it. Bash 5 did
+not do this in the same isolated commands. Stdout stays clean because of the
+order of the commands that follow, not because of a guard, so do not rely on it.
+
 **Researcher answer.** `researcher-<TS>-<PID>.final.md` holds the answer on its own,
 captured by `registry_run_answer`: the model's own last message when it defines
 `final_args`, otherwise that function's existing copy of stdout — stdout alone,
