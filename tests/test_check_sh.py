@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "scripts" / "check.sh"
 
@@ -30,7 +33,7 @@ class CheckShArgumentTests(unittest.TestCase):
                 stub.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\nexit 97\n")
                 stub.chmod(0o755)
             env = os.environ | {"PATH": tmp + os.pathsep + os.environ["PATH"]}
-            result = subprocess.run(
+            result = process_group.run(
                 ["bash", str(CHECK), *args],
                 cwd=ROOT,
                 env=env,
@@ -78,9 +81,9 @@ class CheckShTestPartsTests(unittest.TestCase):
             for part, half in (("tests", "other"), ("tests-dev", "dev"), ("tests-debate", "debate")):
                 with self.subTest(part=part):
                     log.write_text("")
-                    result = subprocess.run(["bash", str(CHECK), part], cwd=ROOT, env=env,
-                                            capture_output=True, text=True, timeout=30,
-                                            stdin=subprocess.DEVNULL, check=False)
+                    result = process_group.run(["bash", str(CHECK), part], cwd=ROOT, env=env,
+                                               capture_output=True, text=True, timeout=30,
+                                               stdin=subprocess.DEVNULL, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     calls = log.read_text().splitlines()
                     self.assertEqual(calls[1:], [f"-m root_tests {half} {ROOT}/tests"])
@@ -105,7 +108,7 @@ class RootTestsPartTests(unittest.TestCase):
             self.module(name)
 
     def listed_modules(self, name):
-        result = subprocess.run(
+        result = process_group.run(
             [sys.executable, "-c",
              "import runpy, sys; print('\\n'.join(sorted(runpy.run_path(sys.argv[1])[sys.argv[2]])))",
              str(ROOT_TESTS), name],
@@ -125,9 +128,9 @@ class RootTestsPartTests(unittest.TestCase):
         # As check.sh starts it: -m, with scripts/ first on PYTHONPATH.
         paths = [str(ROOT / "scripts")] + ([pythonpath] if pythonpath else [])
         env = os.environ | (env or {}) | {"PYTHONPATH": os.pathsep.join(paths)}
-        return subprocess.run([sys.executable, "-m", "root_tests", *args], capture_output=True,
-                              text=True, timeout=60, stdin=subprocess.DEVNULL, check=False,
-                              cwd=cwd, env=env)
+        return process_group.run([sys.executable, "-m", "root_tests", *args], capture_output=True,
+                                 text=True, timeout=60, stdin=subprocess.DEVNULL, check=False,
+                                 cwd=cwd, env=env)
 
     def ran_modules(self):
         return sorted(path.name for path in self.ran.iterdir())

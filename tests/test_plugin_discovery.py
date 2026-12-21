@@ -15,6 +15,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = [ROOT / "ralph-trio/lib/plugin-deps.sh", ROOT / "spec-trio/lib/plugin-deps.sh",
@@ -140,9 +144,9 @@ class ResolveTests(DiscoveryCase):
     def resolve(self, script="ask-reviewer.sh", var="DEV_TRIO_BIN", plugin="dev-trio@pandas-studio",
                 cwd=None, env=None, helper=HELPERS[0]):
         run_env = dict(self.env, **(env or {}))
-        proc = subprocess.run(["/bin/bash", "-c", RESOLVE, "resolve", str(helper), str(cwd or self.cwd),
-                               var, plugin, script],
-                              env=run_env, capture_output=True, text=True, timeout=30)
+        proc = process_group.run(["/bin/bash", "-c", RESOLVE, "resolve", str(helper), str(cwd or self.cwd),
+                                  var, plugin, script],
+                                 env=run_env, capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
@@ -355,8 +359,8 @@ class DriverTests(DiscoveryCase):
 
     def run_driver(self, name, env=None):
         argv = self.DRIVERS[name][2]
-        return subprocess.run([str(ROOT / argv[0]), *argv[1:]], cwd=self.repo, env=dict(self.env, **(env or {})),
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        return process_group.run([str(ROOT / argv[0]), *argv[1:]], cwd=self.repo, env=dict(self.env, **(env or {})),
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
 
     def plugin_dir(self, var):
         return self.dev if var == "DEV_TRIO_BIN" else self.debate
@@ -405,9 +409,9 @@ class DriverTests(DiscoveryCase):
             with self.subTest(driver=name):
                 self.called_log.unlink(missing_ok=True)
                 self.setUp_fresh_repo()
-                proc = subprocess.run([str(ROOT / argv[0]), *argv[1:]], cwd=self.repo,
-                                      env=dict(self.env, PLANNER_CLI=str(planner), DEV_TRIO_BIN=str(self.dev / "bin")),
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+                proc = process_group.run([str(ROOT / argv[0]), *argv[1:]], cwd=self.repo,
+                                         env=dict(self.env, PLANNER_CLI=str(planner), DEV_TRIO_BIN=str(self.dev / "bin")),
+                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
                 self.assertIn(str(self.dev / "bin/ask-researcher.sh"), self.called(), proc.stderr)
 
     def test_no_driver_runs_a_sibling_by_bare_name(self):

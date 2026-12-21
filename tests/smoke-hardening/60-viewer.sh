@@ -241,7 +241,10 @@ for _ in range(150):
         break
     time.sleep(0.1)
 if stream is None:
-    os.killpg(p.pid, signal.SIGKILL)
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
     print("stream never showed SLOW line 5")
     sys.exit(0)
 model = int(open(pid_file).read())
@@ -253,7 +256,10 @@ else:
 try:
     rc = p.wait(timeout=8)
 except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL)
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
     rc = "timeout"
 # The model has 10 s of output left; stopping it must not wait for that.
 fast = int(time.time() - started < 3)
@@ -313,14 +319,20 @@ for _ in range(1000):
         break
     time.sleep(0.01)
 else:
-    os.killpg(p.pid, signal.SIGKILL)
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
     print("round 1 end record never appeared")
     sys.exit(0)
 os.kill(p.pid, signal.SIGTERM)
 try:
     rc = p.wait(timeout=8)
 except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL)
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
     rc = "timeout"
 time.sleep(0.5)
 d = glob.glob(f"{tmp}/view-log/{team}/debate-*")[0]

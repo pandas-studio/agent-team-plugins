@@ -4,8 +4,9 @@ Imported by the test modules (not itself a test module); they put this directory
 `sys.path` first, so it loads whether the suite is discovered or a module is run alone.
 
 The child must have been started with `start_new_session=True`, so that its pid is also
-its process group's id. `subprocess.run(timeout=)` kills only the direct child: a
-descendant that traps or ignores TERM keeps running, reparented to init or launchd (#451).
+its process group's id; `run()` does that itself and stands in for a timed
+`subprocess.run`. `subprocess.run(timeout=)` kills only the direct child: a descendant
+that traps or ignores TERM keeps running, reparented to init or launchd (#451).
 And a child in a session of its own does not get the terminal's SIGINT, while
 `Popen.__exit__` does not kill on KeyboardInterrupt, so ^C has to be handled here too.
 
@@ -17,7 +18,11 @@ descendants are then left running. Known limits that follow from the same rule:
   signals it is reaped there.
 - On KeyboardInterrupt, CPython's own `communicate()` and `wait()` wait up to 0.25 s for
   the child and may reap it before the exception gets here.
-In both cases the child's descendants are left running.
+- ^C between the fork and the end of the exec escapes `run()` and the Popen sites alike:
+  CPython's Popen constructor closes the pipes and re-raises without killing the child,
+  and no Popen object comes back to kill it with. That child, in a session of its own,
+  also misses the terminal's SIGINT.
+In all these cases the child's descendants are left running.
 """
 
 import os
@@ -80,6 +85,30 @@ def communicate(proc, input=None, timeout=None):
     except BaseException:
         kill(proc)
         raise
+
+
+def run(args, *, timeout, input=None, capture_output=False, check=False, **kwargs):
+    """subprocess.run() with the child in a session of its own, so that a timeout, ^C or
+    any other error kills the whole group, not just the child. For a call with a timeout
+    in a test; `start_new_session` is always on, so the child has no controlling terminal."""
+    if "start_new_session" in kwargs:
+        raise TypeError("process_group.run always starts the child in a new session")
+    if input is not None:
+        if kwargs.get("stdin") is not None:
+            raise ValueError("stdin and input arguments may not both be used.")
+        kwargs["stdin"] = subprocess.PIPE
+    if capture_output:
+        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+            raise ValueError("stdout and stderr arguments may not be used with capture_output.")
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    # `with`, as in subprocess.run: the parent's pipe ends are closed on every path, which
+    # kill() leaves to its caller.
+    with subprocess.Popen(args, start_new_session=True, **kwargs) as proc:
+        stdout, stderr = communicate(proc, input, timeout=timeout)
+        returncode = proc.poll()
+    if check and returncode:
+        raise subprocess.CalledProcessError(returncode, proc.args, output=stdout, stderr=stderr)
+    return subprocess.CompletedProcess(proc.args, returncode, stdout, stderr)
 
 
 def wait(proc, timeout=None):

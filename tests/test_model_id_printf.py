@@ -21,6 +21,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 from jq_shim import write_jq_shim
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,8 +60,8 @@ class Fixture(unittest.TestCase):
         return path
 
     def run_bash(self, shell, argv):
-        return subprocess.run([shell, "-O", "xpg_echo", *argv], env=self.env, stdin=subprocess.DEVNULL,
-                              text=True, capture_output=True, timeout=30)
+        return process_group.run([shell, "-O", "xpg_echo", *argv], env=self.env, stdin=subprocess.DEVNULL,
+                                 text=True, capture_output=True, timeout=30)
 
     def lib(self, shell, plugin, call, extra=()):
         libs = [ROOT / plugin / "lib" / "registry.sh", *(ROOT / plugin / "lib" / e for e in extra)]

@@ -11,6 +11,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 ROOT = Path(__file__).resolve().parent.parent
 FAKE = Path(__file__).resolve().parent / "fake_tmux.py"
 
@@ -72,8 +75,8 @@ class HereLayoutTests(unittest.TestCase):
         if pane is not None:
             full["TMUX_PANE"] = pane
         full.update(env)
-        return subprocess.run(["bash", str(script), "--here", *args], cwd=self.root, env=full,
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        return process_group.run(["bash", str(script), "--here", *args], cwd=self.root, env=full,
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
 
     def tmux(self, *args):
         """Change the fake window the way a user would, through the fake itself."""
@@ -585,8 +588,8 @@ class HereLayoutTests(unittest.TestCase):
                 full.update(host_env, PATH=str(self.tools) + os.pathsep + os.environ["PATH"],
                             FAKE_TMUX_STATE=str(self.state_path), TMPDIR=str(self.root))
                 args = ["--new-session", "--no-attach"] if layout == "debate-3pane" else ["--no-attach"]
-                r = subprocess.run(["bash", str(script), *args], cwd=self.root, env=full, text=True,
-                                   capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+                r = process_group.run(["bash", str(script), *args], cwd=self.root, env=full, text=True,
+                                      capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 wid, win = next((w, v) for w, v in self.read()["windows"].items() if v.get("session") == session)
                 self.assertEqual(win["options"]["@team-layout"], f"{layout} {' '.join(win['panes'])}")

@@ -306,7 +306,7 @@ class DebateAnswerTests(unittest.TestCase):
     def test_existing_raw_log_is_not_overwritten_or_reused(self):
         raw = self.root / "existing.raw.log"
         raw.write_text("previous invocation")
-        result = subprocess.run(
+        result = process_group.run(
             ["/bin/bash", "-c",
              ('. "$1/lib/registry.sh"; . "$1/lib/answer.sh"; '
               'debate_run_answer custom-final topic "$2"'), "_", str(PLUGIN), str(raw)],
@@ -414,9 +414,9 @@ class CriticVerdictTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="critic-verdict-") as tmp:
             path = Path(tmp) / "round-2-crit.md"
             path.write_bytes(text.encode())
-            result = subprocess.run(["bash", "-c", '. "$1"; debate_critic_verdict "$2"; echo "rc=$?"',
-                                     "test", str(self.LIB), str(path)],
-                                    capture_output=True, text=True, timeout=15)
+            result = process_group.run(["bash", "-c", '. "$1"; debate_critic_verdict "$2"; echo "rc=$?"',
+                                        "test", str(self.LIB), str(path)],
+                                       capture_output=True, text=True, timeout=15)
         self.assertTrue(result.stdout.endswith("rc=0\n"), result)
         return result.stdout[:-len("rc=0\n")].strip()
 
@@ -453,9 +453,9 @@ class CriticVerdictTests(unittest.TestCase):
 
     def test_missing_or_empty_file(self):
         self.assertEqual(self.verdict(""), "")
-        result = subprocess.run(["bash", "-c", '. "$1"; debate_critic_verdict "$2" </dev/null; echo "rc=$?"',
-                                 "test", str(self.LIB), "/nonexistent/round-2-crit.md"],
-                                capture_output=True, text=True, timeout=15)
+        result = process_group.run(["bash", "-c", '. "$1"; debate_critic_verdict "$2" </dev/null; echo "rc=$?"',
+                                    "test", str(self.LIB), "/nonexistent/round-2-crit.md"],
+                                   capture_output=True, text=True, timeout=15)
         self.assertEqual(result.stdout, "rc=0\n")
 
 
@@ -475,9 +475,9 @@ class ReceiptRoundSpellingTests(unittest.TestCase):
             receipt.write_text(
                 f'{{"schema_version":1,"debate_dir":{json.dumps(str(debate))},"last_round":{last},'
                 f'"critic_round":{critic or "null"},"critic_file":{json.dumps(transcript)}}}\n')
-            return subprocess.run([shell, "-c", f'set -euo pipefail; . "$1"; {call}',
-                                   "test", str(self.LIB), str(receipt)],
-                                  capture_output=True, text=True, timeout=30)
+            return process_group.run([shell, "-c", f'set -euo pipefail; . "$1"; {call}',
+                                      "test", str(self.LIB), str(receipt)],
+                                     capture_output=True, text=True, timeout=30)
 
     def test_any_integer_spelling_is_read_as_plain_digits(self):
         cases = [

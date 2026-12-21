@@ -79,7 +79,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
 
     def run_script(self, script="dev-trio-doctor.sh", *args, **overrides):
         before = self.config.read_bytes()
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin" / script), *args], cwd=self.workspace,
             env=self.env | overrides, input="", text=True, capture_output=True, timeout=15, check=False,
         )
@@ -127,7 +127,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
     def test_vendor_probe_only_requests_version_and_leaves_settings_intact(self):
         content = '{"permissions":{"allow":[]}}'
         self.settings.write_text(content)
-        result = subprocess.run(
+        result = process_group.run(
             ["python3", str(self.plugin / "lib/research_doctor.py"), "agy",
              str(self.stub), "true", str(self.settings)],
             env=self.env, text=True, capture_output=True, timeout=15, check=False,
@@ -142,7 +142,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
 
     def test_other_vendor_does_not_read_agy_settings(self):
         self.settings.write_text("corrupt")
-        result = subprocess.run(
+        result = process_group.run(
             ["python3", str(self.plugin / "lib/research_doctor.py"), "claude",
              str(self.bin / "claude"), "true", str(self.settings)],
             env=self.env, text=True, capture_output=True, timeout=15, check=False,
@@ -166,7 +166,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
             with self.subTest(content=content):
                 if content is not None:
                     self.settings.write_text(content)
-                result = subprocess.run(
+                result = process_group.run(
                     ["python3", str(self.plugin / "lib/research_doctor.py"), "agy",
                      str(self.stub), "true", str(self.settings)],
                     env=self.env, text=True, capture_output=True, timeout=15, check=False,
