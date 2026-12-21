@@ -14,6 +14,10 @@ import shutil
 import subprocess
 import tempfile
 import time
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEX_NAMES = {
@@ -69,7 +73,7 @@ def check_codex(root):
         ["codex", "plugin", "marketplace", "add", str(root), "--json"],
         *(["codex", "plugin", "add", name + "@pandas-studio", "--json"] for name in CODEX_NAMES),
     ):
-        subprocess.run(command, cwd=root, env=env, check=True, capture_output=True, timeout=30)
+        process_group.run(command, cwd=root, env=env, check=True, capture_output=True, timeout=30)
     process = subprocess.Popen(["codex", "app-server", "--stdio"], cwd=root, env=env,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:

@@ -127,7 +127,7 @@ class HostTests(unittest.TestCase):
 
     def run_cli(self, script="ask-reviewer.sh", *args, stdin="", **env):
         before = self.config.read_bytes()
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin" / script), *args], cwd=self.workspace,
             env=self.env | env, input=stdin, text=True, capture_output=True, timeout=20,
         )
@@ -146,7 +146,7 @@ class HostTests(unittest.TestCase):
         for wrapper, stem in (("ask-researcher.sh", "researcher"),
                               ("ask-reviewer.sh", "reviewer")):
             with self.subTest(wrapper=wrapper):
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", 'umask 000; exec "$@"', "_",
                      str(self.plugin / "bin" / wrapper), "private input"],
                     cwd=self.workspace, env=self.env, input="", text=True,
@@ -227,7 +227,7 @@ chmod 600 "$2"
 printf x >&8
 ! dev_trio_new_log_fd_is_private "$2" 8 "$uid" || exit 13
 '''
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh"),
              str(target)], text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -251,7 +251,7 @@ echo "rc=$rc"
         for index, record in enumerate(self.MALFORMED_STAT_RECORDS):
             with self.subTest(record=record):
                 team = self.root / f"team-{index}"
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh"), str(team)],
                     env=self.env | dict(STAT_RECORD=record), stdin=subprocess.DEVNULL,
                     text=True, capture_output=True, timeout=10)
@@ -271,7 +271,7 @@ dev_trio_prepare_log_dir "$2" || rc=$?
 echo "rc=$rc"
 '''
         team = self.root / "team"
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh"), str(team)],
             env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True,
             timeout=10)
@@ -307,7 +307,7 @@ echo "header written"
         for index, record in enumerate((f"8 {uid} 0", f" {uid} 0", f"600 {uid} 0\n8 {uid} 0")):
             for shape, outcome in expected.items():
                 with self.subTest(record=record, shape=shape):
-                    result = subprocess.run(
+                    result = process_group.run(
                         ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh"),
                          str(self.root / f"raw-{index}-{shape}.log")],
                         env=self.env | dict(STAT_RECORD=record, SHAPE=shape),
@@ -492,7 +492,7 @@ echo "header written"
             with self.subTest(principal=principal, resolved_uuid=resolved_uuid):
                 listing = ("drwx------ 2 caller staff 64 Sep 25 10:00 /safe\n"
                            f" 0: {principal} allow add_file\n")
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c",
                      '. "$1"; _dev_trio_darwin_acl_listing_safe "$2" "$3"',
                      "_", str(self.plugin / "lib/host.sh"), "caller", resolved_uuid],
@@ -508,7 +508,7 @@ echo "header written"
                        check=True, capture_output=True)
 
         def check_acl(name):
-            return subprocess.run(
+            return process_group.run(
                 ["bash", "-c", '. "$1"; _dev_trio_darwin_acl_safe "$2" "$3"',
                  "_", str(self.plugin / "lib/host.sh"), str(root), name],
                 text=True, capture_output=True, timeout=10)
@@ -554,7 +554,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" "$CHECK_TEAM" "$CHECK_UID" "$PRIVATE
             with self.subTest(platform=platform, mode=mode, owner=owner, private_gid=private_gid,
                               team=team):
                 path = str(self.root / "ancestor")
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh")],
                     env=self.env | dict(CHECK_PATH=path,
                                         CHECK_MODE=mode, CHECK_OWNER=str(owner),
@@ -579,7 +579,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" "$CHECK_TEAM" "$CHECK_UID" "$PRIVATE
                         "case \"$1\" in -un|-gn) exit 1 ;; esac\n"
                         "exec /usr/bin/id \"$@\"\n")
         shim.chmod(0o755)
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", '. "$1"; dev_trio_prepare_log_dir "$2"', "_",
              str(self.plugin / "lib/host.sh"), str(root / "host-test")],
             env=self.env | dict(PATH=f"{shim_dir}:{self.env['PATH']}"),
@@ -594,7 +594,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" "$CHECK_TEAM" "$CHECK_UID" "$PRIVATE
         # The shim isolates the mode and ownership checks from Darwin's ACL
         # parsing, so both platforms test the same walk.
         shim = "_dev_trio_darwin_acl_safe() { return 0; }; " if shim_acl else ""
-        return subprocess.run(
+        return process_group.run(
             ["bash", "-c", f'. "$1"; {shim}dev_trio_prepare_log_dir "$2"', "_",
              str(self.plugin / "lib/host.sh"), str(request)],
             env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True,
@@ -701,7 +701,7 @@ _dev_trio_darwin_acl_safe() { return 0; }
 '''
 
     def _prepare_with_foreign(self, request, *foreign, env=None):
-        return subprocess.run(
+        return process_group.run(
             ["bash", "-c", '. "$1"; ' + self.FOREIGN_SHIM + 'dev_trio_prepare_log_dir "$2"',
              "_", str(self.plugin / "lib/host.sh"), str(request)],
             env=self.env | dict(FOREIGN="\n".join(str(path) for path in foreign),
@@ -819,7 +819,7 @@ _dev_trio_darwin_acl_safe() { return 0; }
                 self.assertFalse((base / "nowhere").exists())
         for request, reason in (("file/", not_a_directory), ("dangling/", leads_to_nothing)):
             with self.subTest(helper=request):
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", str(self.plugin / "lib/ledger-helpers.sh"), "prepare-dir",
                      f"{base}/{request}"],
                     env=self.env, stdin=subprocess.DEVNULL, text=True,
@@ -903,7 +903,7 @@ _dev_trio_darwin_acl_safe() { return 0; }
         env = dict(self.env)
         if path_prefix:
             env["PATH"] = f"{path_prefix}:{env['PATH']}"
-        return subprocess.run(
+        return process_group.run(
             ["bash", "-c", 'set -eu; . "$1"; ' + self.FOREIGN_SHIM +
              '_dev_trio_walk_log_path "$2" "$(id -u)" -1 ""; '
              'printf "%s|%s\\n" "$walk_dir" "$walk_rest"',
@@ -979,7 +979,7 @@ _dev_trio_darwin_acl_safe() { return 0; }
         logs = self._private_dir(self.root / "logs")
         os.chown(logs, nameless, -1)
         os.chmod(self.root, 0o755)
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", '. "$1"; dev_trio_prepare_log_dir "$2"', "_",
              str(self.plugin / "lib/host.sh"), str(logs / "team")],
             env=self.env, stdin=subprocess.DEVNULL, text=True, capture_output=True,
@@ -1019,7 +1019,7 @@ _dev_trio_darwin_acl_safe() { return 0; }
                 users = ("name: isolated\ngid: 60606\n\n"
                          + ("name: peer\ngid: 60606\n" if peer else ""))
                 users_fixture.write_text(users if enumerable else "")
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", '. "$1"; _DEV_TRIO_OS=Darwin; _dev_trio_private_group_gid',
                      "_", str(self.plugin / "lib/host.sh")],
                     env=self.env | dict(PATH=f"{shim_dir}:{self.env['PATH']}",
@@ -1042,7 +1042,7 @@ _dev_trio_dir_mode_owner() { printf '755 0 0\n'; }
 _dev_trio_darwin_acl_safe() { return 0; }
 _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
 '''
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script, "_", str(self.plugin / "lib/host.sh")],
             env=self.env | dict(CHECK_PATH=str(alias), CHECK_UID=str(os.getuid())),
             text=True, capture_output=True, timeout=10)
@@ -1072,13 +1072,13 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
                 script = (f'PLUGIN_ROOT="$1"; TEAM=host-test; '
                           f'RALPH_TRIO_WORKSPACE="$2"; SPEC_TRIO_WORKSPACE="$2"; '
                           f'. "$PLUGIN_ROOT/lib/common.sh"; umask 002; {function}')
-                result = subprocess.run(["bash", "-c", script, "_", str(plugin),
-                                         str(workspace)], text=True,
-                                        capture_output=True, timeout=10)
+                result = process_group.run(["bash", "-c", script, "_", str(plugin),
+                                            str(workspace)], text=True,
+                                           capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 logdir = workspace / "log/host-test"
                 self.assertEqual(logdir.stat().st_mode & 0o777, 0o700)
-                prepared = subprocess.run(
+                prepared = process_group.run(
                     ["bash", "-c", '. "$1"; dev_trio_prepare_log_dir "$2"',
                      "_", str(self.plugin / "lib/host.sh"),
                      str(logdir / "agy/default")],
@@ -1350,7 +1350,7 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
         return f"{shim}{os.pathsep}{self.env['PATH']}"
 
     def runstate_read(self, path):
-        return subprocess.run(
+        return process_group.run(
             ["bash", "-c", '. "$1/lib/runstate.sh" && runstate_read "$2"', "_",
              str(self.plugin), str(path)],
             env=self.env, text=True, capture_output=True, timeout=10)
@@ -1394,7 +1394,7 @@ runstate_begin "$R/helper.log" channel=reviewer wrapper=w \
   "input=a:"$'a\n\n' "inputpath=p:/x y" "input=big:$big" "inputdigest=d:"$'é\n'
 runstate_begin "$R/empty.log" channel=reviewer wrapper=w
 """
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script], env=self.env | dict(
                 P=str(self.plugin), R=str(self.root), PATH=self.argv_limited_path()),
             text=True, capture_output=True, timeout=20)
@@ -1418,7 +1418,7 @@ runstate_begin "$R/empty.log" channel=reviewer wrapper=w
             (broken / tool).write_text("#!/bin/sh\nexit 7\n")
             (broken / tool).chmod(0o755)
         # No pipefail here: the helper itself must notice the failure.
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", 'set -u; . "$P/lib/runstate.sh"; '
              'runstate_begin "$R/hash.log" channel=reviewer wrapper=w "inputdigest=d:text"'],
             env=self.env | dict(P=str(self.plugin), R=str(self.root),
@@ -1440,7 +1440,7 @@ runstate_complete "$R/all.log" exit_code=0 pre_model_s=0 model_s=41 post_model_s
 runstate_begin "$R/newline.log" channel=reviewer wrapper=w
 runstate_complete "$R/newline.log" exit_code=0 "pre_model_s=3"$'\n' model_s=4
 """
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script], env=self.env | dict(P=str(self.plugin), R=str(self.root)),
             text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1489,7 +1489,7 @@ show no-baseline
 RUN_MODEL_T0=
 show start-unread
 """
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script], env=self.env | dict(P=str(self.plugin)),
             text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1521,7 +1521,7 @@ RUN_T0=10
 . "$P/lib/run-lifecycle.sh"
 run_timing; printf 'timing=[%s]\n' "${RUN_TIMING[*]-}"
 """
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script],
             env=self.env | dict(P=str(self.plugin), RUN_MODEL_STARTED="1", RUN_MODEL_T0="13",
                                 RUN_MODEL_T1="18", RUN_MODEL_RETURNED="1"),
@@ -1544,7 +1544,7 @@ RUN_MODEL_T1=18; run_timing; printf 'ended=[%s]\n' "${RUN_TIMING[*]-}"
 RUN_MODEL_T1=; RUN_T0=; run_mark_model_start; run_timing; printf 'unmarked=[%s]\n' "${RUN_TIMING[*]-}"
 date() { echo 99; return 1; }; printf 'failed-read=[%s]\n' "$(run_clock)"
 """
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script], env=self.env | dict(P=str(self.plugin)),
             text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1569,7 +1569,7 @@ date() { echo 99; return 1; }; printf 'failed-read=[%s]\n' "$(run_clock)"
         return tuple(dict.fromkeys(s for s in ("/bin/bash", shutil.which("bash")) if s and os.path.exists(s)))
 
     def run_under_ifs(self, shell, before, script):
-        result = subprocess.run(
+        result = process_group.run(
             [shell, "-c", f"set -u; {before}\n{script}"], env=self.env | dict(P=str(self.plugin)),
             text=True, capture_output=True, timeout=20)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
@@ -1685,7 +1685,7 @@ run_mark_model_start
 date() { [ "${1:-}" != +%s ] || return 1; command date "$@"; }
 exit 143
 """
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script], env=self.env | dict(P=str(self.plugin), R=str(self.root)),
             text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 143, result.stderr)
@@ -1740,7 +1740,7 @@ run_install_traps
                     script += "run_begin_metadata reviewer dev-trio-review reviewer codex native\n"
                     script += "printf '<%s>\\n' \"$RUNSTATE_LOG\"\n"
                     path = f"{shims}:{self.env['PATH']}" if case == "after" else self.env["PATH"]
-                    result = subprocess.run(
+                    result = process_group.run(
                         [shell, "-c", script],
                         env=self.env | dict(P=str(self.plugin), D=str(directory), PATH=path),
                         text=True, capture_output=True, timeout=20)
@@ -1806,7 +1806,7 @@ date() { echo read >> "$R/clock-reads"; command date "$@"; }
 trap run_cleanup EXIT
 exit 0
 """
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", script], env=self.env | dict(P=str(self.plugin), R=str(self.root)),
             text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2310,7 +2310,7 @@ exit 0
         for args in ((), ("--resume-session", self.RESUME_ID)):
             with self.subTest(args=args):
                 self.reset_run_state()
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-a", str(self.plugin / "bin" / "ask-reviewer.sh"), *args, "focus"],
                     cwd=self.workspace, env=self.env | dict(STUB_FORBID_ENV="_REGISTRY_ABORT_RC"),
                     input="", text=True, capture_output=True, timeout=20)
@@ -2467,7 +2467,7 @@ exit 0
         for label, extra in (("config unchanged", {}), ("config changed mid-run", {"STUB_WRITE_CONFIG": shadow})):
             with self.subTest(case=label):
                 self.reset_run_state()
-                result = subprocess.run(
+                result = process_group.run(
                     [str(self.plugin / "bin/ask-reviewer.sh"), "--resume-session", self.RESUME_ID, "q"],
                     cwd=self.workspace, input="", text=True, capture_output=True, timeout=20,
                     env=self.env | {"STUB_NO_FINAL": "1", "STUB_CONFIG_PATH": str(self.config)} | extra)
@@ -2492,7 +2492,7 @@ exit 0
         self.reset_run_state()
         env = {k: v for k, v in self.env.items() if k != "AGENT_TEAM_MODELS_CONFIG"}
         env.update(XDG_CONFIG_HOME=str(self.root / "xdg"), STUB_ENV_OUT=str(seen))
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin/ask-reviewer.sh"), "--resume-session", self.RESUME_ID, "q"],
             cwd=self.workspace, env=env, input="", text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2659,11 +2659,11 @@ exit 0
         script = self.root / "doctor-agy-stub.sh"
         script.write_text(stub + "\n")
         flags = ["--input-format", "text", "--output-format", "text"]
-        valid = subprocess.run(["bash", str(script), *flags], input="review", text=True,
-                               capture_output=True, timeout=5)
+        valid = process_group.run(["bash", str(script), *flags], input="review", text=True,
+                                  capture_output=True, timeout=5)
         self.assertEqual(valid.returncode, 0, valid.stderr)
-        invalid = subprocess.run(["bash", str(script), "--log-file", "log", *flags[:-1], "json"],
-                                 input="review", text=True, capture_output=True, timeout=5)
+        invalid = process_group.run(["bash", str(script), "--log-file", "log", *flags[:-1], "json"],
+                                    input="review", text=True, capture_output=True, timeout=5)
         self.assertEqual(invalid.returncode, 2, invalid.stdout + invalid.stderr)
         self.assertIn("expected stdin text flags", invalid.stderr)
 
@@ -2704,7 +2704,7 @@ exit 0
         self._init_git_workspace()
         sub = self.workspace / "nested"
         sub.mkdir()
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", '. "$P/lib/host.sh"; python3() { return 127; }; dev_trio_workspace_root'],
             cwd=sub, env=self.env | {"P": str(self.plugin)}, text=True,
             capture_output=True, timeout=10,
@@ -2719,7 +2719,7 @@ exit 0
         git = shim / "git"
         git.write_text('#!/bin/bash\nprintf "%09000d" 0\n')
         git.chmod(0o755)
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", '. "$P/lib/host.sh"; dev_trio_git_bounded . rev-parse --show-toplevel'],
             cwd=self.workspace,
             env=self.env | {"P": str(self.plugin), "PATH": f"{shim}{os.pathsep}{self.env['PATH']}"},
@@ -2804,7 +2804,7 @@ exit 0
         self.assertGreater(prompt.index("These input files"), prompt.index("\n</remote_context>"))
 
     def inlined_note(self, *pairs):
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "-c", '. "$P/lib/host.sh"; dev_trio_agy_inlined_note "" "$@"', "_", *pairs],
             env=self.env | {"P": str(self.plugin)}, text=True, capture_output=True, timeout=10,
         )
@@ -2844,8 +2844,8 @@ exit 0
         return worktree
 
     def _run_in(self, cwd, script, *args, **env):
-        return subprocess.run([str(self.plugin / "bin" / script), *args], cwd=cwd, env=self.env | env,
-                              input="", text=True, capture_output=True, timeout=20)
+        return process_group.run([str(self.plugin / "bin" / script), *args], cwd=cwd, env=self.env | env,
+                                 input="", text=True, capture_output=True, timeout=20)
 
     def _inputs(self, root):
         manifests = sorted(root.glob(".dev-trio/log/host-test/*.manifest.json"), key=lambda m: m.stat().st_mtime_ns)
@@ -3306,7 +3306,7 @@ exit 0
         sub = self.workspace / "sub" / "dir"
         sub.mkdir(parents=True)
         (sub / "nested.txt").write_text("nested untracked\n")
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin" / "ask-reviewer.sh")], cwd=sub,
             env=self.env | dict(DEV_TRIO_REVIEWER_MODEL="agy"), stdin=subprocess.DEVNULL,
             text=True, capture_output=True, timeout=20,
@@ -3726,7 +3726,7 @@ exit 0
         path, log = self.git_shim("")
         for deadline, expect in ((self.deadline_in(-1), 124), ("not a number", 0), ("", 0)):
             with self.subTest(deadline=deadline):
-                result = subprocess.run(
+                result = process_group.run(
                     ["bash", "-c", '. "$P/lib/host.sh"; dev_trio_git_bounded . rev-parse --git-dir'],
                     cwd=self.root, text=True, capture_output=True, timeout=10,
                     env=self.env | {"P": str(self.plugin), "PATH": path,
@@ -3741,7 +3741,7 @@ exit 0
         only_python = self.root / "only python"
         only_python.mkdir()
         (only_python / "python3").symlink_to(sys.executable)
-        result = subprocess.run(
+        result = process_group.run(
             ["/bin/bash", "-c", '. "$P/lib/host.sh"; dev_trio_git_bounded . rev-parse --git-dir'],
             cwd=self.root, text=True, capture_output=True, timeout=10,
             env=self.env | {"P": str(self.plugin), "PATH": str(only_python)},
@@ -3761,8 +3761,8 @@ exit 0
             f"sys.argv = ['x', {str(self.workspace)!r}, 'working-tree', '', '65536', '']\n"
             "ns['main']()\n"
         )
-        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20,
-                                env=os.environ | {"PATH": path, "DEV_TRIO_GIT_TIMEOUT": "1"})
+        result = process_group.run([sys.executable, "-c", code], capture_output=True, timeout=20,
+                                   env=os.environ | {"PATH": path, "DEV_TRIO_GIT_TIMEOUT": "1"})
         self.assertEqual((result.returncode, result.stdout), (6, b""), result.stderr)
 
     def test_snapshot_file_loop_stops_at_the_deadline(self):
@@ -3809,7 +3809,7 @@ exit 0
         )
         for flip in ("open", "read"):
             with self.subTest(flip=flip):
-                result = subprocess.run(
+                result = process_group.run(
                     [sys.executable, "-c", code, flip], capture_output=True, timeout=20,
                     env=os.environ | {"DEV_TRIO_GIT_TIMEOUT": "5",
                                       "DEV_TRIO_SNAPSHOT_DEADLINE": self.deadline_in(60)})
@@ -3832,9 +3832,9 @@ exit 0
             f"sys.argv = ['x', {str(self.workspace)!r}, 'range', 'HEAD~1..HEAD', '65536', '']\n"
             "ns['main']()\n"
         )
-        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20,
-                                env=os.environ | {"DEV_TRIO_GIT_TIMEOUT": "5",
-                                                  "DEV_TRIO_SNAPSHOT_DEADLINE": self.deadline_in(3)})
+        result = process_group.run([sys.executable, "-c", code], capture_output=True, timeout=20,
+                                   env=os.environ | {"DEV_TRIO_GIT_TIMEOUT": "5",
+                                                     "DEV_TRIO_SNAPSHOT_DEADLINE": self.deadline_in(3)})
         self.assertEqual((result.returncode, result.stdout), (6, b""), result.stderr)
         # Every exit that writes the snapshot goes through publish.
         source = (self.plugin / "lib" / "workspace_snapshot.py").read_text()
@@ -3898,7 +3898,7 @@ exit 0
                 self.assertTrue(low <= value <= high, value)
 
     def run_helper(self, scope, target="", budget="65536", **env):
-        return subprocess.run(
+        return process_group.run(
             [sys.executable, str(self.plugin / "lib" / "workspace_snapshot.py"),
              str(self.workspace), scope, target, budget, ""],
             # A cold first exec of a shimmed git can take longer than a tight
@@ -3997,7 +3997,7 @@ exit 0
         (self.workspace / "src" / "util.py").write_text("UTIL_BODY\n")
         # 12000 leaves about 7.9 KB after the helper's reserve: the lock file
         # fits alone, the source after it would not.
-        result = subprocess.run(
+        result = process_group.run(
             [sys.executable, str(self.plugin / "lib" / "workspace_snapshot.py"),
              str(self.workspace), "working-tree", "", "12000", ""],
             cwd=cwd, env=os.environ | {"DEV_TRIO_GIT_TIMEOUT": "5"}, capture_output=True, timeout=20,
@@ -4136,14 +4136,14 @@ exit 0
             f"sys.argv = ['x', {str(self.workspace)!r}, 'working-tree', '', '65536', '']\n"
             f"runpy.run_path({str(self.plugin / 'lib' / 'workspace_snapshot.py')!r}, run_name='__main__')\n"
         )
-        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20)
+        result = process_group.run([sys.executable, "-c", code], capture_output=True, timeout=20)
         self.assertEqual((result.returncode, result.stdout), (5, b""), result.stderr)
         # Git still running after the read error: still git-failed, and no wait.
         git = shlex.quote(shutil.which("git"))
         path, _ = self.git_shim(f'case "$*" in *ls-files*) {git} "$@"; sleep 15 ;; esac')
         t0 = time.time()
-        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20,
-                                env=os.environ | {"PATH": path, "DEV_TRIO_GIT_TIMEOUT": "5"})
+        result = process_group.run([sys.executable, "-c", code], capture_output=True, timeout=20,
+                                   env=os.environ | {"PATH": path, "DEV_TRIO_GIT_TIMEOUT": "5"})
         self.assertEqual((result.returncode, result.stdout), (5, b""), result.stderr)
         self.assertLess(time.time() - t0, 4.5)
 
@@ -4161,7 +4161,7 @@ exit 0
             f"sys.argv = ['x', {str(self.workspace)!r}, 'working-tree', '', '65536', '']; "
             f"runpy.run_path({str(self.plugin / 'lib' / 'workspace_snapshot.py')!r}, run_name='__main__')"
         )
-        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20)
+        result = process_group.run([sys.executable, "-c", code], capture_output=True, timeout=20)
         self.assertEqual((result.returncode, result.stdout), (3, b""), result.stderr)
 
     def test_snapshot_helper_sensitive_omission_is_still_ok(self):
@@ -4890,7 +4890,7 @@ exit 0
             ("several spellings", f"review HEAD~1..HEAD and {a[:8]}..{b[:8]}", "HEAD~1..HEAD"),
         ):
             with self.subTest(name):
-                result = subprocess.run(
+                result = process_group.run(
                     ["/bin/bash", "-c", 'set -u; . "$P/lib/host.sh"; dev_trio_extract_git_range "$1" "$2"',
                      "_", focus, str(self.workspace)],
                     text=True, capture_output=True, timeout=30, env=self.env | {"P": str(self.plugin)},
@@ -5017,7 +5017,7 @@ exit 0
             f'exec {git_real} "$@"\n'
         )
         git_shim.chmod(0o755)
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin" / "ask-reviewer.sh")], cwd=sub,
             env=self.env | {"DEV_TRIO_REVIEWER_MODEL": "agy",
                             "PATH": f"{shim_dir}{os.pathsep}{self.env['PATH']}"},
@@ -5062,7 +5062,7 @@ exit 0
 
     def dashboard(self, role, *extra, expect_rc=0, timeout=10, **env):
         """One dashboard frame, rendered headlessly."""
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin/dashboard.sh"), role, "--once", *extra],
             cwd=self.workspace, env=self.env | env, input="", text=True,
             capture_output=True, timeout=timeout)
@@ -5281,7 +5281,7 @@ exit 0
 
     def test_a_multiline_team_name_is_refused_outright(self):
         """It used to pass validation: grep matched one line of it."""
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin/dashboard.sh"), "reviewer", "--once"],
             cwd=self.workspace, env=self.env | dict(AGENT_TEAM="good\nEVIL"),
             input="", text=True, capture_output=True, timeout=10)
@@ -5395,7 +5395,7 @@ exit 0
         self.pane_wait(pane, "no runs yet")
         self.assertFalse((self.workspace / "late-logs").exists())
 
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin/ask-researcher.sh"), "a question"],
             cwd=self.workspace, env=self.env | env, input="", text=True,
             capture_output=True, timeout=20)
@@ -5633,7 +5633,7 @@ exit 0
         script = str(self.plugin / "bin/dashboard.sh")
         for _, _, old, *_ in self.ROLES:
             with self.subTest(argument=old):
-                result = subprocess.run(
+                result = process_group.run(
                     [script, old, "--once"], cwd=self.workspace, env=self.env, input="",
                     text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 2)
@@ -5646,7 +5646,7 @@ exit 0
         script = str(self.plugin / "bin/dashboard.sh")
         for label, args in (("none", []), ("empty", [""])):
             with self.subTest(arguments=label):
-                result = subprocess.run(
+                result = process_group.run(
                     [script, *args], cwd=self.workspace, env=self.env, input="",
                     text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 2)
@@ -5762,7 +5762,7 @@ exit 0
     PR_ABSENT = "0123456789abcdef0123456789abcdef01234567"
 
     def pr_context(self, *args, cwd=None, stdin="", **env):
-        return subprocess.run(
+        return process_group.run(
             [str(self.plugin / "bin" / "pr-context.sh"), *args], cwd=cwd or self.workspace,
             env=self.env | env, input=stdin, text=True, capture_output=True, timeout=30)
 
@@ -6363,14 +6363,14 @@ exit 0
         path, marker = self.mkdir_shim(team)
 
         def prepare(request, path=self.env["PATH"]):
-            return subprocess.run(
+            return process_group.run(
                 ["bash", "-c", '. "$1"; dev_trio_prepare_log_dir "$2"', "_",
                  str(self.plugin / "lib/host.sh"), str(request)],
                 env=self.env | dict(PATH=path), stdin=subprocess.DEVNULL, text=True,
                 capture_output=True, timeout=10)
 
         def helper(request, path=self.env["PATH"]):
-            return subprocess.run(
+            return process_group.run(
                 ["bash", str(self.plugin / "lib/ledger-helpers.sh"), "prepare-dir", str(request)],
                 env=self.env | dict(PATH=path), stdin=subprocess.DEVNULL, text=True,
                 capture_output=True, timeout=10)
@@ -6521,7 +6521,7 @@ exit 0
         base, head, fork = self.pr_repo()
         payload = self.pr_payload(base, head)
         (self.workspace / "plugin link").symlink_to(self.plugin)
-        result = subprocess.run(
+        result = process_group.run(
             ["bash", "plugin link/bin/pr-context.sh", "55"], cwd=self.workspace,
             env=self.env | self.gh_stub(payload) | dict(CDPATH="."), text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6551,7 +6551,7 @@ exit 0
         (bin_dir / "mktemp").chmod(0o755)
         env = {os.fsencode(k): os.fsencode(v) for k, v in (self.env | self.gh_stub(self.pr_payload(base, head))).items()}
         env[b"PATH"] = os.fsencode(f"{bin_dir}{os.pathsep}{self.env['PATH']}")
-        result = subprocess.run(
+        result = process_group.run(
             [str(self.plugin / "bin" / "pr-context.sh"), "55"], cwd=self.workspace,
             env=env | {b"DEV_TRIO_LOG_DIR": log_root}, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -6610,8 +6610,8 @@ exit 0
         self.gh_log.write_text("")  # made here: under 0400 the stub could not read it back
         for ref in ("55", "https://github.com/acme/widgets/pull/55"):
             with self.subTest(ref=ref):
-                result = subprocess.run([str(self.plugin / "bin" / "pr-context.sh"), ref], cwd=self.workspace,
-                                        env=env, text=True, capture_output=True, timeout=30, umask=0o400)
+                result = process_group.run([str(self.plugin / "bin" / "pr-context.sh"), ref], cwd=self.workspace,
+                                           env=env, text=True, capture_output=True, timeout=30, umask=0o400)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 context = Path(json.loads(result.stdout)["context_file"])
                 self.assertEqual(context.stat().st_mode & 0o777, 0o600)
@@ -6630,9 +6630,9 @@ exit 0
                 path = plugin / "lib" / lib
                 path.chmod(0o000)
                 try:
-                    result = subprocess.run([str(plugin / "bin" / "pr-context.sh"), "55"], cwd=self.workspace,
-                                            env=self.env | self.gh_stub(self.pr_payload(base, head)),
-                                            text=True, capture_output=True, timeout=30)
+                    result = process_group.run([str(plugin / "bin" / "pr-context.sh"), "55"], cwd=self.workspace,
+                                               env=self.env | self.gh_stub(self.pr_payload(base, head)),
+                                               text=True, capture_output=True, timeout=30)
                 finally:
                     path.chmod(0o644)
                 self.assert_pr_nothing_made(result, 2)

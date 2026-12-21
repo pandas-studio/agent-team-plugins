@@ -20,6 +20,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
 from jq_shim import SHELLS, write_jq_shim
 import test_dev_trio_hosts as dev_hosts
 
@@ -54,8 +55,8 @@ class JqFixture(unittest.TestCase):
         return int(self.counter.read_text())
 
     def run_bash(self, shell, script, *args, **env):
-        return subprocess.run([shell, "-c", script, "bash", *args], env={**self.env, **env},
-                              stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
+        return process_group.run([shell, "-c", script, "bash", *args], env={**self.env, **env},
+                                 stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
 
     def registry(self, shell, plugin, call, **env):
         lib = ROOT / plugin / "lib" / "registry.sh"
@@ -287,9 +288,9 @@ class ReviewerSnapshotTests(unittest.TestCase):
         # A fresh call record and log root per run, so one case cannot blame the next.
         self.calls.unlink(missing_ok=True)
         shutil.rmtree(self.workspace / ".dev-trio", ignore_errors=True)
-        return subprocess.run([shell, str(self.plugin / "bin" / "ask-reviewer.sh")], cwd=self.workspace,
-                              env=self.env | {"DEV_TRIO_REVIEWER_MODEL": "agy"} | env,
-                              stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
+        return process_group.run([shell, str(self.plugin / "bin" / "ask-reviewer.sh")], cwd=self.workspace,
+                                 env=self.env | {"DEV_TRIO_REVIEWER_MODEL": "agy"} | env,
+                                 stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
 
     def assert_setup_error(self, r, diagnostic):
         self.assertEqual(r.returncode, 2, r.stderr)

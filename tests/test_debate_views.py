@@ -15,6 +15,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "debate-conductor"
 REAL_TMUX = shutil.which("tmux")
@@ -63,9 +66,9 @@ class ViewFixture(unittest.TestCase):
         return path
 
     def cli(self, script, *args, **env):
-        return subprocess.run([str(self.plugin / "bin" / script), *args],
-                              cwd=self.workspace, env=self.env | env, input="",
-                              text=True, capture_output=True, timeout=25)
+        return process_group.run([str(self.plugin / "bin" / script), *args],
+                                 cwd=self.workspace, env=self.env | env, input="",
+                                 text=True, capture_output=True, timeout=25)
 
     def prepare(self, *args, **env):
         # Preparing walks the log path with the real OS's checks (#373); a
@@ -831,10 +834,10 @@ pathlib.Path(os.environ["DEBATE_RECEIPT"]).chmod(0o600)
 
     def test_private_markers_do_not_change_engine_umask(self):
         ctx = self.prepare()
-        result = subprocess.run([str(self.plugin / 'bin/run-debate.sh'), '--host=claude',
-                                 '--context', ctx['context_file'], '--', 'topic'],
-                                cwd=self.workspace, env=self.env, capture_output=True,
-                                text=True, umask=0o022, timeout=15)
+        result = process_group.run([str(self.plugin / 'bin/run-debate.sh'), '--host=claude',
+                                    '--context', ctx['context_file'], '--', 'topic'],
+                                   cwd=self.workspace, env=self.env, capture_output=True,
+                                   text=True, umask=0o022, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((Path(ctx['log_dir']) / 'debate-fixture').stat().st_mode & 0o777, 0o755)
         self.assertEqual(Path(ctx['receipt']).stat().st_mode & 0o777, 0o600)
@@ -862,10 +865,10 @@ view_select_terminal "$2"
         ]
         for requested, outer, tmux, clients, available, expected, rc in cases:
             with self.subTest(requested=requested, outer=outer, clients=clients, available=available):
-                result = subprocess.run(['bash', '-c', script, 'bash', str(self.plugin), requested],
-                                        env=self.env | dict(TERM_PROGRAM=outer, TMUX=tmux,
-                                                            CLIENT_TERMS=clients, GHOSTTY_AVAILABLE=available),
-                                        capture_output=True, text=True, timeout=5)
+                result = process_group.run(['bash', '-c', script, 'bash', str(self.plugin), requested],
+                                           env=self.env | dict(TERM_PROGRAM=outer, TMUX=tmux,
+                                                               CLIENT_TERMS=clients, GHOSTTY_AVAILABLE=available),
+                                           capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, rc, result.stderr)
                 self.assertEqual(result.stdout.strip(), expected)
 
@@ -895,9 +898,9 @@ else:
  os.execv(sys.executable,[sys.executable,{str(fake)!r},*args])
 ''')
         tmux.chmod(0o755)
-        wrapped = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', 'exec -l ' + command],
-                                 cwd=cwd, env=self.env | dict(TMUX='outer-session', TMUX_PANE='%999'),
-                                 text=True, capture_output=True, timeout=5)
+        wrapped = process_group.run(['/bin/bash', '--noprofile', '--norc', '-c', 'exec -l ' + command],
+                                    cwd=cwd, env=self.env | dict(TMUX='outer-session', TMUX_PANE='%999'),
+                                    text=True, capture_output=True, timeout=5)
         self.assertEqual(wrapped.returncode, 0, wrapped.stderr)
         self.assertEqual(json.loads(recorded.read_text()), dict(
             args=['-S', ctx['socket'], 'attach-session', '-t', '=' + ctx['session']],
@@ -1458,8 +1461,8 @@ class RealTmuxFixture(ViewFixture):
         self.addCleanup(self.stop_server)
 
     def tmux(self, *args):
-        return subprocess.run([REAL_TMUX, "-S", str(self.socket), *args],
-                              capture_output=True, text=True, timeout=5)
+        return process_group.run([REAL_TMUX, "-S", str(self.socket), *args],
+                                 capture_output=True, text=True, timeout=5)
 
     def prepare(self, *args, **env):
         ctx = super().prepare(*args, **env)
@@ -1474,8 +1477,8 @@ class RealTmuxFixture(ViewFixture):
         """The (pid, command) rows of the noted PIDs that are still a viewer from this fixture."""
         if not self.viewers:
             return []
-        listed = subprocess.run(["ps", "-ww", "-o", "pid=", "-o", "args=", "-p", ",".join(map(str, sorted(self.viewers)))],
-                                capture_output=True, text=True, timeout=10)
+        listed = process_group.run(["ps", "-ww", "-o", "pid=", "-o", "args=", "-p", ",".join(map(str, sorted(self.viewers)))],
+                                   capture_output=True, text=True, timeout=10)
         # ps exits 1, printing nothing, when none of the PIDs exists. Anything else failed.
         none_left = listed.returncode == 1 and not (listed.stdout + listed.stderr).strip()
         self.assertTrue(listed.returncode == 0 or none_left, listed)
@@ -1490,8 +1493,8 @@ class RealTmuxFixture(ViewFixture):
     def stop_server(self):
         problems = []
         try:
-            stopped = subprocess.run([REAL_TMUX, "-S", str(self.socket), "kill-server"],
-                                     capture_output=True, text=True, timeout=5)
+            stopped = process_group.run([REAL_TMUX, "-S", str(self.socket), "kill-server"],
+                                        capture_output=True, text=True, timeout=5)
             if self.viewers and stopped.returncode:
                 problems.append(f"kill-server failed: {stopped}")
         except subprocess.TimeoutExpired as error:
@@ -1606,7 +1609,7 @@ class PruneViewTests(RealTmuxFixture):
         # command still removes the verified session, by id, and only it.
         self.assertEqual(self.tmux("rename-session", "-t", sid, "debate-view-moved").returncode, 0)
         self.assertEqual(self.tmux("new-session", "-d", "-s", session, "exec /bin/sleep 600").returncode, 0)
-        subprocess.run(shlex.split(commands[0]), env=self.env, check=True, timeout=5)
+        process_group.run(shlex.split(commands[0]), env=self.env, check=True, timeout=5)
         self.assertNotEqual(self.tmux("has-session", "-t", sid).returncode, 0)
         self.assertEqual(self.tmux("has-session", "-t", "=" + session).returncode, 0)
         self.assertEqual(self.tmux("has-session", "-t", "=mine").returncode, 0)

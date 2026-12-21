@@ -20,6 +20,9 @@ import unittest
 import test_debate_conductor_hosts as debate_hosts
 import test_dev_trio_hosts as dev_hosts
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import process_group
+
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_COPIES = ("dev-trio", "debate-conductor", "ralph-trio", "spec-trio")
 CLI_COPIES = ("dev-trio", "debate-conductor")
@@ -96,8 +99,8 @@ class LibraryFixture(unittest.TestCase):
         return int(self.counter.read_text())
 
     def run_bash(self, shell, script, **env):
-        return subprocess.run([shell, "-c", script], env={**self.env, **env}, stdin=subprocess.DEVNULL,
-                              text=True, capture_output=True, timeout=30)
+        return process_group.run([shell, "-c", script], env={**self.env, **env}, stdin=subprocess.DEVNULL,
+                                 text=True, capture_output=True, timeout=30)
 
     def lib(self, shell, plugin, call, extra=(), **env):
         libs = [ROOT / plugin / "lib" / "registry.sh", *(ROOT / plugin / "lib" / e for e in extra)]
