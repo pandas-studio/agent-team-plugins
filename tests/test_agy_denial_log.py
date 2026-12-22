@@ -146,7 +146,7 @@ class AgyDenialLogTests(unittest.TestCase):
     # What a caller may have done to IFS before it calls the sourced library
     # (#458), and the value it must still see afterwards.
     CALLER_IFS = (
-        (":", r"$' \t\n'"), ("unset IFS", "unset"), ("readonly IFS", r"$' \t\n'"),
+        (r"IFS=$' \t\n'", r"$' \t\n'"), ("unset IFS", "unset"), (r"IFS=$' \t\n'; readonly IFS", r"$' \t\n'"),
         ("IFS=", "''"), ("IFS=:", ":"),
     )
 

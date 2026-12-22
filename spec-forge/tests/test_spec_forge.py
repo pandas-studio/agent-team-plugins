@@ -627,7 +627,7 @@ class LintTest(SpecForgeCase):
     def test_sourced_lint_reads_every_draft_whatever_the_callers_ifs(self):
         # bin/spec-forge restores IFS itself, so only a direct call shows this
         # (#458). The placeholder is there because the loop that looks for them
-        # finds nothing, without an error, when the file list is one word.
+        # reports no P2 and still succeeds when the file list is one word.
         self.report("- 없음", "- __OPEN_QUESTION__")
         script = ('SPEC_FORGE_ROOT="$1"; for lib in common plugin-deps lint; do . "$1/lib/$lib.sh"; done; '
                   'eval "$3"; sf_lint --run "$2"; rc=$?; printf "IFS=%q\\n" "${IFS-unset}"; exit "$rc"')
@@ -640,7 +640,7 @@ class LintTest(SpecForgeCase):
             report = json.loads((self.run_dir / "lint.json").read_text())
             return (result.returncode, lines, result.stderr, report["files"], report["violations"]), ifs
 
-        expected, _ = lint_under(":")
+        expected, _ = lint_under(r"IFS=$' \t\n'")
         self.assertEqual(expected[0], 5, expected)
         self.assertEqual({v["rule"] for v in expected[4]}, {"P2"})
         self.assertEqual(sorted(expected[3]), sorted(DRAFTS))
