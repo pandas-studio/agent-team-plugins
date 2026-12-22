@@ -21,10 +21,12 @@
 # Extract the contents of <allowed-paths>...</allowed-paths> from the plan log,
 # split on whitespace and commas, normalize each entry, drop empties and
 # duplicates while preserving first-seen order. Echoes one path per line.
+# LC_ALL=C: the plan is read as bytes, so a byte that is not UTF-8 cannot fail
+# awk (#304). Only ASCII whitespace and commas separate entries.
 parse_allowed_paths() {
   local plan_log="$1"
   [ -f "$plan_log" ] || return 0
-  awk '
+  LC_ALL=C awk '
     /<allowed-paths>/  { in_b = 1; sub(/.*<allowed-paths>/, ""); }
     in_b {
       line = $0
@@ -32,7 +34,7 @@ parse_allowed_paths() {
       n = split(line, parts, /[[:space:],]+/)
       for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
     }
-  ' "$plan_log" | awk '
+  ' "$plan_log" | LC_ALL=C awk '
     NF { if (!seen[$0]++) print $0 }
   '
 }
