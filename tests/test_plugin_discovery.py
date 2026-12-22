@@ -18,6 +18,7 @@ import unittest
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_isolation
 import process_group
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -320,6 +321,7 @@ class DriverTests(DiscoveryCase):
     """Each driver, started with no sibling script on PATH."""
 
     def setUp(self):
+        git_isolation.isolate(self)
         super().setUp()
         self.repo = self.dir / "repo"
         self.repo.mkdir()
@@ -341,8 +343,7 @@ class DriverTests(DiscoveryCase):
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True,
-                       env=dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-                                GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
+                       env=dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
                                 GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.com"))
 
     DRIVERS = {

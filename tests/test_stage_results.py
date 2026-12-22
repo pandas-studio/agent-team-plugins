@@ -9,6 +9,7 @@ import unittest
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_isolation
 import process_group
 from utf8_locale import utf8_locale
 
@@ -28,13 +29,13 @@ jq -cn --argjson rc "$rc" --arg cli "$STAGE_CLI_RC" --arg evidence "$STAGE_EVIDE
 
 class StageResultTests(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         self.tmp = tempfile.TemporaryDirectory(prefix="stage-results-")
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name) / "repo with spaces"
         self.repo.mkdir()
         # Isolate XDG ignore rules for this repository and nested clone fixtures.
-        self.env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-                        XDG_CONFIG_HOME=str(Path(self.tmp.name) / "xdg"))
+        self.env = dict(os.environ, XDG_CONFIG_HOME=str(Path(self.tmp.name) / "xdg"))
         self.git("init", "-q")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Fixture")

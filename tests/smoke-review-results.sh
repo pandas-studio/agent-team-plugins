@@ -3,6 +3,9 @@
 # dashboard consumers. No tmux, login, model CLI, or user's registry is needed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# This script may run a copy of dev-trio archived from the repository git finds (#477).
+# shellcheck source=tests/git-isolation.sh
+. "$ROOT/tests/git-isolation.sh"
 # shellcheck source=../dev-trio/lib/review-result.sh
 . "$ROOT/dev-trio/lib/review-result.sh"
 # Fixtures make their directories with the process umask. Under 002 they would
