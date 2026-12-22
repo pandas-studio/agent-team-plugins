@@ -272,6 +272,33 @@ assert_meta_backlog_failed "$TMP/meta-awk.err"
 assert_ok grep -q '  failed to extract the retry items$' "$TMP/meta-awk.err"
 assert_eq "$(wc -c < "$TMP/meta-backlog-awk.md" | tr -d ' ')" "0"
 
+# Reading the review fails: that is not "no items" either. First its final file,
+# then the log, which is read when the final is empty.
+assert_meta_review_unread() { # <backlog> <stderr file>
+  assert_meta_backlog_failed "$2"
+  assert_ok grep -q 'failed to read the review; no retry items appended$' "$2"
+  assert_eq "$(wc -c < "$1" | tr -d ' ')" "0"
+}
+mkdir -p "$TMP/meta-read"
+cat > "$TMP/meta-read/cat" <<CAT
+#!/usr/bin/env bash
+case "\${1:-}" in *meta-retry.final.md) head -n 3 "\$1"; exit 1 ;; esac
+exec "$(command -v cat)" "\$@"
+CAT
+cat > "$TMP/meta-read/awk" <<AWK
+#!/usr/bin/env bash
+case "\$1" in *'=== RESPONSE ==='*) exit 2 ;; esac
+exec "$(command -v awk)" "\$@"
+AWK
+chmod +x "$TMP/meta-read/cat" "$TMP/meta-read/awk"
+: > "$TMP/meta-backlog-read.md"
+run_meta_rewrite "$TMP/meta-backlog-read.md" "$TMP/meta-read.err" PATH="$TMP/meta-read:$TMP/meta-bin:$PATH"
+assert_meta_review_unread "$TMP/meta-backlog-read.md" "$TMP/meta-read.err"
+mv "$TMP/meta-retry.final.md" "$TMP/meta-retry.kept.md"
+run_meta_rewrite "$TMP/meta-backlog-read.md" "$TMP/meta-read-log.err" PATH="$TMP/meta-read:$TMP/meta-bin:$PATH"
+assert_meta_review_unread "$TMP/meta-backlog-read.md" "$TMP/meta-read-log.err"
+mv "$TMP/meta-retry.kept.md" "$TMP/meta-retry.final.md"
+
 # A relative workspace with a `=`: awk would read the audit's path as an assignment.
 : > "$TMP/meta-backlog-assign.md"
 run_meta_rewrite "$TMP/meta-backlog-assign.md" "$TMP/meta-assign.err" RALPH_TRIO_WORKSPACE=batch=one

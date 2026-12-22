@@ -24,8 +24,8 @@
 #      say that the reviewer answered)
 #   2  usage or setup error; no audit was made
 #   3  reached the end, but --rewrite-backlog failed: PATH is not an existing
-#      regular file, the retry items could not be extracted, or a write to it
-#      failed. Some items may have been written.
+#      regular file, the review or its retry items could not be read, or a
+#      write to it failed. Some items may have been written.
 #
 # Prerequisites: dev-trio plugin (ask-reviewer.sh via DEV_TRIO_BIN, PATH or `claude plugin list`).
 
@@ -289,10 +289,11 @@ DEV_CODEX_FINAL=$(awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /
 rm -f "$CODEX_STDERR"
 
 RESPONSE_BODY=""
+REVIEW_READ_FAILED=0
 if [ -n "$DEV_CODEX_FINAL" ] && [ -s "$DEV_CODEX_FINAL" ]; then
-  RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL")
+  RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL") || REVIEW_READ_FAILED=1
 elif [ -n "$DEV_CODEX_LOG" ] && [ -f "$DEV_CODEX_LOG" ]; then
-  RESPONSE_BODY=$(awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null)
+  RESPONSE_BODY=$(awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
 fi
 
 {
@@ -323,6 +324,10 @@ BACKLOG_FAILED=0
 if [ -n "$REWRITE_BACKLOG" ]; then
   if [ ! -f "$REWRITE_BACKLOG" ]; then
     echo "warning: --rewrite-backlog target does not exist: $REWRITE_BACKLOG" >&2
+    BACKLOG_FAILED=1
+  elif [ "$REVIEW_READ_FAILED" -ne 0 ]; then
+    # What was read may be cut short, so "no items" would not be known.
+    ralph_log "failed to read the review; no retry items appended"
     BACKLOG_FAILED=1
   else
     ralph_log "appending retry items to $REWRITE_BACKLOG"
