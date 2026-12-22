@@ -617,8 +617,8 @@ run logs). The exit code, stderr, receipt, manifest, `*.review.json` and
 **A writable stderr is required.** Run both wrappers with a stderr that is open
 and accepts writes: a terminal, a file, or a pipe whose reader stays until the
 wrapper exits. To drop the diagnostics, use `2>/dev/null`, never `2>&-`. Anything
-else is a known limit (#467), measured on macOS with `/bin/bash` 3.2.57 and the
-log directory still writable:
+else is a known limit (#467), measured on macOS with `/bin/bash` 3.2.57, stub
+CLIs exiting 0 and 7, and the log directory still writable:
 
 - Writes to stderr fail from the start (closed, read-only, its disk full, a pipe
   with no reader): the run ends before the model is called, with exit 1 and
