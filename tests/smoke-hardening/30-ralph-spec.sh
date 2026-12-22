@@ -342,6 +342,23 @@ assert_eq "$META_RC" "0"
 assert_ok grep -q 'no retry-with-context items found' "$TMP/meta-none.err"
 assert_eq "$(cat "$TMP/meta-backlog-none.md")" "- [ ] pending"
 
+# Two runs in one second share a brief's name. The second must not read the brief
+# it is writing: on Ubuntu 26.04 that filled the disk.
+mkdir -p "$TMP/meta-date"
+cat > "$TMP/meta-date/date" <<DATE
+#!/usr/bin/env bash
+[ "\$*" != "+%Y%m%d-%H%M%S" ] || { echo 20000101-000000; exit 0; }
+exec "$(command -v date)" "\$@"
+DATE
+chmod +x "$TMP/meta-date/date"
+for run in first second; do
+  run_meta_rewrite "$TMP/meta-backlog-none.md" "$TMP/meta-second.err" PATH="$TMP/meta-date:$TMP/meta-bin:$PATH"
+  assert_eq "$META_RC" "0"
+done
+META_BRIEF="$TMP/meta-ws/log/smoke/ralph-meta-20000101-000000.log"
+assert_ok grep -qx '# Ralph audit brief' "$META_BRIEF"
+assert_eq "$(grep -cx '### ralph-meta-20000101-000000.log' "$META_BRIEF" || :)" "0"
+
 # A reviewer that fails without an answer: an empty review is not "no items".
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/meta-bin/ask-reviewer.sh"
 : > "$TMP/meta-backlog-noanswer.md"
