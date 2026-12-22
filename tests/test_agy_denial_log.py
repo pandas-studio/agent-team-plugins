@@ -143,6 +143,44 @@ class AgyDenialLogTests(unittest.TestCase):
         self.assertEqual(self.steps(conversations=2), [])
         self.assertEqual(self.targets(self.NEVER_DENIED), [])
 
+    # What a caller may have done to IFS before it calls the sourced library
+    # (#458), and the value it must still see afterwards.
+    CALLER_IFS = (
+        (":", r"$' \t\n'"), ("unset IFS", "unset"), ("readonly IFS", r"$' \t\n'"),
+        ("IFS=", "''"), ("IFS=:", ":"),
+    )
+
+    def targets_under(self, before):
+        script = ('set -euo pipefail; . "$1"; eval "$2"; agy_denial_targets "$3" "$4"; '
+                  'printf "IFS=%q\\n" "${IFS-unset}"')
+        result = process_group.run(
+            ["bash", "-c", script, "bash", str(LIB), before, str(self.home), str(self.log)],
+            stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=15, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        return result.stdout.splitlines()
+
+    def test_two_conversations_are_both_read_whatever_the_callers_ifs(self):
+        self.write_log(CREATED, CREATED.replace(ID, OTHER))
+        for conversation, command in ((ID, "git log 1"), (OTHER, "git log 2")):
+            logs = self.home / "brain" / conversation / ".system_generated/logs"
+            logs.mkdir(parents=True)
+            (logs / "transcript_full.jsonl").write_text(json.dumps(
+                {"status": "ERROR", "error": f'permission check failed for command "{command}": user denied'}) + "\n")
+        for before, after in self.CALLER_IFS:
+            with self.subTest(before=before):
+                self.assertEqual(self.targets_under(before),
+                                 ["command(git log 1)", "command(git log 2)", f"IFS={after}"])
+
+    def test_two_conversations_are_counted_as_two_whatever_the_callers_ifs(self):
+        # Counted as one, the soft-denying fallback would name "git status".
+        self.write_log(CREATED, CREATED.replace(ID, OTHER), soft("RunCommand", 10))
+        self.assertEqual(self.targets(self.NEVER_DENIED), [])
+        for before, after in self.CALLER_IFS:
+            with self.subTest(before=before):
+                self.assertEqual(self.targets_under(before), [f"IFS={after}"])
+
     def test_a_confirmation_line_decides_over_soft_denying_lines(self):
         self.write_log(CREATED, soft("RunCommand", 9), confirmation(ID, 10), confirmation(OTHER, 8),
                        confirmation(ID, 3, approved="true"))

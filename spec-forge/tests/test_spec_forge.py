@@ -624,6 +624,30 @@ class LintTest(SpecForgeCase):
         self.report("- 없음", "- __OPEN_QUESTION__")
         self.assertEqual(self.rules(), {"P2"})
 
+    def test_sourced_lint_reads_every_draft_whatever_the_callers_ifs(self):
+        # bin/spec-forge restores IFS itself, so only a direct call shows this
+        # (#458). The placeholder is there because the loop that looks for them
+        # finds nothing, without an error, when the file list is one word.
+        self.report("- 없음", "- __OPEN_QUESTION__")
+        script = ('SPEC_FORGE_ROOT="$1"; for lib in common plugin-deps lint; do . "$1/lib/$lib.sh"; done; '
+                  'eval "$3"; sf_lint --run "$2"; rc=$?; printf "IFS=%q\\n" "${IFS-unset}"; exit "$rc"')
+
+        def lint_under(before):
+            (self.run_dir / "lint.json").unlink(missing_ok=True)
+            result = subprocess.run(["/bin/bash", "-uc", script, "_", str(PLUGIN), str(self.run_dir), before],
+                                    cwd=self.tmp, env=self.env, capture_output=True, text=True, timeout=60)
+            *lines, ifs = result.stdout.splitlines()
+            report = json.loads((self.run_dir / "lint.json").read_text())
+            return (result.returncode, lines, result.stderr, report["files"], report["violations"]), ifs
+
+        expected, _ = lint_under(":")
+        self.assertEqual(expected[0], 5, expected)
+        self.assertEqual({v["rule"] for v in expected[4]}, {"P2"})
+        self.assertEqual(sorted(expected[3]), sorted(DRAFTS))
+        for before, after in (("IFS=", "''"), ("IFS=:", ":")):
+            with self.subTest(before=before):
+                self.assertEqual(lint_under(before), (expected, f"IFS={after}"))
+
     def test_not_a_run_directory(self):
         (self.run_dir / "run.json").unlink()
         self.assertEqual(self.lint().returncode, 2)
