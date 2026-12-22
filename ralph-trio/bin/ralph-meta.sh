@@ -19,6 +19,16 @@
 #   --base-ref REF                git ref to compare against (default: HEAD's
 #                                 first commit before SINCE; falls back to HEAD~10)
 #
+# Exit status:
+#   0  reached the end, and no requested backlog update failed; also --help.
+#      Without --rewrite-backlog this does not say that the reviewer answered.
+#   1  the last line could not be printed (stderr closed), and not 3
+#   2  usage or setup error; no audit was made
+#   3  reached the end, but --rewrite-backlog failed: PATH is not an existing
+#      regular file, there was no review text, the review or its retry items
+#      could not be read, or a write to PATH failed. Some items may have been
+#      written.
+#
 # Prerequisites: dev-trio plugin (ask-reviewer.sh via DEV_TRIO_BIN, PATH or `claude plugin list`).
 
 set -uo pipefail
@@ -46,15 +56,19 @@ REWRITE_BACKLOG=""
 BASE_REF=""
 REVIEWER_MODEL_OPT=""
 
-usage() { sed -n '2,22p' "$0" >&2; }
+usage() { sed -n '2,32p' "$0" >&2; }
+
+needs_value() { echo "$1 needs a value" >&2; exit 2; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --since)            SINCE="$2"; shift 2 ;;
+    --since)            [ "$#" -ge 2 ] || needs_value "$1"; SINCE="$2"; shift 2 ;;
     --since-latest-run) SINCE_LATEST=1; shift ;;
-    --variant)          VARIANT="$2"; shift 2 ;;
-    --rewrite-backlog)  REWRITE_BACKLOG="$2"; shift 2 ;;
-    --base-ref)         BASE_REF="$2"; shift 2 ;;
+    --variant)          [ "$#" -ge 2 ] || needs_value "$1"; VARIANT="$2"; shift 2 ;;
+    --rewrite-backlog)
+      [ -n "${2:-}" ] || { echo "--rewrite-backlog needs a path" >&2; exit 2; }
+      REWRITE_BACKLOG="$2"; shift 2 ;;
+    --base-ref)         [ "$#" -ge 2 ] || needs_value "$1"; BASE_REF="$2"; shift 2 ;;
     --reviewer-model)   [ "$#" -ge 2 ] || exit 2; REVIEWER_MODEL_OPT="$2"; shift 2 ;;
     -h|--help)          usage; exit 0 ;;
     *)                  echo "unknown arg: $1" >&2; usage; exit 2 ;;
@@ -145,6 +159,11 @@ done < <(
     # stdout sidecars duplicate content already present in the stage log.
     [[ "$f" == *.stdout.log ]] && continue
     [ -f "$f" ] || continue
+    # An earlier run in the same second left a brief under the same name.
+    # Reading it while writing it can grow it until the disk is full: uutils
+    # tail follows its own output. (No apostrophe in this block: bash 3.2 reads
+    # one as a quote inside a process substitution, even in a comment.)
+    [ "$f" != "$META_LOG" ] || continue
     # mtime in epoch seconds, portable across BSD (-f) and GNU (-c).
     # GNU stat -f can emit filesystem data before failing on %m. Discard
     # that output before trying the GNU file-mtime form.
@@ -277,10 +296,11 @@ DEV_CODEX_FINAL=$(awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /
 rm -f "$CODEX_STDERR"
 
 RESPONSE_BODY=""
+REVIEW_READ_FAILED=0
 if [ -n "$DEV_CODEX_FINAL" ] && [ -s "$DEV_CODEX_FINAL" ]; then
-  RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL")
+  RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL") || REVIEW_READ_FAILED=1
 elif [ -n "$DEV_CODEX_LOG" ] && [ -f "$DEV_CODEX_LOG" ]; then
-  RESPONSE_BODY=$(awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null)
+  RESPONSE_BODY=$(awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
 fi
 
 {
@@ -307,33 +327,58 @@ fi
 ralph_log "audit MD: $AUDIT_MD"
 
 # Optional: rewrite backlog
+BACKLOG_FAILED=0
 if [ -n "$REWRITE_BACKLOG" ]; then
   if [ ! -f "$REWRITE_BACKLOG" ]; then
     echo "warning: --rewrite-backlog target does not exist: $REWRITE_BACKLOG" >&2
+    BACKLOG_FAILED=1
+  elif [ "$REVIEW_READ_FAILED" -ne 0 ] || [ -z "$RESPONSE_BODY" ]; then
+    # Without the whole review, "no retry items" is not known. An empty body
+    # covers every cause: no answer, or an answer this script did not find.
+    ralph_log "no complete review to read; no retry items appended"
+    BACKLOG_FAILED=1
   else
     ralph_log "appending retry items to $REWRITE_BACKLOG"
-    # Pull the "## Retry-with-context" section from the audit
-    RETRIES=$(awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag' "$AUDIT_MD" 2>/dev/null | grep -E '^- ' || true)
-    if [ -z "$RETRIES" ]; then
+    # Pull the "## Retry-with-context" items from the review in memory: the
+    # audit file may be truncated, and awk reads a path like `a=b/x` as an
+    # assignment.
+    if ! RETRIES=$(printf '%s\n' "$RESPONSE_BODY" \
+      | awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
+      ralph_log "  failed to extract the retry items"
+      BACKLOG_FAILED=1
+    elif [ -z "$RETRIES" ]; then
       ralph_log "  no retry-with-context items found in audit"
     else
-      printf '\n## meta-audit retries (added %s by ralph-meta)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$REWRITE_BACKLOG"
+      if ! printf '\n## meta-audit retries (added %s by ralph-meta)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$REWRITE_BACKLOG"; then
+        ralph_log "  failed to write the section header"
+        BACKLOG_FAILED=1
+      fi
       # Count each item as it is written: RETRIES is model-written text, which
-      # echo can cut short (xpg_echo stops at `\c`).
+      # echo can cut short (xpg_echo stops at `\c`). Split it without a
+      # here-string, whose temp file can fail and end the loop early.
       appended=0 failed=0
-      while IFS= read -r line; do
+      rest="$RETRIES"$'\n'
+      while [ -n "$rest" ]; do
+        line="${rest%%$'\n'*}"
+        rest="${rest#*$'\n'}"
         text="${line#- }"
         if append_to_backlog "$REWRITE_BACKLOG" "$text"; then
           appended=$((appended + 1))
         else
           failed=$((failed + 1))
         fi
-      done <<< "$RETRIES"
+      done
       ralph_log "  appended $appended items"
-      [ "$failed" -eq 0 ] || ralph_log "  failed to append $failed items"
+      if [ "$failed" -ne 0 ]; then
+        ralph_log "  failed to append $failed items"
+        BACKLOG_FAILED=1
+      fi
     fi
   fi
 fi
 
 echo "audit:    $AUDIT_MD" >&2
 echo "summary:  $META_LOG" >&2
+RC=$?
+[ "$BACKLOG_FAILED" -eq 0 ] || RC=3
+exit "$RC"

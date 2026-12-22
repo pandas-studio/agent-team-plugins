@@ -286,6 +286,14 @@ ralph-meta.sh --since "2 hours ago" --rewrite-backlog BACKLOG.md
 
 Inspects ralph commits + log manifests since the cutoff, calls `ask-reviewer.sh` once with a focused audit brief, and writes a categorised audit Markdown to `$PWD/.ralph-trio/log/<team>/ralph-meta-<TS>.md`.
 
+| Exit | Meaning |
+| :--- | :--- |
+| `0` | The script reached its end and no requested backlog update failed. Without `--rewrite-backlog` this does not say that the reviewer answered: read the audit. |
+| `2` | Usage or setup error, including an option without its value. No audit was made. |
+| `3` | The script reached its end, but `--rewrite-backlog` failed: the target is not an existing regular file, there was no review text, the review or its retry items could not be read, or a write to the target failed. |
+
+On exit 3 the audit path is still printed, and some items may already be in the backlog. Copy the missing ones from the audit's `## Retry-with-context` section, or from the `final:` file named in `ralph-meta-<TS>-codex.log` if the audit file itself is incomplete: running the command again makes a new audit and appends a new section, which can repeat items. Before ralph-trio 0.5.43 a failed update returned 0; a job that treats every nonzero status as "the audit failed" should now handle 3 on its own. `--help` also returns 0, and a run whose last line cannot be printed, for example with stderr closed, returns 1 unless the backlog update failed.
+
 ## Workspace artifacts
 
 Logs and state both land in `$PWD/.ralph-trio/` (override with `RALPH_TRIO_WORKSPACE=/path/elsewhere`). Add this to your `.gitignore`:
