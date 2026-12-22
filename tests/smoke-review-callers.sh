@@ -10,6 +10,8 @@ unset DEV_TRIO_BIN DEBATE_CONDUCTOR_BIN
 umask 022
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+# shellcheck source=tests/git-isolation.sh
+. "$ROOT/tests/git-isolation.sh"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # agy's home is pinned: the argv an agy role gets must not depend on whether
 # this machine has agy installed (#103).
