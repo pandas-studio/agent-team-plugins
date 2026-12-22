@@ -740,6 +740,10 @@ EOF_NOTE
 # three-dot range with no merge base returns 3. Line 2 is the label for the
 # prompt: the first accepted spelling, as the focus wrote it.
 dev_trio_extract_git_range() {
+  # The loops below split on the default IFS, whatever the caller's is (#458).
+  # Where the declaration fails (a readonly IFS), the caller's stays in effect;
+  # `|| :` keeps that from ending a set -e caller.
+  local IFS=$' \t\n' 2>/dev/null || :
   local focus="$1"
   local repo="${2:-.}"
   local token left right op candidate left_rc right_rc left_oid right_oid

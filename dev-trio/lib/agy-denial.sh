@@ -99,6 +99,10 @@ _agy_denial_steps() {
 # characters are shown escaped (\n, \t, \u001b), not removed: the target is
 # text the model wrote, and deleting them would name a different command.
 agy_denial_targets() {
+  # The loops below split on the default IFS, whatever the caller's is (#458).
+  # Where the declaration fails (a readonly IFS), the caller's stays in effect;
+  # `|| :` keeps that from ending a set -e caller.
+  local IFS=$' \t\n' 2>/dev/null || :
   local home="$1" log="$2" id transcript steps convs conv_count=0
   convs="$(agy_denial_conversations "$log")"
   for id in $convs; do conv_count=$((conv_count + 1)); done

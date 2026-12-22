@@ -299,6 +299,10 @@ sf_lint() {
 
 # sf_lint_run RUN SPEC_TRIO_ROOT WORK — the checks proper.
 sf_lint_run() {
+  # The loops below split on the default IFS, whatever the caller's is (#458).
+  # Where the declaration fails (a readonly IFS), the caller's stays in effect;
+  # `|| :` keeps that from ending a set -e caller.
+  local IFS=$' \t\n' 2>/dev/null || :
   local run="$1" spec_trio_root="$2" work="$3" f missing=0 in="$3/in"
   : > "$work/violations.tsv" || return "$SF_RC_IO"
   mkdir -- "$in" || return "$SF_RC_IO"
