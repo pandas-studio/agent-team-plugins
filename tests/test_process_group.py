@@ -80,6 +80,24 @@ def killpg_references():
     return found
 
 
+# The same for the Python in tests/**/*.sh heredocs, as `os.killpg` occurrences per file. A
+# count says nothing about order: before raising one, check that the new call cannot run
+# after its child was reaped (#466).
+SHELL_KILLPG_ALLOWED = {
+    # The interrupt under test, sent before the wait.
+    "smoke-hardening/40-workers.sh": 1,
+    # The signal under test, and four failure cleanups of a child not yet reaped.
+    "smoke-hardening/60-viewer.sh": 5,
+}
+
+
+def shell_killpg_references():
+    """{file: count} of `os.killpg` in tests/**/*.sh."""
+    counts = {str(path.relative_to(TESTS)): path.read_text().count("os.killpg")
+              for path in sorted(TESTS.rglob("*.sh"))}
+    return {name: count for name, count in counts.items() if count}
+
+
 # Every `subprocess.run` with a `timeout=` keyword in tests/**/*.py, by (file, enclosing
 # function). A timed call goes through process_group.run, which kills the whole group on a
 # timeout; subprocess.run kills only the direct child (#453). `exited()`'s `ps` starts
@@ -319,6 +337,42 @@ class ProcessGroupTests(unittest.TestCase):
                 self.assert_beat_stopped()
                 self.assertTrue(process_group.exited(proc))
 
+    def test_wait_exited_leaves_the_leader_unreaped_for_the_group_kill(self):
+        # wait() here would reap the leader, and kill() would then spare the heartbeat.
+        for branch, context in EXITED_BRANCHES:
+            with self.subTest(branch), context():
+                self.beat.unlink(missing_ok=True)
+                proc = self.start(HEARTBEAT + "sleep 0.5\nexit 3\n", leader_waits=False)
+                self.await_beat()
+                process_group.wait_exited(proc, timeout=10)
+                # Looked at once, so a wait that returned early fails here.
+                self.assertTrue(process_group.exited(proc))
+                self.assertIsNone(proc.returncode)
+                process_group.kill(proc)
+                self.assertEqual(proc.returncode, 3)
+                self.assert_beat_stopped()
+                process_group.wait_exited(proc, timeout=0)  # already reaped: returns at once
+
+    def test_wait_exited_kills_the_whole_group_on_a_timeout(self):
+        for branch, context in EXITED_BRANCHES:
+            with self.subTest(branch), context():
+                self.beat.unlink(missing_ok=True)
+                proc = self.start(HEARTBEAT)
+                self.await_beat()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    process_group.wait_exited(proc, timeout=1)
+                self.assertEqual(proc.returncode, -signal.SIGKILL)
+                self.assert_beat_stopped()
+
+    def test_wait_exited_kills_the_whole_group_on_an_interrupt(self):
+        proc = self.start(HEARTBEAT)
+        self.await_beat()
+        with mock.patch.object(process_group, "exited", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                process_group.wait_exited(proc, timeout=10)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+        self.assert_beat_stopped()
+
     def test_exited_raises_when_ps_does_not_answer(self):
         proc = self.start("sleep 30\n")
         answers = {
@@ -336,6 +390,7 @@ class ProcessGroupTests(unittest.TestCase):
 
     def test_test_modules_end_their_children_through_process_group(self):
         self.assertEqual(killpg_references(), KILLPG_ALLOWED)
+        self.assertEqual(shell_killpg_references(), SHELL_KILLPG_ALLOWED)
 
     def test_timed_calls_go_through_process_group_run(self):
         self.assertEqual(timed_run_references(), TIMED_RUN_ALLOWED)
