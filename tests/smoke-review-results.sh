@@ -440,6 +440,13 @@ INVOKE_ENV=(
 # INVOKE_ARGS are wrapper options for every invoke (empty unless a section sets
 # them, e.g. --summary).
 INVOKE_ARGS=()
+# What a review says about its reviewer's CLI and the PM host: the fixtures run
+# codex under the default PM host, claude, and the agy ones run agy
+# (dev_trio_independence in dev-trio/lib/host.sh).
+INDEPENDENT_CODEX='.independence == {basis: "pm-host", model_family: "codex", independent: true}'
+INDEPENDENT_AGY='.independence == {basis: "pm-host", model_family: "agy", independent: true}'
+# same_independence SUMMARY RUN_JSON EXPECTED — both documents hold the object.
+same_independence() { json_is "$1" "$3" && json_is "$2" "$3"; }
 invoke() {
   env "${INVOKE_ENV[@]}" "$@" "$ROOT/dev-trio/bin/ask-reviewer.sh" \
     ${INVOKE_ARGS[@]+"${INVOKE_ARGS[@]}"} 'fixture review'
@@ -609,6 +616,7 @@ for separator in '. ' ': '; do
   fixture "OUT-OF-SCOPE${separator}violates spec"
   run_review 0 DEV_TRIO_REVIEW_PROFILE=spec
   check 'spec wrapper verdict preserved' json_is "$MANIFEST" '.verdict=="OUT-OF-SCOPE"'
+  check 'a spec-profile review records its independence' json_is "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
   dashboard
   check 'spec dashboard reports contract verdict' grep -Fq "OUT-OF-SCOPE${separator}violates spec" "$TMP/dashboard.out"
 done
@@ -617,6 +625,11 @@ RECEIPT=$(review_receipt_create "$TMP/caller.log")
 run_review 0 DEV_TRIO_REVIEW_RECEIPT="$RECEIPT"
 review_result_from_receipt "$RECEIPT" 0 > "$TMP/receipt-result.json"
 check 'receipt identifies exact wrapper result' json_is "$TMP/receipt-result.json" ".result_path==\"$RESULT\" and .final_path==\"$FINAL\" and .verdict==\"SHIP\""
+# Independence is in run.json (and the summary) only.
+check 'an ordinary review records its independence in run.json' json_is "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
+for artifact in "$RECEIPT" "$RESULT" "$MANIFEST"; do
+  check "independence is not added to ${artifact##*.}" json_is "$artifact" '[.. | objects | has("independence")] | any | not'
+done
 check 'receipt cannot override failed wrapper rc' no_receipt_result "$RECEIPT" 2
 EMPTY_RECEIPT=$(review_receipt_create "$TMP/caller.log")
 check 'fresh empty receipt cannot reuse previous result' no_receipt_result "$EMPTY_RECEIPT" 0
@@ -1273,6 +1286,8 @@ PARENT_RUN_TMP="$MANIFEST_TMP"
 fixture 'SHIP — nested metadata'
 run_review 0 MANIFEST_PARENT_TMP="$PARENT_RUN_TMP"
 check 'nested dispatch still publishes run metadata' json_is "${LOG%.log}.run.json" '.nested==true'
+check 'nested dispatch records its independence' json_is "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
+check 'nested dispatch adds no independence to the parent manifest' json_is "$PARENT_RUN_TMP" '[.. | objects | has("independence")] | any | not'
 check 'nested dispatch emits no child manifest' test ! -e "$MANIFEST"
 manifest_finalize
 
@@ -2097,6 +2112,8 @@ check 'a summarized denial is one document' \
   eval '[ "$(wc -l < "$TMP/wrapper.out" | tr -d " ")" = 1 ] && jq -e -s "length == 1" "$TMP/wrapper.out" >/dev/null'
 check 'a summarized denial has no final text' json_is "$TMP/wrapper.out" \
   '.exit_code==3 and .model=="agy" and .result.status=="permission-denied" and .final_text==null and .final_truncated==false and .error==null'
+check 'a summarized denial and its run.json record the independence' \
+  same_independence "$TMP/wrapper.out" "${LOG%.log}.run.json" "$INDEPENDENT_AGY"
 check 'a summarized denial still names the denial on stderr' \
   grep -Fxq '[ask-reviewer] agy denied: command(lsof -p $$ || pwd)' "$TMP/wrapper.err"
 # #352: the denial replacement is written under a name of its own, never
@@ -2381,9 +2398,18 @@ check 'a summary of an ok review has its fixed fields' json_is "$TMP/wrapper.out
   '.summary_version==1 and .exit_code==0 and .result.status=="ok" and .result.verdict=="SHIP" and .final_truncated==false and .error==null'
 check 'a summarized run still writes the artifact line' grep -Fq "(log: $LOG, final: $FINAL, result: $RESULT, rc=0)" "$TMP/wrapper.err"
 check 'a summarized run still publishes its completion' json_is "${LOG%.log}.run.json" '.completion.reason=="ok" and .completion.exit_code==0'
+check 'a summary and its run.json record the independence' \
+  same_independence "$TMP/wrapper.out" "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
+# The review skills and pm.md pick the summary line by this prefix, so the new
+# member comes last.
+check 'a summary still starts with its version' test "$(head -c 21 "$TMP/wrapper.out")" = '{"summary_version":1,'
+check 'independence is the last member of a summary' json_is "$TMP/wrapper.out" \
+  'keys_unsorted == ["summary_version","exit_code","model","paths","result","final_text","final_truncated","error","independence"]'
 
 printf 'Just prose, with no Verdict heading.\n' > "$TMP/review.md"
 run_review 3
+check 'a summary of a parse failure and its run.json record the independence' \
+  same_independence "$TMP/wrapper.out" "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
 check 'a summary of a parse failure is one document' one_document "$TMP/wrapper.out"
 check 'a summary of a parse failure carries the result and no final text' json_is "$TMP/wrapper.out" \
   '.exit_code==3 and .result.status=="parse-failed" and .final_text==null and .final_truncated==false and .error==null'
@@ -2396,6 +2422,8 @@ for model_rc in 7 2 4; do
   check "a summary after the model exited $model_rc reports the invocation failure" json_is "$TMP/wrapper.out" \
     ".exit_code==$model_rc and .result.status==\"invocation-failed\" and .result.invocation_rc==$model_rc and .final_text==null and .error==null"
   check "a summary after the model exited $model_rc carries the published result" same_result "$TMP/wrapper.out" "$RESULT"
+  check "a summary after the model exited $model_rc and its run.json record the independence" \
+    same_independence "$TMP/wrapper.out" "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
 done
 
 # A result that cannot be published: no result, and the step that failed.
@@ -2409,6 +2437,8 @@ check 'a summarized result-write failure is one document' one_document "$TMP/wra
 check 'a summarized result-write failure names the step and no result' json_is "$TMP/wrapper.out" \
   ".exit_code==2 and .result==null and .final_text==null and .final_truncated==false and .error==\"result-write-failed: publish receipt\" and .paths=={log: \"$LOG\", final: \"$FINAL\", result: null}"
 check 'a summarized result-write failure still says so on stderr' grep -q 'result write failed: publish receipt' "$TMP/wrapper.err"
+check 'a summarized result-write failure and its run.json record the independence' \
+  same_independence "$TMP/wrapper.out" "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
 
 # A final past 64 KiB is not inlined, and the summary says so. The bound is
 # inclusive: 65536 bytes are inlined, one more is not.
@@ -2441,7 +2471,7 @@ run_review 0
 check 'a summary with control characters is still one document' one_document "$TMP/wrapper.out"
 check 'a summary with control characters keeps the final byte for byte' same_final_text "$TMP/wrapper.out" "$FINAL"
 check 'a field-shaped line in the final does not become a field' json_is "$TMP/wrapper.out" \
-  '.exit_code==0 and (keys == ["error","exit_code","final_text","final_truncated","model","paths","result","summary_version"])'
+  '.exit_code==0 and (keys == ["error","exit_code","final_text","final_truncated","independence","model","paths","result","summary_version"])'
 
 # final_text is jq's reading of the final: a byte that is not UTF-8 arrives as
 # U+FFFD, and the file keeps the byte.
@@ -2500,6 +2530,7 @@ fixed_summary() {
     | cmp -s - "$TMP/wrapper.out"
 }
 check 'an unrenderable summary is the fixed document, byte for byte' fixed_summary
+check 'the run of an unrenderable summary still records its independence' json_is "${LOG%.log}.run.json" "$INDEPENDENT_CODEX"
 check 'an unrenderable summary leaves the result published' json_is "$RESULT" '.status=="ok" and .verdict=="SHIP"'
 
 # An ok result whose final stopped being a regular file after it was parsed —

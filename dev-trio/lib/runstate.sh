@@ -29,6 +29,15 @@
 #     model,            # resolved model id from the registry
 #     pm_host,          # claude | codex
 #     nested,           # true when dispatched under MANIFEST_PARENT_TMP
+#     independence: { basis, model_family, independent },
+#                       # review runs only: whether the reviewer's CLI is
+#                       # another one than the PM host (dev_trio_independence
+#                       # in lib/host.sh works it out). basis is "pm-host";
+#                       # model_family is a string or null; independent is
+#                       # true, false, or null when the family is. Documents
+#                       # written before this field existed, and research
+#                       # runs, have no independence key: that is "not
+#                       # recorded", which is not the same as null.
 #     log_path,         # absolute
 #     final_path,       # absolute, or null
 #     final_source,     # "native" | "stdout" | "none"
@@ -182,10 +191,29 @@ _runstate_input() {
   esac
 }
 
+# What independence=<json> must be: one document, an object with exactly these
+# three members, and a family and a verdict that are both null or both set.
+# Slurped, so a second document after a valid one is refused, as in
+# runstate_read. The stored object is rebuilt from the checked members.
+_RUNSTATE_INDEPENDENCE_FILTER='
+    select(length == 1)
+    | .[0]
+    | select(type == "object")
+    | select(keys == ["basis", "independent", "model_family"])
+    | select(.basis == "pm-host")
+    | select(.model_family == null or ((.model_family | type) == "string" and .model_family != ""))
+    | select(.independent == null or (.independent | type) == "boolean")
+    | select((.model_family == null) == (.independent == null))
+    | {basis, model_family, independent}
+  '
+
 # runstate_begin <log_path> key=value ...
 #   Recognised keys: channel wrapper variant team run_stem started_display pid
 #                    role model pm_host nested log_path final_path final_source
-#                    result_path
+#                    result_path independence
+#   independence=<json> is the one line dev_trio_independence prints. Without
+#   it the document has no independence key; a value of another shape is
+#   refused with rc 2.
 #   Inputs are passed as repeated input=<kind>:<value> / inputpath=<kind>:<path>
 #   so a caller can record the focus/query text and referenced files, or as
 #   inputdigest=<kind>:<text> to record only the text's byte count and sha256
@@ -200,6 +228,10 @@ runstate_begin() {
   local channel="" wrapper="" variant="" team="" run_stem="" started_display=""
   local pid="" role="" model="" pm_host="" nested="false"
   local final_path="" final_source="none" result_path=""
+  # A readonly variable of the caller's with either name fails the declaration.
+  # Unguarded, its value would be recorded, or the assignment below would end
+  # the wrapper.
+  local independence="" has_independence=0 || return 1
   local inputs_lines="" element
   local arg k v kind rest
   for arg in "$@"; do
@@ -220,6 +252,7 @@ runstate_begin() {
       final_path)      final_path="$v" ;;
       final_source)    final_source="$v" ;;
       result_path)     result_path="$v" ;;
+      independence)    independence="$v"; has_independence=1 ;;
       input|inputpath|inputdigest)
         kind="${v%%:*}"
         rest="${v#*:}"
@@ -230,10 +263,19 @@ runstate_begin() {
       *) echo "runstate_begin: unknown key '$k'" >&2; return 2 ;;
     esac
   done
+  if [ "$has_independence" = 1 ]; then
+    independence=$(jq -sc "$_RUNSTATE_INDEPENDENCE_FILTER" 2>/dev/null <<<"$independence") \
+      && [ -n "$independence" ] || {
+      echo "runstate_begin: independence must be the object dev_trio_independence prints" >&2
+      return 2
+    }
+  fi
   local doc
   # The elements are slurped from stdin into the inputs array, so no input
-  # travels as an argument here either (#118).
-  doc=$(printf '%s' "$inputs_lines" | jq -s \
+  # travels as an argument here either (#118). The independence object, when
+  # there is one, follows them as the last document.
+  doc=$(printf '%s%s' "$inputs_lines" "$independence" | jq -s \
+    --arg has_independence "$has_independence" \
     --argjson schema_version "$RUNSTATE_SCHEMA_VERSION" \
     --arg channel "$channel" \
     --arg wrapper "$wrapper" \
@@ -251,7 +293,9 @@ runstate_begin() {
     --arg final_path "$final_path" \
     --arg final_source "$final_source" \
     --arg result_path "$result_path" \
-    '{
+    '( if $has_independence == "1" then {inputs: .[:-1], independence: .[-1]}
+       else {inputs: .} end ) as $in
+     | {
        schema_version: $schema_version,
        channel: $channel,
        wrapper: $wrapper,
@@ -264,12 +308,15 @@ runstate_begin() {
        role: $role,
        model: $model,
        pm_host: $pm_host,
-       nested: ( $nested == "true" ),
+       nested: ( $nested == "true" )
+     }
+     + ( if $has_independence == "1" then {independence: $in.independence} else {} end )
+     + {
        log_path: $log_path,
        final_path:  ( if $final_path  == "" then null else $final_path  end ),
        final_source: $final_source,
        result_path: ( if $result_path == "" then null else $result_path end ),
-       inputs: .,
+       inputs: $in.inputs,
        completion: null
      }') || {
     echo "runstate_begin: could not build run metadata for $log_path" >&2

@@ -334,6 +334,10 @@ class RecordTests(LedgerCase):
                 call = wrapper.run_cli("ask-reviewer.sh", "--summary", "fixture review", **env)
                 self.assertEqual(call.stdout.count("\n"), 1, call.stderr)
                 summary = json.loads(call.stdout)
+                # The member the wrapper adds after the ones `record` reads
+                # does not keep a summary from being recorded.
+                self.assertEqual(summary["independence"], {
+                    "basis": "pm-host", "model_family": "codex", "independent": True})
                 result_dir = Path(summary["paths"]["result"]).parent
                 published = json.loads(Path(summary["paths"]["result"]).read_text())
                 recorded = self.cmd(
