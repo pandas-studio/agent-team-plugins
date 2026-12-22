@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -4897,6 +4898,29 @@ exit 0
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, f"{a}..{b}\n{label}\n")
+
+    def test_extract_git_range_splits_the_focus_whatever_the_callers_ifs(self):
+        # Six mentions of one range: more than the four-probe budget, so they
+        # also show that a repeated spelling is still recognized (#458).
+        self._commit_two()
+        a, b = self._rev("HEAD~1"), self._rev("HEAD")
+        script = ('set -euo pipefail; . "$P/lib/host.sh"; eval "$3"; dev_trio_extract_git_range "$1" "$2"; '
+                  'printf "IFS=%q\\n" "${IFS-unset}"')
+        focuses = {
+            "six mentions": "review " + "HEAD~1..HEAD and\t" * 5 + "then\nHEAD~1..HEAD once more",
+            "tabs only": "review\tHEAD~1..HEAD\tnow",
+            "newlines only": "review\nHEAD~1..HEAD\nnow",
+        }
+        states = ((r"IFS=$' \t\n'", r"$' \t\n'"), ("unset IFS", "unset"), (r"IFS=$' \t\n'; readonly IFS", r"$' \t\n'"),
+                  ("IFS=", "''"), ("IFS=:", ":"))
+        for (name, focus), (before, after) in itertools.product(focuses.items(), states):
+            with self.subTest(name, before=before):
+                result = process_group.run(
+                    ["/bin/bash", "-c", script, "_", focus, str(self.workspace), before],
+                    text=True, capture_output=True, timeout=30, env=self.env | {"P": str(self.plugin)},
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(result.stdout, f"{a}..{b}\nHEAD~1..HEAD\nIFS={after}\n")
 
     def test_agy_reviewer_consecutive_runs_exclude_dev_trio_logs(self):
         self._init_git_workspace()
