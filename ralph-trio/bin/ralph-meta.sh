@@ -20,12 +20,14 @@
 #                                 first commit before SINCE; falls back to HEAD~10)
 #
 # Exit status:
-#   0  reached the end, and no requested backlog update failed (this does not
-#      say that the reviewer answered)
+#   0  reached the end, and no requested backlog update failed; also --help.
+#      Without --rewrite-backlog this does not say that the reviewer answered.
+#   1  the last line could not be printed (stderr closed), and not 3
 #   2  usage or setup error; no audit was made
 #   3  reached the end, but --rewrite-backlog failed: PATH is not an existing
-#      regular file, the review or its retry items could not be read, or a
-#      write to it failed. Some items may have been written.
+#      regular file, there was no review text, the review or its retry items
+#      could not be read, or a write to PATH failed. Some items may have been
+#      written.
 #
 # Prerequisites: dev-trio plugin (ask-reviewer.sh via DEV_TRIO_BIN, PATH or `claude plugin list`).
 
@@ -54,7 +56,7 @@ REWRITE_BACKLOG=""
 BASE_REF=""
 REVIEWER_MODEL_OPT=""
 
-usage() { sed -n '2,30p' "$0" >&2; }
+usage() { sed -n '2,32p' "$0" >&2; }
 
 needs_value() { echo "$1 needs a value" >&2; exit 2; }
 
@@ -325,9 +327,10 @@ if [ -n "$REWRITE_BACKLOG" ]; then
   if [ ! -f "$REWRITE_BACKLOG" ]; then
     echo "warning: --rewrite-backlog target does not exist: $REWRITE_BACKLOG" >&2
     BACKLOG_FAILED=1
-  elif [ "$REVIEW_READ_FAILED" -ne 0 ]; then
-    # What was read may be cut short, so "no items" would not be known.
-    ralph_log "failed to read the review; no retry items appended"
+  elif [ "$REVIEW_READ_FAILED" -ne 0 ] || [ -z "$RESPONSE_BODY" ]; then
+    # Without the whole review, "no retry items" is not known. An empty body
+    # covers every cause: no answer, or an answer this script did not find.
+    ralph_log "no complete review to read; no retry items appended"
     BACKLOG_FAILED=1
   else
     ralph_log "appending retry items to $REWRITE_BACKLOG"

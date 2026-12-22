@@ -272,22 +272,22 @@ assert_meta_backlog_failed "$TMP/meta-awk.err"
 assert_ok grep -q '  failed to extract the retry items$' "$TMP/meta-awk.err"
 assert_eq "$(wc -c < "$TMP/meta-backlog-awk.md" | tr -d ' ')" "0"
 
-# Reading the review fails: that is not "no items" either. First its final file,
-# then the log, which is read when the final is empty.
+# Reading the review fails partway, after a retry item: nothing is appended. First
+# its final file, then the log, which is read when there is no final.
 assert_meta_review_unread() { # <backlog> <stderr file>
   assert_meta_backlog_failed "$2"
-  assert_ok grep -q 'failed to read the review; no retry items appended$' "$2"
+  assert_ok grep -q 'no complete review to read; no retry items appended$' "$2"
   assert_eq "$(wc -c < "$1" | tr -d ' ')" "0"
 }
 mkdir -p "$TMP/meta-read"
 cat > "$TMP/meta-read/cat" <<CAT
 #!/usr/bin/env bash
-case "\${1:-}" in *meta-retry.final.md) head -n 3 "\$1"; exit 1 ;; esac
+case "\${1:-}" in *meta-retry.final.md) head -n 5 "\$1"; exit 1 ;; esac
 exec "$(command -v cat)" "\$@"
 CAT
 cat > "$TMP/meta-read/awk" <<AWK
 #!/usr/bin/env bash
-case "\$1" in *'=== RESPONSE ==='*) exit 2 ;; esac
+case "\$1" in *'=== RESPONSE ==='*) printf '## Retry-with-context\n- cut short\n'; exit 2 ;; esac
 exec "$(command -v awk)" "\$@"
 AWK
 chmod +x "$TMP/meta-read/cat" "$TMP/meta-read/awk"
@@ -341,6 +341,12 @@ run_meta_rewrite "$TMP/meta-backlog-none.md" "$TMP/meta-none.err"
 assert_eq "$META_RC" "0"
 assert_ok grep -q 'no retry-with-context items found' "$TMP/meta-none.err"
 assert_eq "$(cat "$TMP/meta-backlog-none.md")" "- [ ] pending"
+
+# A reviewer that fails without an answer: an empty review is not "no items".
+printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/meta-bin/ask-reviewer.sh"
+: > "$TMP/meta-backlog-noanswer.md"
+run_meta_rewrite "$TMP/meta-backlog-noanswer.md" "$TMP/meta-noanswer.err"
+assert_meta_review_unread "$TMP/meta-backlog-noanswer.md" "$TMP/meta-noanswer.err"
 
 # --help prints the whole header, and stops at it.
 "$ROOT/ralph-trio/bin/ralph-meta.sh" --help 2>"$TMP/meta-help.err"
