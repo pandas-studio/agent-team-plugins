@@ -56,15 +56,17 @@ REVIEWER_MODEL_OPT=""
 
 usage() { sed -n '2,30p' "$0" >&2; }
 
+needs_value() { echo "$1 needs a value" >&2; exit 2; }
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --since)            SINCE="$2"; shift 2 ;;
+    --since)            [ "$#" -ge 2 ] || needs_value "$1"; SINCE="$2"; shift 2 ;;
     --since-latest-run) SINCE_LATEST=1; shift ;;
-    --variant)          VARIANT="$2"; shift 2 ;;
+    --variant)          [ "$#" -ge 2 ] || needs_value "$1"; VARIANT="$2"; shift 2 ;;
     --rewrite-backlog)
       [ -n "${2:-}" ] || { echo "--rewrite-backlog needs a path" >&2; exit 2; }
       REWRITE_BACKLOG="$2"; shift 2 ;;
-    --base-ref)         BASE_REF="$2"; shift 2 ;;
+    --base-ref)         [ "$#" -ge 2 ] || needs_value "$1"; BASE_REF="$2"; shift 2 ;;
     --reviewer-model)   [ "$#" -ge 2 ] || exit 2; REVIEWER_MODEL_OPT="$2"; shift 2 ;;
     -h|--help)          usage; exit 0 ;;
     *)                  echo "unknown arg: $1" >&2; usage; exit 2 ;;

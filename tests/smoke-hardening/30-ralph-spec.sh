@@ -279,6 +279,14 @@ assert_eq "$META_RC" "0"
 assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-assign.md")" "3"
 rm -rf "${DRV:?}/batch=one"
 
+# An option without its value is a usage error, not bash's "unbound variable" (1).
+for opt in --since --variant --base-ref; do
+  META_RC=0
+  (cd "$DRV" && "$ROOT/ralph-trio/bin/ralph-meta.sh" "$opt" >/dev/null 2>"$TMP/meta-opt.err" </dev/null) || META_RC=$?
+  assert_eq "$META_RC" "2"
+  assert_eq "$(cat "$TMP/meta-opt.err")" "$opt needs a value"
+done
+
 # An empty or missing path is refused before the reviewer runs.
 run_meta_rewrite "" "$TMP/meta-empty.err"
 assert_eq "$META_RC" "2"
@@ -301,11 +309,11 @@ printf '## Verdict\nall good\n\n## Retry-with-context\n' > "$TMP/meta-retry.fina
 run_meta_rewrite "$TMP/meta-backlog-absent.md" "$TMP/meta-absent.err"
 assert_meta_backlog_failed "$TMP/meta-absent.err"
 assert_eq "$(test -e "$TMP/meta-backlog-absent.md" && echo yes || echo no)" "no"
-: > "$TMP/meta-backlog-none.md"
+printf -- '- [ ] pending\n' > "$TMP/meta-backlog-none.md"
 run_meta_rewrite "$TMP/meta-backlog-none.md" "$TMP/meta-none.err"
 assert_eq "$META_RC" "0"
 assert_ok grep -q 'no retry-with-context items found' "$TMP/meta-none.err"
-assert_eq "$(wc -c < "$TMP/meta-backlog-none.md" | tr -d ' ')" "0"
+assert_eq "$(cat "$TMP/meta-backlog-none.md")" "- [ ] pending"
 
 # --help prints the whole header, and stops at it.
 "$ROOT/ralph-trio/bin/ralph-meta.sh" --help 2>"$TMP/meta-help.err"
