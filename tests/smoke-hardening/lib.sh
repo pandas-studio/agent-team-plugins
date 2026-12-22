@@ -33,7 +33,10 @@ assert_eq() {
   PASS=$((PASS + 1))
 }
 
-# Fixture repos must not pick up the contributor's git setup (signing, hooks).
+# Fixture repos must not pick up the contributor's git setup (signing, hooks),
+# nor may their commits go to a repository an exported GIT_DIR names (#477).
+# shellcheck source=tests/git-isolation.sh
+. "$ROOT/tests/git-isolation.sh"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 TMP="$(mktemp -d)"

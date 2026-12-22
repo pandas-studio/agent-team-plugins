@@ -176,9 +176,12 @@ debate_receipt_field() {
 # is unwrapped only when the whole answer has that shape — the rule
 # dev-trio/lib/review-result.sh applies. Nothing printed means no verdict: the
 # caller decides what that is (debate.sh: not converged; ralph-debate: UNKNOWN).
+# LC_ALL=C: the transcript is read as bytes, so a byte that is not UTF-8 cannot
+# fail awk and the caller's locale cannot change the verdict (#304). Only ASCII
+# whitespace is whitespace.
 debate_critic_verdict() {
   [ -f "$1" ] || return 0
-  awk '
+  LC_ALL=C awk '
     # Length of the run of character ch that s starts with.
     function run_of(s, ch,    n) { n = 0; while (substr(s, n + 1, 1) == ch) n++; return n }
     function read_line(line, candidate, ch, n) {

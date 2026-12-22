@@ -65,10 +65,12 @@ SET_LINE = re.compile(r"^set -(e?uo pipefail|u)$")
 
 def bin_scripts():
     # Tracked files only: a local tool or a virtualenv under some */bin/ is
-    # not ours, and the refusal test runs every file found here.
+    # not ours, and the refusal test runs every file found here. An inherited
+    # GIT_DIR or GIT_INDEX_FILE would list another repository's files (#477).
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     try:
         listed = process_group.run(
-            ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*/bin/*"],
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--", "*/bin/*"], env=env,
             capture_output=True, check=True, timeout=30).stdout.decode().split("\0")
     except (OSError, subprocess.SubprocessError) as error:
         raise unittest.SkipTest(f"no git file list to discover */bin/ from: {error}")

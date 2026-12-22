@@ -768,7 +768,8 @@ while :; do
   CODE_RC=0
   ALLOWED_JOINED=""
   if [ -n "$ALLOWED_PATHS_LIST" ]; then
-    ALLOWED_JOINED="$(printf '%s' "$ALLOWED_PATHS_LIST" | tr '\n' ',' | sed 's/,$//')"
+    # LC_ALL=C: a path may hold a byte that is not UTF-8 (#304).
+    ALLOWED_JOINED="$(printf '%s' "$ALLOWED_PATHS_LIST" | LC_ALL=C tr '\n' ',' | LC_ALL=C sed 's/,$//')"
   fi
   if [ "$PLAN_FAILED" = "1" ]; then
     # Planner CLI exited non-zero in Stage 1; no plan to feed the coder.

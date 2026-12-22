@@ -13,6 +13,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import process_group
+from utf8_locale import utf8_locale
 
 if __package__:
     from .test_debate_views import ViewFixture
@@ -318,6 +319,50 @@ os.execv({real!r},[{real!r},*sys.argv[1:]])
         self.assertFalse(os.WIFSIGNALED(status), f'viewer died of signal {os.WTERMSIG(status)}')
         self.assertEqual(os.WEXITSTATUS(status), expected)
         self.assertEqual(viewer['left'], [], 'processes the viewer left in its group')
+
+    def test_a_non_utf8_byte_does_not_stop_the_viewer(self):
+        # #304: under a UTF-8 locale macOS awk failed on the byte and the follower stopped.
+        # Each verdict comes after the byte. Separate streams: a plain line ends the
+        # Kimi envelope until the next header.
+        header = b'\x1e<!-- debate-round: 2 crit m id=1.1 -->\n'
+        for name, answer, verdict in (
+                ('plain', b'caf\xe9 holds.\nVerdict: STRENGTHEN\n', b'Verdict: STRENGTHEN'),
+                ('kimi', b'\xe2\x80\xa2 caf\xe9 holds.\n  Verdict: STRENGTHEN\n', b'  Verdict: STRENGTHEN')):
+            with self.subTest(answer=name):
+                team = 'viewer-bytes-' + name
+                log_base = self.root / 'logs'
+                debate = log_base / team / 'debate-one'
+                debate.mkdir(parents=True)
+                (debate / 'stream-crit.log').write_bytes(header + answer)
+                (log_base / team / 'latest-debate.json').write_text(json.dumps(dict(
+                    v=1, sequence=1, debate_dir=str(debate))))
+                shown = self.root / (team + '.out')
+                expected = b'\x1b[1;32m' + verdict + b'\x1b[0m\n'
+                environment = self.env | dict(TMUX='', TMUX_PANE='', AGENT_TEAM=team,
+                                              DEBATE_LOG_DIR=str(log_base), LC_ALL=utf8_locale())
+                with shown.open('wb') as output:
+                    viewer = subprocess.Popen(
+                        ['/bin/bash', str(self.plugin / 'bin/tail-role.sh'), 'crit'], cwd=self.workspace,
+                        env=environment, stdin=subprocess.DEVNULL, stdout=output,
+                        stderr=subprocess.STDOUT, start_new_session=True)
+
+                def wait_for(text):
+                    deadline = time.monotonic() + 15
+                    while (text not in shown.read_bytes() and time.monotonic() < deadline
+                           and not process_group.exited(viewer)):
+                        time.sleep(0.05)
+                    self.assertIn(text, shown.read_bytes())
+
+                try:
+                    wait_for(expected)
+                    # Still following: a line written after the verdict arrives too.
+                    with (debate / 'stream-crit.log').open('ab') as stream:
+                        stream.write(b'AFTER-THE-VERDICT\n')
+                    wait_for(b'AFTER-THE-VERDICT\n')
+                finally:
+                    process_group.kill(viewer)
+                self.assertIn(b'caf\xe9 holds.\n', shown.read_bytes())
+                self.assertNotIn(b'stream follower stopped', shown.read_bytes())
 
     def test_signal_during_the_key_wait_still_finishes_a_slow_cleanup(self):
         # Every bash must exit with the signal's status after a complete cleanup. What this

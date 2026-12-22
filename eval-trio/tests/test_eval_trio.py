@@ -369,11 +369,13 @@ class EvalTrioTests(unittest.TestCase):
         self.assertFalse((output / "report.json").exists())
 
     def git(self, repo, *args):
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        # An inherited GIT_DIR or GIT_CONFIG would redirect these commands to the
+        # repository or config file it names (#477).
+        inherited = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        env = dict(inherited, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                    GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
                    GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.com")
-        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-                    "DEV_TRIO_PM_HOST", "EVAL_TRIO_CHALLENGER_MODEL", "EVAL_TRIO_JUDGE_MODEL",
+        for key in ("DEV_TRIO_PM_HOST", "EVAL_TRIO_CHALLENGER_MODEL", "EVAL_TRIO_JUDGE_MODEL",
                     "DEV_TRIO_REVIEWER_MODEL", "REVIEWER_ROLE_FILE"):
             env.pop(key, None)
         return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,

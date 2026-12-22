@@ -9,7 +9,9 @@ import unittest
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_isolation
 import process_group
+from utf8_locale import utf8_locale
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "ralph-trio/lib/stage-result.sh"
@@ -27,13 +29,13 @@ jq -cn --argjson rc "$rc" --arg cli "$STAGE_CLI_RC" --arg evidence "$STAGE_EVIDE
 
 class StageResultTests(unittest.TestCase):
     def setUp(self):
+        git_isolation.isolate(self)
         self.tmp = tempfile.TemporaryDirectory(prefix="stage-results-")
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name) / "repo with spaces"
         self.repo.mkdir()
         # Isolate XDG ignore rules for this repository and nested clone fixtures.
-        self.env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-                        XDG_CONFIG_HOME=str(Path(self.tmp.name) / "xdg"))
+        self.env = dict(os.environ, XDG_CONFIG_HOME=str(Path(self.tmp.name) / "xdg"))
         self.git("init", "-q")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Fixture")
@@ -261,6 +263,21 @@ class StageResultTests(unittest.TestCase):
         self.assertEqual((self.repo / ".harness/second-seen").read_text(), "")
 
 
+def assert_same_in_both_locales(test, lib, call, data, expected):
+    """CALL, with LIB sourced and DATA in the file "$2", prints EXPECTED with rc 0 under
+    a UTF-8 locale and under C. rc 0: a failed awk also prints nothing (#304)."""
+    with tempfile.TemporaryDirectory(prefix="answer-bytes-") as tmp:
+        answer = Path(tmp) / "answer.md"
+        answer.write_bytes(data)
+        for name in (utf8_locale(), "C"):
+            with test.subTest(locale=name, data=data):
+                result = process_group.run(
+                    ["bash", "-o", "pipefail", "-c", '. "$1"; ' + call + '; echo "rc=$?"',
+                     "test", str(lib), str(answer)],
+                    env=os.environ | {"LC_ALL": name}, capture_output=True, timeout=15)
+                test.assertEqual(result.stdout, expected + b"rc=0\n", result.stderr)
+
+
 class NeedSectionTests(unittest.TestCase):
     """stage_need_section reads the NEED RESEARCH request a role ends with."""
 
@@ -317,6 +334,40 @@ class NeedSectionTests(unittest.TestCase):
                                     "test", str(LIB)], input="## NEED RESEARCH\n- stdin\n",
                                    capture_output=True, text=True, timeout=15)
         self.assertEqual(result.stdout, "rc=0\n")
+
+    def assert_section_bytes(self, data, expected):
+        assert_same_in_both_locales(self, LIB, 'stage_need_section "$2" "NEED RESEARCH"', data, expected)
+
+    def test_a_non_utf8_byte_does_not_hide_the_request(self):
+        self.assert_section_bytes(b"## Notes\ncaf\xe9\n## NEED RESEARCH\n- Which version?\n", b"- Which version?\n")
+        self.assert_section_bytes(b"## NEED RESEARCH\n- caf\xe9 version?\n", b"- caf\xe9 version?\n")
+        self.assert_section_bytes(b"\xe2\x80\xa2 caf\xe9\n\n  ## NEED RESEARCH\n  - q\n", b"- q\n")
+
+    def test_only_ascii_whitespace_is_whitespace(self):
+        nbsp = b"\xc2\xa0"
+        self.assert_section_bytes(b"## NEED RESEARCH\n- None." + nbsp + b"\n", b"- None." + nbsp + b"\n")
+        self.assert_section_bytes("## NEED RESEARCH\n- 없음.\n".encode(), b"")
+        # U+00A0 after the run: the fence stays open. Before the heading it hides the
+        # request; inside the section it takes in what follows.
+        self.assert_section_bytes(b"~~~\n~~~" + nbsp + b"\n## NEED RESEARCH\n- q\n~~~\n", b"")
+        body = b"- q\n~~~\n~~~" + nbsp + b"\n## NEED CONTEXT\n- `git log`\n"
+        self.assert_section_bytes(b"## NEED RESEARCH\n" + body, body)
+
+
+class AllowedPathsTests(unittest.TestCase):
+    """spec-trio's parse_allowed_paths reads the planner answer before the request does (#304)."""
+
+    LIB = ROOT / "spec-trio/lib/spec-helpers.sh"
+
+    def assert_paths(self, data, expected):
+        assert_same_in_both_locales(self, self.LIB, 'parse_allowed_paths "$2"', data, expected)
+
+    def test_a_non_utf8_byte_does_not_hide_the_allowlist(self):
+        self.assert_paths(b"caf\xe9 plan\n<allowed-paths>\nfile.txt\n</allowed-paths>\n", b"file.txt\n")
+        self.assert_paths(b"<allowed-paths>caf\xe9.txt,file.txt</allowed-paths>\n", b"caf\xe9.txt\nfile.txt\n")
+
+    def test_only_ascii_whitespace_separates_paths(self):
+        self.assert_paths(b"<allowed-paths>src/\xc2\xa0a.txt b.txt</allowed-paths>\n", b"src/\xc2\xa0a.txt\nb.txt\n")
 
 
 if __name__ == "__main__":

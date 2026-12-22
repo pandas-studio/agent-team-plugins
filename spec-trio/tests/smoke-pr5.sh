@@ -24,6 +24,13 @@ unset DEV_TRIO_REVIEWER_MODEL DEV_TRIO_RESEARCHER_MODEL REVIEWER_CLI RESEARCHER_
 # agy's home is pinned to a directory that does not exist, as in
 # tests/smoke-hardening/lib.sh, so a stray agy run never writes a log there (#103).
 export DEV_TRIO_AGY_HOME=/nonexistent/spec-trio-test-agy-home
+# Fixture commits must not go to a repository an exported GIT_DIR names (#477).
+# A copy of tests/git-isolation.sh, which an installed plugin does not have;
+# tests/test_git_isolation.py keeps the two the same.
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
+  GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE \
+  GIT_COMMON_DIR || exit 1
 # Fixture repos must not pick up the contributor's git setup (signing, hooks).
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # Fixtures make their directories with the process umask. Under 002 they would

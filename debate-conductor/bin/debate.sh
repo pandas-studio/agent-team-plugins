@@ -995,8 +995,10 @@ fi
 # \x1e (ASCII record separator) marks stream headers written by this script.
 # It is deleted from model output below, so model text cannot forge a header.
 RS_BYTE="$(printf '\036')"
+# LC_ALL=C: answers are filtered as bytes. Under a UTF-8 locale macOS sed fails
+# on a byte that is not UTF-8, which ended the debate (#304).
 strip_stream_controls() {
-  "${SED_STREAM[@]}" -e "s/$RS_BYTE//g"
+  LC_ALL=C "${SED_STREAM[@]}" -e "s/$RS_BYTE//g"
 }
 
 if [ -n "$CONTINUE_FROM" ]; then
