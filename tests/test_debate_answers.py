@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jq_shim import SHELLS
 import process_group
+from utf8_locale import utf8_locale
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "debate-conductor"
@@ -404,6 +406,30 @@ class DebateAnswerTests(unittest.TestCase):
         rows = [json.loads(line) for line in (debate / "index.jsonl").read_text().splitlines()]
         self.assertEqual([(r["round"], r["rc"]) for r in rows if r["t"] == "end"], [(1, 143)])
 
+    def test_answers_with_a_non_utf8_byte_converge_under_a_utf8_locale(self):
+        # #304: macOS sed and awk fail on the byte under a UTF-8 locale. The sed that
+        # filters every answer came first, so the debate ended with rc 1.
+        answer = b"## Critique\ncaf\xe9 holds.\n\nVerdict: STRENGTHEN\n"
+        source = self.root / "answer.md"
+        source.write_bytes(answer)
+        stub = self.root / "byte cli"
+        stub.write_text(f"#!/bin/sh\ncat >/dev/null\ncat {shlex.quote(str(source))}\n")
+        stub.chmod(0o755)
+        self.config.write_text(json.dumps({"models": {
+            name: {"command": str(stub), "args": ["{prompt}"]} for name in ("bytes-gen", "bytes-crit")}}))
+        result = process_group.run(
+            ["/bin/bash", str(PLUGIN / "bin/debate.sh"), "--generator", "bytes-gen", "--critic", "bytes-crit",
+             "--until-converged", "-n", "4", "topic"], cwd=self.root,
+            env=self.env | {"LC_ALL": utf8_locale()}, stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Converged at round 2", result.stdout)
+        debate = (self.logs() / "latest-debate").resolve()
+        rounds = sorted(debate.glob("round-*.md"))
+        self.assertEqual(len(rounds), 2, rounds)
+        for path in rounds:
+            self.assertEqual(path.read_bytes().split(b"\n", 1)[1], answer)
+
 
 class CriticVerdictTests(unittest.TestCase):
     """debate_critic_verdict: the one reader of a critic transcript's verdict."""
@@ -450,6 +476,30 @@ class CriticVerdictTests(unittest.TestCase):
                 "To resume this session: kimi -r 0123abcd-4567\n")
         self.assertEqual(self.verdict(text), "STRENGTHEN")
         self.assertEqual(self.verdict("<!-- debate-round: 2 crit kimi -->\n• Verdict: OVERTURN\n"), "OVERTURN")
+
+    def assert_verdict_bytes(self, data, expected):
+        """The same output and rc 0 under a UTF-8 locale and C (#304)."""
+        with tempfile.TemporaryDirectory(prefix="critic-verdict-") as tmp:
+            path = Path(tmp) / "round-2-crit.md"
+            path.write_bytes(data)
+            for name in (utf8_locale(), "C"):
+                with self.subTest(locale=name, data=data):
+                    result = process_group.run(
+                        ["bash", "-c", '. "$1"; debate_critic_verdict "$2"; echo "rc=$?"',
+                         "test", str(self.LIB), str(path)],
+                        env=os.environ | {"LC_ALL": name}, capture_output=True, timeout=15)
+                    self.assertEqual(result.stdout, expected + b"rc=0\n", result.stderr)
+
+    def test_a_non_utf8_byte_does_not_hide_the_verdict(self):
+        self.assert_verdict_bytes(b"The caf\xe9 argument holds.\nVerdict: STRENGTHEN\n", b"STRENGTHEN\n")
+        self.assert_verdict_bytes(b"\xe2\x80\xa2 caf\xe9\n\n\xe2\x80\xa2 Verdict: OVERTURN\n", b"OVERTURN\n")
+
+    def test_only_ascii_whitespace_is_whitespace(self):
+        nbsp = b"\xc2\xa0"
+        self.assert_verdict_bytes(b"x\nVerdict: STRENGTHEN" + nbsp + b"\n", b"")
+        self.assert_verdict_bytes(b"Verdict: OVERTURN\nVerdict: STRENGTHEN" + nbsp + b"\n", b"OVERTURN\n")
+        # U+00A0 after the run: the fence stays open, so the verdict in it is an example.
+        self.assert_verdict_bytes(b"~~~\n~~~" + nbsp + b"\nVerdict: STRENGTHEN\n~~~\n", b"")
 
     def test_missing_or_empty_file(self):
         self.assertEqual(self.verdict(""), "")

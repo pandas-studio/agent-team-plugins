@@ -279,9 +279,11 @@ while true; do
   #     copied into the stream, or one quoted by a model) are dropped
   #   - colors `Verdict: STRENGTHEN|RECONSIDER|OVERTURN` lines (critic only)
   #   - fflush() after every line keeps streaming visible
+  # LC_ALL=C: the stream is read as bytes; macOS awk under a UTF-8 locale stops at
+  # a byte that is not UTF-8 (#304). [[:space:]] is ASCII whitespace.
   PIPE_STARTING=1
   tail -n +1 -F "$STREAM" 2>/dev/null \
-    | "${AWK_STREAM[@]}" \
+    | LC_ALL=C "${AWK_STREAM[@]}" \
           -v ROLE_COLOR="$ROLE_COLOR" \
           -v RESET="$RESET" \
           -v GREEN="$GREEN" \

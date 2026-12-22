@@ -34,8 +34,13 @@ prompt=""
 printf '%s\n' "$prompt" >> "${REVIEW_TEST_STDIN_SEEN:-/dev/null}"
 case "$prompt" in
   '# Role: Ralph Planner'*|'# Role: Spec-driven Planner'*)
-    echo '<allowed-paths>file.txt</allowed-paths>'
-    [ "${REVIEW_TEST_CASE:-}" != plan-research ] || printf '## NEED RESEARCH\n- planner question\n'
+    if [ "${REVIEW_TEST_CASE:-}" = plan-research ]; then
+      # Bytes that are not UTF-8, first of all before the allowlist (#304).
+      printf 'caf\351 plan\n<allowed-paths>caf\351.txt,file.txt</allowed-paths>\n'
+      printf '## NEED RESEARCH\n- planner question\n- caf\351 question\n'
+    else
+      echo '<allowed-paths>file.txt</allowed-paths>'
+    fi
     # An empty marker requests nothing; it must not start a research round.
     [ "${REVIEW_TEST_CASE:-}" != plan-research-none ] || printf '## NEED RESEARCH (only if applicable)\n- None.\n' ;;
   *)
@@ -86,7 +91,8 @@ case "$REVIEW_TEST_CASE:$count" in
   discuss*:*) printf '## Verdict\nDISCUSS — needs facts the loop cannot fetch\n## NEED CONTEXT\n- `gh pr view 9 --json headRefOid`\n' > "$final" ;;
   review-research-none:*) printf '## Verdict\nSHIP — nothing to look up\n## NEED RESEARCH\n- None.\n' > "$final" ;;
   retry-discuss:2) printf '## Verdict\nDISCUSS — the retry needs a human\n' > "$final" ;;
-  retry:1|retry-discuss:1|research-denied:1) printf '## Verdict\nNEEDS-FIX — need evidence\n## NEED RESEARCH\n- verify the API\n## NEED CONTEXT\n- `gh pr view 9 --json headRefOid`\n' > "$final" ;;
+  # REVIEW_TEST_PROSE: a line before the request, holding a byte that is not UTF-8 (#304).
+  retry:1|retry-discuss:1|research-denied:1) printf '## Verdict\nNEEDS-FIX — need evidence\n%s## NEED RESEARCH\n- verify the API\n## NEED CONTEXT\n- `gh pr view 9 --json headRefOid`\n' "${REVIEW_TEST_PROSE:-}" > "$final" ;;
   *) printf '## Verdict\nSHIP — canonical result\n## What I checked\nVerdict: NEEDS-FIX\n' > "$final" ;;
 esac
 if [ "$REVIEW_TEST_CASE" = failed ]; then
@@ -103,6 +109,21 @@ chmod +x "$TMP/worker" "$TMP/researcher" "$TMP/reviewer"
 # Drivers get research-shaped stdin: a reader that falls back to stdin (e.g. awk
 # given an empty path after a failed review) would dispatch it as research.
 printf '## NEED RESEARCH\n- leaked from caller stdin\n' > "$TMP/stdin-research.md"
+
+# #304: these answers hold a byte that is not UTF-8, which macOS awk, sed and tr
+# fail on under a UTF-8 locale. None found is a failure, not a skip.
+if [ "$(uname -s)" = Darwin ]; then
+  utf8_candidates=en_US.UTF-8
+else
+  utf8_candidates='en_US.UTF-8 C.UTF-8'
+fi
+UTF8_LOCALE=""
+for candidate in $utf8_candidates; do
+  if [ "$(LC_ALL="$candidate" locale charmap 2>/dev/null)" = UTF-8 ]; then UTF8_LOCALE="$candidate"; break; fi
+done
+: > "$TMP/driver.out"
+check 'a UTF-8 locale to test under' test -n "$UTF8_LOCALE"
+
 for plugin in ralph-trio spec-trio; do
   for scenario in disagree malformed retarget failed retry research-denied plan-research plan-research-none review-research-none discuss discuss-worktree discuss-research retry-discuss; do
     case_root="$TMP/$plugin-$scenario"
@@ -129,13 +150,18 @@ for plugin in ralph-trio spec-trio; do
     # its NEED RESEARCH block can start a retry that replaces the verdict.
     case "$scenario" in retarget|failed|retry|retry-discuss|discuss-research|research-denied|plan-research*|review-research-none) ;; *) args+=(--no-research) ;; esac
     [ "$scenario" != discuss-worktree ] || args+=(--worktree)
+    driver_env=(AGENT_TEAM=caller)
+    case "$scenario" in
+      retry) driver_env+=(LC_ALL="$UTF8_LOCALE" REVIEW_TEST_PROSE=$'caf\351\n') ;;
+      plan-research) driver_env+=(LC_ALL="$UTF8_LOCALE") ;;
+    esac
     driver_rc=0
     (
       cd "$repo"
       env -u REVIEWER_CLI -u REVIEWER_ROLE_FILE -u MANIFEST_PARENT_TMP \
         -u DEV_TRIO_REVIEW_PROFILE -u DEV_TRIO_REVIEW_RECEIPT \
         -u PLANNER_CLI -u CODER_CLI -u RESEARCHER_CLI \
-        PATH="$ROOT/dev-trio/bin:$PATH" AGENT_TEAM=caller TMUX='' \
+        PATH="$ROOT/dev-trio/bin:$PATH" "${driver_env[@]}" TMUX='' \
         AGENT_TEAM_MODELS_CONFIG="$TMP/no-models.json" \
         DEV_TRIO_REVIEWER_MODEL=codex DEV_TRIO_RESEARCHER_MODEL=agy \
         CLAUDE_CLI="$TMP/worker" CODEX_CLI="$TMP/reviewer" AGY_CLI="$TMP/researcher" \
@@ -191,6 +217,14 @@ for plugin in ralph-trio spec-trio; do
     elif [ "$scenario" = plan-research ]; then
       check "$plugin planner research request runs once" test "$(wc -l < "$case_root/research" | tr -d ' ')" -eq 1
       check "$plugin planner research question dispatched" grep -q 'planner question' "$case_root/research.prompts"
+      check "$plugin planner question keeps its non-UTF-8 byte" \
+        env LC_ALL=C grep -Fq -e $'- caf\351 question' "$case_root/research.prompts"
+      if [ "$plugin" = spec-trio ]; then
+        # jq stores the byte as U+FFFD; the path after it must not be cut off.
+        check "$plugin coder manifest names every allowed path" \
+          json_is "$(ls "$state/log/caller"/"$plugin"-*-code.manifest.json)" \
+          '[.inputs[]|select(.kind=="allowed-paths").value]==["caf\ufffd.txt,file.txt"]'
+      fi
       check "$plugin coder gets the planner research answer" grep -q 'fixture research evidence' "$case_root/coder-prompts"
       check "$plugin planner wrapper status line is not research" sh -c '! grep -q "^(log: " "$1"' _ "$case_root/coder-prompts"
       check "$plugin coder manifest names the planner research answer" \

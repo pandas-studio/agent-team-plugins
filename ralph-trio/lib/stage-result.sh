@@ -217,10 +217,13 @@ stage_record_result() {
 # envelope is unwrapped only when the whole answer has that shape, the rule
 # dev-trio's review-result.sh applies to the same answers. A missing or empty
 # path prints nothing and never falls back to reading stdin.
+# LC_ALL=C: the answer is read as bytes, so a byte that is not UTF-8 cannot fail
+# awk and the caller's locale cannot change the request (#304). Only ASCII
+# whitespace is whitespace.
 stage_need_section() {
   local f="$1" heading="$2"
   [ -n "$f" ] && [ -f "$f" ] || return 0
-  awk -v heading="$heading" '
+  LC_ALL=C awk -v heading="$heading" '
     # Length of the run of character ch that s starts with.
     function run_of(s, ch,    n) { n = 0; while (substr(s, n + 1, 1) == ch) n++; return n }
     function emit(line, candidate, ch, n) {
