@@ -201,6 +201,9 @@ run_meta_rewrite() { # <backlog> <stderr file> [VAR=value]...; sets META_RC
   local backlog="$1" err="$2"
   shift 2
   META_RC=0
+  # Audit names have one-second resolution: an earlier case's file must not pass
+  # for this one's.
+  rm -f "$TMP"/meta-ws/log/smoke/ralph-meta-*.md
   # A caller's exported BASHOPTS is dropped: only a case that names one runs under it.
   (cd "$DRV" && env -u BASHOPTS PATH="$TMP/meta-bin:$PATH" AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/meta-ws" \
     BASH_ENV= "$@" "$ROOT/ralph-trio/bin/ralph-meta.sh" --since "1 hour ago" --rewrite-backlog "$backlog" \
