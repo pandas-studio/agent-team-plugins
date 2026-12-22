@@ -213,13 +213,21 @@ assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-xpg.err")
 assert_eq "$(grep -c 'failed to append' "$TMP/meta-xpg.err" || :)" "0"
 assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-xpg.md")" "3"
 assert_eq "$(grep -m1 '^- \[ \] ' "$TMP/meta-backlog-xpg.md")" '- [ ] fix C:\cache path — add context'
+# #436: exit 3 says the audit ran but --rewrite-backlog failed. The audit path is
+# still printed.
+assert_meta_backlog_failed() { # <stderr file>
+  local audit
+  assert_eq "$META_RC" "3"
+  audit=$(sed -n 's/^audit:    //p' "$1")
+  assert_ok test -f "$audit"
+}
+
 # A backlog it cannot write: nothing is counted as appended, and the failures are named.
 if [ "$(id -u)" != 0 ]; then
   : > "$TMP/meta-backlog-ro.md"
   chmod 444 "$TMP/meta-backlog-ro.md"
   run_meta_rewrite "$TMP/meta-backlog-ro.md" "$TMP/meta-ro.err"
-  # The exit status stays 0 here, as it was before #415.
-  assert_eq "$META_RC" "0"
+  assert_meta_backlog_failed "$TMP/meta-ro.err"
   assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-ro.err")" "0"
   assert_eq "$(sed -n 's/.*  failed to append \([0-9]*\) items$/\1/p' "$TMP/meta-ro.err")" "3"
   assert_eq "$(wc -c < "$TMP/meta-backlog-ro.md" | tr -d ' ')" "0"
@@ -227,6 +235,80 @@ if [ "$(id -u)" != 0 ]; then
 else
   echo "skip: #415 read-only backlog case (root writes a 0444 file)" >&2
 fi
+
+# One write fails, by a printf function from BASH_ENV: this works for root too.
+cat > "$TMP/meta-header-fails.sh" <<'SHIM'
+printf() { case "${1:-}" in '\n## meta-audit retries'*) return 1 ;; esac; builtin printf "$@"; }
+SHIM
+: > "$TMP/meta-backlog-header.md"
+run_meta_rewrite "$TMP/meta-backlog-header.md" "$TMP/meta-header.err" BASH_ENV="$TMP/meta-header-fails.sh"
+assert_meta_backlog_failed "$TMP/meta-header.err"
+assert_ok grep -q '  failed to write the section header$' "$TMP/meta-header.err"
+assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-header.md")" "3"
+cat > "$TMP/meta-item-fails.sh" <<'SHIM'
+printf() { case "${2:-}|${3:-}" in '- [ ] %s\n|second task'*) return 1 ;; esac; builtin printf "$@"; }
+SHIM
+: > "$TMP/meta-backlog-item.md"
+run_meta_rewrite "$TMP/meta-backlog-item.md" "$TMP/meta-item.err" BASH_ENV="$TMP/meta-item-fails.sh"
+assert_meta_backlog_failed "$TMP/meta-item.err"
+assert_eq "$(sed -n 's/.*  appended \([0-9]*\) items$/\1/p' "$TMP/meta-item.err")" "2"
+assert_eq "$(sed -n 's/.*  failed to append \([0-9]*\) items$/\1/p' "$TMP/meta-item.err")" "1"
+assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-item.md")" "2"
+
+# Extracting the items fails: that is not "no items".
+mkdir -p "$TMP/meta-awk"
+cat > "$TMP/meta-awk/awk" <<AWK
+#!/usr/bin/env bash
+case "\$1" in *Retry-with-context*) cat >/dev/null; exit 2 ;; esac
+exec "$(command -v awk)" "\$@"
+AWK
+chmod +x "$TMP/meta-awk/awk"
+: > "$TMP/meta-backlog-awk.md"
+run_meta_rewrite "$TMP/meta-backlog-awk.md" "$TMP/meta-awk.err" PATH="$TMP/meta-awk:$TMP/meta-bin:$PATH"
+assert_meta_backlog_failed "$TMP/meta-awk.err"
+assert_ok grep -q '  failed to extract the retry items$' "$TMP/meta-awk.err"
+assert_eq "$(wc -c < "$TMP/meta-backlog-awk.md" | tr -d ' ')" "0"
+
+# A relative workspace with a `=`: awk would read the audit's path as an assignment.
+: > "$TMP/meta-backlog-assign.md"
+run_meta_rewrite "$TMP/meta-backlog-assign.md" "$TMP/meta-assign.err" RALPH_TRIO_WORKSPACE=batch=one
+assert_eq "$META_RC" "0"
+assert_eq "$(grep -c '^- \[ \] ' "$TMP/meta-backlog-assign.md")" "3"
+rm -rf "${DRV:?}/batch=one"
+
+# An empty or missing path is refused before the reviewer runs.
+run_meta_rewrite "" "$TMP/meta-empty.err"
+assert_eq "$META_RC" "2"
+META_RC=0
+(cd "$DRV" && env PATH="$TMP/meta-bin:$PATH" AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/meta-ws" \
+  "$ROOT/ralph-trio/bin/ralph-meta.sh" --since "1 hour ago" --rewrite-backlog \
+  >/dev/null 2>"$TMP/meta-novalue.err" </dev/null) || META_RC=$?
+assert_eq "$META_RC" "2"
+for err in "$TMP/meta-empty.err" "$TMP/meta-novalue.err"; do
+  assert_ok grep -qx -e '--rewrite-backlog needs a path' "$err"
+  assert_eq "$(grep -cE 'calling ask-reviewer|^audit:' "$err" || :)" "0"
+done
+
+# A missing target fails with or without items to append, and is not created. An
+# audit without items leaves an existing target alone and is no failure.
+run_meta_rewrite "$TMP/meta-backlog-absent.md" "$TMP/meta-absent.err"
+assert_meta_backlog_failed "$TMP/meta-absent.err"
+assert_ok grep -q '^warning: --rewrite-backlog target does not exist: ' "$TMP/meta-absent.err"
+printf '## Verdict\nall good\n\n## Retry-with-context\n' > "$TMP/meta-retry.final.md"
+run_meta_rewrite "$TMP/meta-backlog-absent.md" "$TMP/meta-absent.err"
+assert_meta_backlog_failed "$TMP/meta-absent.err"
+assert_eq "$(test -e "$TMP/meta-backlog-absent.md" && echo yes || echo no)" "no"
+: > "$TMP/meta-backlog-none.md"
+run_meta_rewrite "$TMP/meta-backlog-none.md" "$TMP/meta-none.err"
+assert_eq "$META_RC" "0"
+assert_ok grep -q 'no retry-with-context items found' "$TMP/meta-none.err"
+assert_eq "$(wc -c < "$TMP/meta-backlog-none.md" | tr -d ' ')" "0"
+
+# --help prints the whole header, and stops at it.
+"$ROOT/ralph-trio/bin/ralph-meta.sh" --help 2>"$TMP/meta-help.err"
+assert_ok grep -q '^#   3  reached the end, but --rewrite-backlog failed' "$TMP/meta-help.err"
+assert_ok grep -q '^# Prerequisites: ' "$TMP/meta-help.err"
+assert_eq "$(grep -cv '^#' "$TMP/meta-help.err" || :)" "0"
 
 # stop-hook: Claude Code hands a blocking Stop hook's `reason` to Claude and
 # ignores a top-level `additionalContext`, so PROMPT.md must travel in `reason`.
