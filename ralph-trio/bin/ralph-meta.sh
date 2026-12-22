@@ -159,9 +159,10 @@ done < <(
     # stdout sidecars duplicate content already present in the stage log.
     [[ "$f" == *.stdout.log ]] && continue
     [ -f "$f" ] || continue
-    # An earlier run in the same second left a brief under this run's name.
+    # An earlier run in the same second left a brief under the same name.
     # Reading it while writing it can grow it until the disk is full: uutils
-    # tail follows its own output.
+    # tail follows its own output. (No apostrophe in this block: bash 3.2 reads
+    # one as a quote inside a process substitution, even in a comment.)
     [ "$f" != "$META_LOG" ] || continue
     # mtime in epoch seconds, portable across BSD (-f) and GNU (-c).
     # GNU stat -f can emit filesystem data before failing on %m. Discard
