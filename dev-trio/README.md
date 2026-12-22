@@ -614,6 +614,30 @@ run logs). The exit code, stderr, receipt, manifest, `*.review.json` and
   written has no such line: its paths are in the
   `[ask-reviewer] result write failed: <step> (log: …, rc=…)` line.
 
+**A writable stderr is required.** Run both wrappers with a stderr that is open
+and accepts writes: a terminal, a file, or a pipe whose reader stays until the
+wrapper exits. To drop the diagnostics, use `2>/dev/null`, never `2>&-`. Anything
+else is a known limit (#467), measured on macOS with `/bin/bash` 3.2.57, stub
+CLIs exiting 0 and 7, and the log directory still writable:
+
+- Writes to stderr fail from the start (closed, read-only, its disk full, a pipe
+  with no reader): the run ends before the model is called, with exit 1 and
+  nothing on stdout. With a reader-less pipe and SIGPIPE at its default, SIGPIPE
+  ends it instead.
+- Writes to stderr start to fail during the model call (its disk fills, or the
+  reader goes away with SIGPIPE ignored): stdout is what the same run prints with
+  a working stderr; none of the wrapper's own stderr lines were seen in it.
+  `ask-researcher.sh` exits with the code it would have had; `ask-reviewer.sh`
+  exits 1 even when it published a review. The run's `*.run.json` keeps
+  `completion: null`, so the dashboard goes on showing it as running. If the
+  reader goes away with SIGPIPE at its default, SIGPIPE ends the wrapper.
+
+The likely cause of the missing completion is a bash 3.2 behaviour: text a
+builtin could not write to stderr stays in its stdout buffer, and a later `$(…)`
+can capture it. In isolated commands bash 3.2.57 did this and bash 5 did not; the
+wrappers themselves were not measured on bash 5. No guard keeps that text off
+stdout, so do not rely on a clean stdout after a failed stderr write.
+
 **Researcher answer.** `researcher-<TS>-<PID>.final.md` holds the answer on its own,
 captured by `registry_run_answer`: the model's own last message when it defines
 `final_args`, otherwise that function's existing copy of stdout — stdout alone,
