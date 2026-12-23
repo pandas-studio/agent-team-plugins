@@ -180,12 +180,12 @@ reviews by default. See Codex as PM in
 ```bash
 git clone https://github.com/pandas-studio/agent-team-plugins.git
 cd agent-team-plugins
-for p in debate-conductor eval-trio runtime dev-trio; do   # dev-trio is experimental here
+for p in debate-conductor eval-trio runtime dev-trio; do
   agy plugin install "$PWD/$p" --scope user
 done
 ```
 
-The model reviews in eval-trio need dev-trio. For debates, see
+dev-trio is experimental here, but the model reviews in eval-trio need it. For debates, see
 [Antigravity as PM](./debate-conductor/README.md#antigravity-pm).
 
 ## Update and remove
@@ -243,15 +243,17 @@ First undo what you set up yourself, while the plugin is still there:
   then delete that file. With cron, delete the line you added. Delete the wrappers
   `~/bin/ralph-solo` and `~/bin/ralph-overnight` if you made them.
 - **Open debate views in tmux:** ask the host to run debate-conductor's
-  `team-3pane.sh --prune`. It lists the views and prints the commands that close them.
+  `team-3pane.sh --prune`. It prints a command for each view that can
+  be closed; it leaves out views that are attached or were
+  used in the last hour.
 
-Then remove the plugin:
+Then remove the plugin from the host you no longer want it in:
 
-```bash
-claude plugin uninstall dev-trio@pandas-studio   # Claude Code
-codex plugin remove dev-trio@pandas-studio       # Codex
-agy plugin uninstall dev-trio                    # Antigravity
-```
+| Host | Command |
+| :--- | :--- |
+| Claude Code | `claude plugin uninstall dev-trio@pandas-studio` |
+| Codex | `codex plugin remove dev-trio@pandas-studio` |
+| Antigravity | `agy plugin uninstall dev-trio` |
 
 To remove the marketplace too, use `claude plugin marketplace remove pandas-studio`,
 which also uninstalls its plugins, or `codex plugin marketplace remove pandas-studio`,
@@ -268,7 +270,7 @@ These files stay until you delete them. The paths are the defaults:
 | Files from a `bootstrap` skill | `PROMPT.md`, `BACKLOG.md`, `fix_plan.md` and `spec.md`, which hold your own text by now |
 | Model configuration, shared by all plugins | `~/.config/agent-team-plugins/models.json`, or [where you moved it](./docs/configuration.md#shared-model-configuration) |
 
-The model CLIs also keep their own history of each call, which these plugins do
+The model CLIs may also keep their own logs and history, which these plugins do
 not manage.
 
 ## Shared model configuration

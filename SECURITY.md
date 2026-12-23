@@ -24,10 +24,12 @@ permissions. These points are known, so they need no private report:
   ([#265](https://github.com/pandas-studio/agent-team-plugins/issues/265)).
   langgraph-conductor notices afterwards when a review changed the files under
   review, and does not accept that review.
-- The coding loops in ralph-trio and spec-trio edit and commit code. If you give
-  `ralph-solo.sh` or `spec-trio.sh` a test command, they run it as you.
+- The coding loops in ralph-trio and spec-trio edit and commit code.
+  spec-trio runs the test command you give it, with your permissions. So does
+  `ralph-solo.sh`, but only with `--worktree`; without it, no test runs.
 - The code and text that a model reads go to that model's provider.
-- Transcripts are saved in your project and can hold whatever the model read.
+- Transcripts can hold whatever the model read. By default they are saved in your
+  project; eval-trio saves them in the report folder you name.
   Each model CLI may keep its own logs and history as well.
 - A model can be misled by text in the code, web pages or pull requests it reads.
   Check its findings before you act on them.
