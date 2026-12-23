@@ -281,10 +281,14 @@ def test_an_existing_path_never_gets_an_ignore_rule(tmp_path, kind):
         target.symlink_to(other)
     if kind == "file":
         target.write_text("a file\n")
-    before = _names(tmp_path)
+
+    def tree():
+        return {str(p): os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+                for p in tmp_path.rglob("*")}
+
+    before = tree()
     assert create_ignored_directory(target) is False
-    assert _names(tmp_path) == before
-    assert not list(tmp_path.rglob(".gitignore"))
+    assert tree() == before
 
 
 def test_the_directory_never_appears_without_its_rule(tmp_path, monkeypatch):
@@ -307,14 +311,16 @@ def test_the_directory_never_appears_without_its_rule(tmp_path, monkeypatch):
     assert _names(tmp_path) == ["state"]
 
 
-@pytest.mark.parametrize("step", ["publish", "rename"])
-def test_a_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch, step):
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
+@pytest.mark.parametrize("step, code", [("publish", errno.ENOSPC), ("rename", errno.ENOSPC),
+                                        ("publish", errno.EEXIST)])
+def test_a_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch, step, code):
+    """Only a rename collision means that another process made the directory."""
+    def fail(*args, **kwargs):
+        raise OSError(code, "injected")
 
-    monkeypatch.setattr(*((artifacts, "_publish") if step == "publish" else (os, "rename")), full)
-    with pytest.raises(OSError, match="No space left"):
-        create_ignored_directory(tmp_path / "state")
+    with monkeypatch.context() as patch:
+        patch.setattr(*((artifacts, "_publish") if step == "publish" else (os, "rename")), fail)
+        with pytest.raises(OSError, match="injected"):
+            create_ignored_directory(tmp_path / "state")
     assert _names(tmp_path) == []
-    monkeypatch.undo()
     assert create_ignored_directory(tmp_path / "state") is True

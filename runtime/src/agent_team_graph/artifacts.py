@@ -9,7 +9,7 @@ import os
 import stat
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -119,26 +119,26 @@ def create_ignored_directory(path: Path) -> bool:
     temporary = f".agent-team-{uuid.uuid4().hex}.tmp"
     with directory_fd(path.parent) as parent:
         os.mkdir(temporary, dir_fd=parent)
+        fd = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        published = False
         try:
-            fd = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            if not _publish(fd, ".gitignore", b"*\n"):
+                raise FileExistsError(f"{temporary}/.gitignore")
             try:
-                _publish(fd, ".gitignore", b"*\n")
-            finally:
-                os.close(fd)
-            os.rename(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
-        except BaseException as exc:
-            for remove, name in ((os.unlink, f"{temporary}/.gitignore"), (os.rmdir, temporary)):
-                try:
-                    remove(name, dir_fd=parent)
-                except OSError as cleanup:
-                    if cleanup.errno != errno.ENOENT:
-                        exc.add_note(f"cleanup also failed: {cleanup}")
-            if isinstance(exc, OSError) and exc.errno in (errno.EEXIST, errno.ENOTEMPTY,
-                                                          errno.ENOTDIR):
-                return False  # another process created the path first
-            raise
+                os.rename(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+                published = True
+            except OSError as exc:
+                # Another process created the path first.
+                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR):
+                    raise
+        finally:
+            if not published:
+                with suppress(FileNotFoundError):
+                    os.unlink(".gitignore", dir_fd=fd)
+                os.rmdir(temporary, dir_fd=parent)
+            os.close(fd)
         os.fsync(parent)
-    return True
+    return published
 
 
 @dataclass(frozen=True)

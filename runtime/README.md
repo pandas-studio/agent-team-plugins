@@ -4,11 +4,11 @@
 
 **Runs one task from plan to review, and stops for your approval.**
 
-You give it a task, a spec and a test command. Four coding CLIs then work in
-turn: one plans, one researches, one writes the code, and another one reviews
-it. Your tests run before the review. Every step is saved, so a run that stops
-can be resumed, and nothing counts as approved until you approve that exact
-change. It never commits, pushes or merges.
+You give it a task, a spec and a test command. Coding CLIs then take turns: one
+plans, one researches, one writes the code, and a different one reviews it. Your
+tests run before the review. Every step is saved, so a run that stops can be
+resumed, and nothing counts as approved until you approve that exact change. The
+plugin itself never commits, pushes or merges.
 
 This plugin is a preview: commands and saved formats can still change.
 
@@ -50,8 +50,8 @@ part of it planning. A larger task takes longer.
   research and Codex (`codex`) for review. To use other models, see
   [Choose the models](#choose-the-models).
 
-A run makes at least four model calls. They use your own quota or API credit,
-and the code they read goes to those providers.
+A run that succeeds at the first attempt makes four model calls. They use your
+own quota or API credit, and the code they read goes to those providers.
 
 ## Install
 
@@ -76,7 +76,7 @@ There is no Codex version of this plugin. Codex can still fill any of the roles.
 1. Start in a Git repository with at least one commit and **no uncommitted
    changes**. Use a branch or a worktree: the coder edits your files.
 2. Make sure `.gitignore` covers what your tests create, such as `__pycache__/`.
-   Any other new file outside the paths you allow stops the run.
+   Any other new file outside the paths you allow fails the scope check.
 3. Write the spec, for example `SPEC.md`, and commit it.
 4. Start your host there and describe the run:
 
@@ -103,10 +103,13 @@ RUNTIME=/path/to/agent-team-plugins/runtime
   --project-id='demo' --workspace='.' --spec='SPEC.md' \
   --task='implement the first vertical slice' \
   --test-command='pytest -q' \
-  --allow-path='src' --allow-path='tests'
+  --allow-path='src' --allow-path='tests' \
+  --thread-id='demo-1'
 ```
 
-The output is JSON. Keep its `thread_id`, because the other commands need it:
+The output is JSON, printed when the run stops. The other commands need the
+thread id. Choose your own, as here, because a run that is killed cannot print
+the one it made up:
 
 ```bash
 "$RUNTIME/bin/langgraph-conduct" status  --thread-id='<id>'
@@ -117,14 +120,14 @@ The output is JSON. Keep its `thread_id`, because the other commands need it:
 ```
 
 Run them all from the same directory. Join each value to its option with `=`:
-after a space, a value that starts with `-` is read as another option.
+after a space, a value that starts with `-` can be read as another option.
 
 ## Options for `run`
 
 | Option | Meaning |
 | --- | --- |
-| `--project-id` | Required. 1 to 48 letters, digits, `.`, `_` or `-`, starting with a letter or digit |
-| `--spec` | Required. Committed, or outside the repository |
+| `--project-id` | Required. 1 to 48 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit |
+| `--spec` | Required. Committed, or outside the repository. Relative to the current directory |
 | `--task` | Required. What to do |
 | `--test-command` | Required. One command, without shell operators such as `&&`; put those in a script |
 | `--allow-path` | Required, repeatable. A file or folder the coder may change, from the repository root |
@@ -134,7 +137,7 @@ after a space, a value that starts with `-` is read as another option.
 | `--role-timeout`, `--gate-timeout` | Seconds per role call and per test run. Default 900, at most 86400 |
 | `--strict-ignored` | Also check files that Git ignores. Slow with a large `.venv` or `node_modules` |
 | `--thread-id` | Use a finished thread again. By default each run gets a new one |
-| `--state-dir` | Default `.agent-team`. Pass the same one to every later command |
+| `--state-dir` | Default `.agent-team`. Use a folder for nothing else: all of it is left out of the scope check and of what you approve. Pass the same one to every later command |
 
 ## Choose the models
 
@@ -158,26 +161,28 @@ to add models and save your choices.
 | Code | Meaning |
 | ---: | --- |
 | 0 | Approved, and the approval receipt is written |
-| 2 | Wrong input, a command that does not fit the thread's state, or a busy thread |
+| 2 | Wrong input or model configuration, a command that does not fit the thread's state, or a busy thread. No model was called |
 | 3 | Waiting for your approval |
 | 4 | Stopped: rejected, `needs-human`, or interrupted. `errors` and `next` say where |
 | 5 | Unknown `--thread-id` |
 
-Ctrl-C, TERM and HUP stop the child processes and return 130, 143 and 129.
+Ctrl-C, TERM and HUP stop the child processes and return 130, 143 and 129. A
+signal that was already ignored at the start, as HUP is under `nohup`, stays
+ignored.
 
 ## When a run stops
 
 - **`needs-human` right away, "pre-existing changes":** commit or remove the
   files it names. No model was called.
-- **`needs-human` with `OUT-OF-SCOPE`:** something changed outside
-  `--allow-path`. `40-gate-attempt-<n>.json` in the run's folder,
+- **The gate failed on scope, or the verdict is `OUT-OF-SCOPE`:** something
+  changed outside `--allow-path`. `40-gate-attempt-<n>.json` in the run's folder,
   `.agent-team/artifacts/<run_id>/`, lists the paths. Often it is a file your
   tests created.
 - **It crashed or was killed:** `resume` continues it and reuses finished calls.
   If a call may have run without its result being saved, it stops instead of
   calling the model twice. Check your files, then start a new run.
-- **Files changed while it waited for approval:** approval is refused. Start a
-  new run.
+- **Files changed while it waited for approval:** approval of the changed
+  content is refused. Start a new run.
 - **You want to update the plugin:** approve or reject waiting runs first. A run
   started with 0.1.6 or earlier can no longer be continued or approved.
 
@@ -209,16 +214,17 @@ file. It is not permission to push.
 Not covered:
 
 - files Git ignores, unless you use `--strict-ignored`. The gate lists them as
-  `ignored_paths`. This includes files that a `.gitignore` edited during the run
-  newly hides; the edit itself is covered
-- paths given with `--exclude-path`, which the receipt lists
+  `ignored_paths`. This includes new files that a `.gitignore` edited during the run
+  hides; the edit itself is covered, and so are files Git already tracked
+- the state folder and paths given with `--exclude-path`. `status` lists them as
+  `excluded_paths_not_attested`; check that list before you approve
 - the contents of submodules and nested repositories
 - which commit is checked out: committing the same content keeps the digest
 
 A run stops rather than approve what it cannot check: a changed file whose name
 is not UTF-8, a Git filter such as git-lfs on a tracked file, a new nested
 repository, or Git and the files disagreeing about what changed. Line-ending
-rewrites and case-only renames cause the last one.
+rewrites and case-only renames can cause the last one.
 
 ## Security
 
@@ -233,12 +239,17 @@ your permissions. Two places need protection that only you can give:
   are refused, such as hidden index entries and replacement refs. A coder that
   can write to `.git` might find another.
 
-The reviewer is told not to edit. If files change during the review, the run
-stops.
+The reviewer is told not to edit. If the content you would approve changes during
+the review, the run stops.
 
 ## Use it from Python
 
-`build_graph` in `agent_team_graph` gives you the graph itself. Pass a real,
-resolved `artifact_root` (on macOS `/tmp` is a link), and continue a stopped
-thread with `resume_graph(graph, config)`: a plain `graph.invoke` does not reuse
-finished calls. Approving through the graph skips the CLI's digest check.
+`from agent_team_graph.graph import build_graph, resume_graph` gives you the
+graph itself. Then these are yours to do:
+
+- pass a `checkpointer`, and an `artifact_root` without links (on macOS `/tmp` is
+  one)
+- make sure only one process works on a thread. The CLI's lock is not in the graph
+- continue a stopped thread with `resume_graph(graph, config)`. A plain
+  `graph.invoke` does not reuse finished calls
+- compare the digest before you approve. The graph does not ask for it

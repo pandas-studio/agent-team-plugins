@@ -22,7 +22,7 @@ uv run --project "$RUNTIME" agent-team-graph run \
 ```
 
 값은 `--옵션='값'`처럼 `=`로 붙여 쓰세요. 띄어 쓰면 `-`로 시작하는 값을 다른 옵션으로 읽고 코드 2로
-끝납니다.
+끝날 수 있습니다.
 
 플러그인으로 설치했다면(0.1.17부터) 플러그인의 `bin/langgraph-conduct-setup`과
 `bin/langgraph-conduct`가 위의 `uv sync`와 `uv run --project … agent-team-graph`를
@@ -156,8 +156,8 @@ printf '\n%s\n' '.agent-team/' >> "$(git rev-parse --git-path info/exclude)"
   계산합니다. 기준은 run 시작 시 기록한 base manifest입니다. 작업 트리 밖에 있는 무시
   규칙(`core.excludesFile`, `.git/info/exclude`)도 이때 고정합니다. 따라서 실행 중에
   index·config·ref와 이 두 규칙을 고쳐도 증명 대상은 바뀌지 않습니다. 작업 트리 안의
-  `.gitignore`는 고정하지 않습니다. run 중에 고치면 그 수정 자체는 변경으로 잡히지만, 새로 무시되는
-  파일은 `ignored_paths`에만 나오고 `--strict-ignored`에서만 증명됩니다. git에게도 변경 경로를
+  `.gitignore`는 고정하지 않습니다. run 중에 고치면 그 수정 자체는 변경으로 잡히지만, 새로 생긴 파일 중 이때부터 무시되는
+  것은 `ignored_paths`에만 나오고 `--strict-ignored`에서만 증명됩니다. git에게도 변경 경로를
   묻고, 파일시스템과 다르면 fail-closed로 멈춥니다. `info/exclude`로 숨긴 파일, index 조작,
   `core.fileMode=false` 상태의 chmod가 여기에 걸립니다. CRLF 재작성과 대소문자만 바꾼
   이름 변경도 걸리므로 run 중에는 지원하지 않는 변경으로 보세요.
@@ -177,8 +177,8 @@ printf '\n%s\n' '.agent-team/' >> "$(git rev-parse --git-path info/exclude)"
   별도로 보호해야 하며, 이 런타임은 sandbox를 자동으로 구성하지 않습니다.
 - 플러그인을 업데이트하기 전에 승인 대기 중인 run을 끝내세요. 버전에 따라 digest 계산이
   달라질 수 있어, 대기 중이던 run은 `needs-human`으로 종료되고 새 run이 필요합니다.
-  0.1.6 이하에서 시작한 run에는 파일시스템 기준이 없으므로 resume·approve·reject 모두
-  역할을 호출하지 않고 `needs-human`으로 기록됩니다.
+  0.1.6 이하에서 시작한 run은 위의 "thread 재사용과 복구"를 따르며, 어느 경우에도 역할을
+  호출하지 않습니다.
 - 총 시도는 기본 2회(최대 재시도 1회), 상한은 총 5회입니다. 각 역할의 timeout·nonzero·빈
   답변도 실패한 시도로 셉니다. 성공한 plan/research는 다음 시도에서 재사용합니다.
   모델 CLI 내부 재시도나 실제 청구 횟수의 상한을 뜻하지 않습니다. snapshot 오류나

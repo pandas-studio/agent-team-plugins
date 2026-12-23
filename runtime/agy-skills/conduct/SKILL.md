@@ -50,8 +50,8 @@ anything the coder changes outside it fails the gate.
 Start with a clean worktree. Commit SPEC.md first or keep it outside the repository.
 Tracked/untracked pre-existing changes are reported before any model call; strict ignored
 mode also checks ignored files. Do not automatically exempt existing user files.
-Files the test command creates, such as `__pycache__/`, fail the scope gate unless Git
-ignores them: check that before the run, and ask before you change `.gitignore`.
+Files the test command creates outside `--allow-path`, such as `__pycache__/`, fail the scope
+gate unless Git ignores them (with `--strict-ignored`, even then): check that before the run, and ask before you change `.gitignore`.
 The default is **2 total attempts (1 retry)**, with at most **5 total attempts**.
 Role timeouts, nonzero exits and empty answers consume an attempt. Successful plan/research
 outputs are reused. This does not bound retries or billing inside a model CLI.
@@ -61,7 +61,7 @@ outputs are reused. This does not bound retries or billing inside a model CLI.
 Each value you substitute (task text, paths, `<id>`, the digest) is one
 single-quoted word, and a `'` inside it is written `'\''`; never double quotes.
 Join it to its option with `=`, as above: after a space, a value that starts
-with `-` is read as another option and the command stops.
+with `-` can be read as another option, and the command stops.
 
 The command prints a JSON view containing the `thread_id`. Keep it — every
 other subcommand takes it. If you pass `--state-dir`, pass the same one to every
