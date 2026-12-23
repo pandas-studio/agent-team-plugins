@@ -53,7 +53,8 @@
 #
 # Result: sibling *.review.json contains verdict, findings and failure status.
 # Sibling *.run.json carries this invocation's metadata for the dashboard
-# (model, start time, inputs, completion) — see lib/runstate.sh.
+# (model, start time, inputs, completion) — see lib/runstate.sh. It also says
+# whether the reviewer's CLI is another one than the PM host (`independence`).
 # Exit: 0 parsed review (any valid verdict), 3 no parseable review after a
 # successful invocation (status parse-failed, or permission-denied when headless
 # agy auto-denied a tool); reviewer failures keep their original nonzero code.
@@ -735,7 +736,16 @@ else
   reviewer_final_is_native() { return 1; }
 fi
 
-LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
+# Whether the reviewer runs another CLI than the PM host (dev_trio_independence,
+# lib/host.sh), for run.json and the summary. Worked out once, here: after the
+# --no-memories swap and the --resume-session pin, so it is about the model
+# this run uses, and before the log directory exists, so a definition that
+# cannot be read ends the run (rc 3) with nothing created. It records, and
+# refuses nothing. The launch reads the definition again (#335): a models
+# config edited in between can start another CLI than the one recorded here.
+INDEPENDENCE="$(dev_trio_independence "$REVIEWER_MODEL" "$PM_HOST")" || exit $?
+
+LOG_DIR=$(dev_trio_prepare_team_log_dir "$LOG_DIR") || exit 2
 # An optional caller-owned, fresh receipt binds the exact output paths.
 RECEIPT="${DEV_TRIO_REVIEW_RECEIPT:-}"
 case "$RECEIPT" in
@@ -827,7 +837,7 @@ run_header_body() {
 }
 run_write_header "$REVIEWER_MODEL"
 
-RUNSTATE_ARGS=(result_path="$RESULT" "input=focus:$FOCUS")
+RUNSTATE_ARGS=(result_path="$RESULT" "independence=$INDEPENDENCE" "input=focus:$FOCUS")
 [ -z "$RESUME_SESSION" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "input=resume-session:$RESUME_SESSION")
 [ -z "$SNAPSHOT_STATUS" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "input=workspace-snapshot-status:$SNAPSHOT_STATUS")
 [ -z "$RESEARCH_FILE" ] || RUNSTATE_ARGS=("${RUNSTATE_ARGS[@]}" "inputpath=research:$RESEARCH_FILE")
@@ -1084,6 +1094,10 @@ INVOCATION_RC="$RC"
 #                is at most 64 KiB, else null (a failed run's final is never
 #                read for a verdict); final_truncated says the size was why
 #   error        null, or "result-write-failed: <step>"
+#   independence the object run.json records (see lib/runstate.sh), on a
+#                failed run too. It is the last member: the document still
+#                starts with {"summary_version":1, which the review skills
+#                look for
 # The verdict and counts are read from `result`; final_text is there for what
 # a caller used to read the final for (NEED RESEARCH, NEED CONTEXT). It is
 # jq's reading of the file: a byte that is not UTF-8 arrives as U+FFFD, and
@@ -1110,7 +1124,7 @@ summary_emit() {
       --argjson exit_code "$code" --arg model "$REVIEWER_MODEL" \
       --arg log "$LOG" --arg final "$FINAL" --arg result "$result_path" --arg error "$error" \
       --rawfile final_text "$final_src" --argjson use_final "$use_final" \
-      --argjson max "$SUMMARY_FINAL_MAX" \
+      --argjson max "$SUMMARY_FINAL_MAX" --argjson independence "$INDEPENDENCE" \
       '. as $res
        | ($use_final and ($final_text | utf8bytelength) > $max) as $over
        | {summary_version: 1, exit_code: $exit_code, model: $model,
@@ -1118,7 +1132,8 @@ summary_emit() {
           result: $res,
           final_text: (if $use_final and ($over | not) then $final_text else null end),
           final_truncated: $over,
-          error: (if $error == "" then null else $error end)}' 2>/dev/null) || doc=""
+          error: (if $error == "" then null else $error end),
+          independence: $independence}' 2>/dev/null) || doc=""
   fi
   [ -n "$doc" ] \
     || doc='{"summary_version":1,"exit_code":'"${code:-null}"',"result":null,"final_text":null,"error":"summary-unavailable"}'

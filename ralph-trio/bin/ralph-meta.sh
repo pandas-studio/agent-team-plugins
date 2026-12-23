@@ -291,8 +291,10 @@ CODEX_OUT="$LOG_DIR/ralph-meta-$TS-codex.log"
 CODEX_STDERR=$(mktemp -t ralph-meta-stderr.XXXXXX)
 ( AGENT_TEAM="$TEAM" "$ASK_REVIEWER" --with-context "$META_LOG" "$FOCUS" </dev/null 2>"$CODEX_STDERR" ) | tee "$CODEX_OUT" >/dev/null || true
 cat "$CODEX_STDERR" >> "$CODEX_OUT"
-DEV_CODEX_LOG=$(awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /log: /) { sub(/^[[:space:]]*log:[[:space:]]*/, "", $i); print $i; exit } } }' "$CODEX_STDERR")
-DEV_CODEX_FINAL=$(awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /final: /) { sub(/^[[:space:]]*final:[[:space:]]*/, "", $i); print $i; exit } } }' "$CODEX_STDERR")
+# LC_ALL=C here and on the review below: text is read as bytes, so a byte that is
+# not UTF-8 cannot fail awk (#480).
+DEV_CODEX_LOG=$(LC_ALL=C awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /log: /) { sub(/^[[:space:]]*log:[[:space:]]*/, "", $i); print $i; exit } } }' "$CODEX_STDERR")
+DEV_CODEX_FINAL=$(LC_ALL=C awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /final: /) { sub(/^[[:space:]]*final:[[:space:]]*/, "", $i); print $i; exit } } }' "$CODEX_STDERR")
 rm -f "$CODEX_STDERR"
 
 RESPONSE_BODY=""
@@ -300,7 +302,7 @@ REVIEW_READ_FAILED=0
 if [ -n "$DEV_CODEX_FINAL" ] && [ -s "$DEV_CODEX_FINAL" ]; then
   RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL") || REVIEW_READ_FAILED=1
 elif [ -n "$DEV_CODEX_LOG" ] && [ -f "$DEV_CODEX_LOG" ]; then
-  RESPONSE_BODY=$(awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
+  RESPONSE_BODY=$(LC_ALL=C awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
 fi
 
 {
@@ -343,7 +345,7 @@ if [ -n "$REWRITE_BACKLOG" ]; then
     # audit file may be truncated, and awk reads a path like `a=b/x` as an
     # assignment.
     if ! RETRIES=$(printf '%s\n' "$RESPONSE_BODY" \
-      | awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
+      | LC_ALL=C awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
       ralph_log "  failed to extract the retry items"
       BACKLOG_FAILED=1
     elif [ -z "$RETRIES" ]; then

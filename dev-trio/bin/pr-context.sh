@@ -400,7 +400,7 @@ write_failed() {
   stop "failed: context-write" 2
 }
 _rc=0
-LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_ROOT") || _rc=$?
+LOG_DIR=$(dev_trio_prepare_team_log_dir "$LOG_ROOT") || _rc=$?
 [ "$_rc" -eq 0 ] || write_failed
 # Taken on its own: inside the mktemp argument a failed date would go unseen
 # and leave a name with no time in it.

@@ -10,6 +10,8 @@
 #
 # Default-mode checks (without --research):
 #   1. Helpers and resolved role CLIs; Claude login for Codex PM; optional tmux.
+#      A reviewer bound to the PM host's own CLI gets a warning: its reviews
+#      are not independent of the PM (dev_trio_independence, lib/host.sh).
 #   2. Plugin layout intact (ask-reviewer.sh / ask-researcher.sh / agent-team-models.sh /
 #      dashboard.sh / team-layout.sh / lib/manifest.sh / lib/registry.sh /
 #      lib/runstate.sh /
@@ -194,6 +196,21 @@ if [ "$SMOKE_ONLY" = true ]; then
 else
   for role in researcher reviewer; do
     model="$(dev_trio_resolve_role "$role")" || { fail "$role resolution failed"; continue; }
+    # Whether reviews come from another CLI than the PM host (lib/host.sh).
+    # Before the binary is looked at: this is about the binding, and it holds
+    # whether or not the CLI is installed. An independent reviewer adds no line.
+    if [ "$role" = reviewer ]; then
+      if independence="$(dev_trio_independence "$model" "$PM_HOST")" \
+         && independent="$(printf '%s' "$independence" | jq -r '.independent | tojson' 2>/dev/null)"; then
+        if [ "$independent" = false ]; then
+          warn "reviewer -> $model runs the PM host's own CLI ($PM_HOST): its reviews are not independent of the PM"
+        elif [ "$independent" = null ]; then
+          warn "reviewer -> $model: its definition names no CLI program, so whether it runs another CLI than the PM host cannot be told"
+        fi
+      else
+        fail "reviewer -> $model: whether it runs another CLI than the PM host could not be read"
+      fi
+    fi
     case "$role" in
       researcher) override="${RESEARCHER_CLI:-}" ;;
       reviewer) override="${REVIEWER_CLI:-}" ;;

@@ -158,6 +158,27 @@ A result/receipt I/O failure prints a diagnostic and completes the log with a no
 
 `DEV_TRIO_REVIEW_PROFILE=spec` explicitly adds `OUT-OF-SCOPE` to the vocabulary. The spec-trio driver sets this profile; update spec-trio alongside dev-trio when using the two plugins together. Other role overrides must follow the selected profile's output contract. Nested dispatches still leave verdict ownership to the parent manifest.
 
+**Independence.** The defaults keep the reviewer on another CLI than the PM host: under a Claude PM the reviewer is `codex`, under a Codex PM it is `claude`. `--model`, `DEV_TRIO_REVIEWER_MODEL` and a role binding all win over the default, so every review run records whether its reviewer's CLI is another one than the declared PM host. Its `run.json` and its `--summary` document carry:
+
+```json
+"independence": {"basis": "pm-host", "model_family": "codex", "independent": true}
+```
+
+- `model_family` is the last path component of the reviewer model's `command` in the models config, lower-cased (A–Z only), without one trailing `.exe`. `codex`, `codex-plan`, `codex-write` and `codex-no-memories` are all `codex`; `claude` and `claude-write` are `claude`. It is `null` when the definition has no `command` (an `env_command` alone) or the command leaves no program name (`codex/`).
+- `independent` is `true` when that family differs from the PM host, `false` when it is the PM host's own CLI (`ask-reviewer.sh -m claude` under a Claude PM), and `null` when the family is.
+- Nothing is refused. A same-CLI review runs as before and is recorded as one. `dev-trio-doctor.sh` warns when the reviewer role resolves to the PM host's own CLI, and when it cannot tell.
+- It is worked out once per run, before the log directory is made, from a definition the wrapper checked itself. If this step fails, the run ends with rc 3 before the wrapper creates a log directory or any run artifact; a definition that was already unreadable earlier in the run ends it with that earlier check's own code.
+
+What it does not say:
+
+1. It compares CLI programs, not language models. Which model a CLI runs is that CLI's own setting: an agy configured to use another vendor's model is still `agy`.
+2. `REVIEWER_CLI`, `CODEX_CLI`, `CLAUDE_CLI` and `AGY_CLI` change the executable, not the family. The family is what the definition declares.
+3. A model of your own whose `command` is a wrapper or a launcher (`npx`, `env`) for the PM's CLI counts as another family.
+4. The basis is the PM host. In a review that `ralph-trio.sh` or `spec-trio.sh` starts, the code was written by the coder role's model, which can be bound to another CLI than the PM host. For a pull request someone else wrote, it says nothing about the author.
+5. The PM host is the value of `DEV_TRIO_PM_HOST` (default `claude`): declared by the caller, not detected. The Antigravity plugin manifest loads the Codex skills, which declare `codex`, so `-m agy` under an Antigravity PM is recorded as independent.
+6. It describes the definition as the wrapper read it. The launch reads the definition again (#335), so a models config edited in between can start another CLI than the one recorded.
+7. `run.json` is written best effort and is not authenticated (see [Logs](#logs)): a run can finish without one, and a process of the same user can rewrite it. A missing `independence` member means "not recorded" (an older wrapper, a research run), which is not the same as `null`. The fixed `summary-unavailable` document and review-ledger records do not carry it; `*.review.json`, the receipt and the manifest never do.
+
 **Reviewing without Codex memories.** With Codex's memories feature enabled in `~/.codex/config.toml`, `codex exec` adds the memory summary from earlier Codex sessions to the review prompt. Pass `--no-memories` (`ask-reviewer.sh --no-memories "focus"` or `/dev-trio:review --no-memories ...`) to run the built-in `codex-no-memories` model instead, which adds `-c features.memories=false`. Setting `DEV_TRIO_REVIEWER_MODEL=codex-no-memories` selects the same model without the flag (and without the checks below). With the flag, `ask-reviewer.sh` exits with rc=2 before starting any CLI when the reviewer role resolves to a model other than `codex` / `codex-no-memories`, or when the models config defines its own `codex-no-memories`.
 
 **Continuing a Codex review session.** `ask-reviewer.sh --model codex --resume-session UUID "focus"` runs `codex exec resume UUID …` instead of a fresh `codex exec`, so the reviewer answers with its earlier turns in memory. (`--model codex` matters under a Codex PM, where the reviewer defaults to Claude.) The prompt is the one a fresh round gets, and the exit codes, the `.final.md`, the `.review.json`, `--summary` and the shape of the run metadata are those of a fresh codex round; the run metadata and the manifest gain one input, described below. A fresh round stays the default: a reviewer that remembers its earlier findings checks them well and looks past what it did not see the first time.
@@ -245,7 +266,7 @@ claude --plugin-dir ./agent-team-plugins/dev-trio
    ask-researcher.sh -- 'What'\''s the recommended way to stream tokens with langchain-anthropic 0.3.x?'
    ask-reviewer.sh --summary -- 'review the new retry logic in src/agent.py — concurrency safety'
    ```
-   `ask-researcher.sh` exits **5** when the researcher CLI exits 0 with nothing but whitespace on stdout (for example, headless agy after soft-denying a tool). It exits **6** when the answer cannot be checked: the temp file cannot be created (the CLI is not run), or the CLI exits 0 but `tee` or the check fails. Treat both as failed research, not as an empty answer.
+   `ask-researcher.sh` exits **5** when the researcher CLI exits 0 with nothing but ASCII whitespace on stdout (for example, headless agy after soft-denying a tool). It exits **6** when the answer cannot be checked: the temp file cannot be created (the CLI is not run), or the CLI exits 0 but `tee` or the check fails. Treat both as failed research, not as an empty answer.
 
    Or use the wrapping skills:
    ```
@@ -441,6 +462,7 @@ Per-team log namespace. Each invocation writes to:
 
 ```
 $PWD/.dev-trio/log/<team>/
+├── .gitignore                         # one line: *
 ├── researcher-<TS>-<PID>.log          # raw researcher output + framing
 ├── researcher-<TS>-<PID>.final.md     # the answer alone
 ├── reviewer-<TS>-<PID>.log            # raw reviewer output + framing
@@ -453,6 +475,16 @@ $PWD/.dev-trio/log/<team>/
 ├── latest-reviewer.final.md           # symlink to its final response
 └── <name>-<TS>-<PID>.manifest.json    # RFC 0004 typed run manifest
 ```
+
+The `.gitignore` keeps the directory out of `git add -A`, and out of the next
+review, which reads every untracked file. The wrappers and `pr-context.sh` write
+it when they **create** the team directory, also under `DEV_TRIO_LOG_DIR`. A team
+directory that was there before, such as one made before 0.8.107, is left alone,
+because it could hold files of yours that `*` would hide from Git: add
+`.dev-trio/log/` to your ignore rules, or put the one-line file there yourself.
+Files that Git already tracks stay tracked. If the file cannot be written, that
+run prints a warning and goes on; later runs do not try again, so add the rule
+yourself.
 
 The channel is the role, never the model: a reviewer run on agy still writes
 `reviewer-*`, and its run metadata records `model: "agy"`. Directories written
@@ -484,7 +516,9 @@ dashboard reports it as unreadable), `role`, the resolved `model`, `team`, `star
 `nested`, the absolute artifact paths, `final_source` (`native` or `stdout`:
 the capture mode the run decided before it started, the same decision it then
 launches with, never a separate read of the models config), and the `inputs`
-the wrapper was given.
+the wrapper was given. A review also records `independence`: whether the
+reviewer's CLI is another one than the PM host (see
+[Independence](#model-configuration)).
 A research stdin context is recorded there only as its `bytes` and `sha256`,
 so a large context cannot push the file past the dashboard's size bound; the
 manifest keeps its full text.
@@ -583,7 +617,8 @@ run logs). The exit code, stderr, receipt, manifest, `*.review.json` and
 {"summary_version": 1, "exit_code": 0, "model": "codex",
  "paths": {"log": "…", "final": "…", "result": "…"},
  "result": {"…": "the published *.review.json, as it is"},
- "final_text": "## Verdict\nSHIP — …", "final_truncated": false, "error": null}
+ "final_text": "## Verdict\nSHIP — …", "final_truncated": false, "error": null,
+ "independence": {"basis": "pm-host", "model_family": "codex", "independent": true}}
 ```
 
 - `result` is the published review result unchanged, so its fields keep their
@@ -596,6 +631,9 @@ run logs). The exit code, stderr, receipt, manifest, `*.review.json` and
   U+FFFD, and the file at `paths.final` keeps the bytes.
 - A run whose result could not be written has `result: null`,
   `paths.result: null` and `error: "result-write-failed: <step>"`.
+- `independence` is the object the run's `run.json` records (see
+  [Independence](#model-configuration)), on a failed run as well. It is the
+  last member, so the document still starts with `{"summary_version":1`.
 - If the document cannot be rendered — an `ok` result whose final is no longer
   a readable regular file counts — stdout is the fixed
   `{"summary_version":1,"exit_code":N,"result":null,"final_text":null,"error":"summary-unavailable"}`.
@@ -740,8 +778,7 @@ before the wrapper can set a umask of its own. Send them to a private directory 
 checkout, where `git add -A` cannot pick them up. Delete them only after `record` has
 succeeded: when it fails, `$out/summary.json` is what you retry with. Without
 `DEV_TRIO_LOG_DIR` the wrapper writes its transcript, final and result under
-`$PWD/.dev-trio/log`, which only a repository with an ignore rule for it (this one has
-`.dev-trio/log/`) keeps out of `git add -A`. Keep that directory for as long as you want a
+`$PWD/.dev-trio/log`; [Logs](#logs) says when that is kept out of `git add -A`. Keep that directory for as long as you want a
 record's `paths.log` to lead somewhere.
 
 | Command | What it does |
@@ -1002,6 +1039,8 @@ dev-trio-doctor.sh
 ```
 
 Checks required helpers and resolved role binaries, probes Claude login for the Codex host, treats tmux as optional, verifies that `ask-researcher.sh` produces a well-formed RFC 0004 manifest under stub CLIs, and exercises the `agent-team-models` registry CLI (list / preset / set-role / doctor / remove against an isolated config). **Stub smokes are necessary but not sufficient** — verdict / dashboard / parse-affecting changes need a real-CLI dry-run on top.
+
+A reviewer role that resolves to the PM host's own CLI gets a warning, because its reviews are not independent of the PM; so does one whose definition names no CLI program, where that cannot be told. Neither changes the exit code.
 
 `dev-trio-doctor.sh --smoke-only` skips the PM host and role CLI/login probes, which depend on this machine's configuration and login state, and runs everything else. `scripts/check.sh` runs it this way.
 

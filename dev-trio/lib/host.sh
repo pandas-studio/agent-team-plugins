@@ -27,6 +27,47 @@ dev_trio_resolve_role() {
   registry_resolve_role dev-trio "$1" "$cli"
 }
 
+# dev_trio_independence <model-id> <pm-host> — one line of JSON saying whether
+# the model runs another CLI than the PM host:
+#   {"basis":"pm-host","model_family":<string|null>,"independent":<true|false|null>}
+# model_family is the last path component of the definition's `command`,
+# lower-cased (A-Z only), without one trailing ".exe" (dev_trio_check_cli takes claude.exe
+# for Claude too); null when the definition has no command or that leaves
+# nothing. independent says whether it differs from the PM host, lower-cased;
+# null when the family is. jq compares them: a shell `case` follows nocasematch.
+#
+# It compares CLI programs, as the models config declares them: not the LLM a
+# CLI picks, not an executable a *_CLI override points the model at, and not
+# what a wrapper named as `command` starts.
+#
+# The definition is read once, and the bytes the definition rule accepted are
+# the bytes the family comes from. rc 3 with the reason on stderr when it
+# cannot be read, the model is not registered, the definition breaks the rule,
+# or the family cannot be worked out; nothing is printed then.
+dev_trio_independence() {
+  local def out || return 3
+  def="$(_registry_model_def "$1")" || {
+    printf "dev-trio: cannot read the definition of model '%s' for its CLI family\n" "$1" >&2
+    return 3
+  }
+  if [ -z "$def" ] || [ "$def" = null ]; then
+    printf "dev-trio: cannot tell the CLI family of model '%s': it is not registered\n" "$1" >&2
+    return 3
+  fi
+  registry_check_def "$1" "$def" || return 3
+  # A failed jq is not an answer, whatever it printed first (#294).
+  out="$(printf '%s' "$def" | jq -c --arg host "$2" '
+    ((.command // "") | split("/") | (last // "") | ascii_downcase | rtrimstr(".exe")) as $family
+    | {basis: "pm-host",
+       model_family: (if $family == "" then null else $family end),
+       independent: (if $family == "" then null else $family != ($host | ascii_downcase) end)}' 2>/dev/null)" \
+    && [ -n "$out" ] || {
+    printf "dev-trio: cannot work out the CLI family of model '%s'\n" "$1" >&2
+    return 3
+  }
+  printf '%s\n' "$out"
+}
+
 # Check availability and, for Claude, login. Authentication and billing stay
 # under Claude Code's own configuration; both subscription and API auth work.
 dev_trio_check_cli() {
@@ -453,6 +494,34 @@ dev_trio_new_log_fd_is_private() {
   size=$(dev_trio_fd_size "$fd") || return 1
   [ "$owner" = "$uid" ] && [ "$size" = 0 ] && (( (mode & 0077) == 0 )) \
     && dev_trio_fd_matches_path "$path" "$fd"
+}
+
+# dev_trio_prepare_log_dir for a team's run files: same output and statuses, and
+# a team directory that this call creates is kept out of Git by a .gitignore
+# holding `*`, which covers itself too. Without it `git add -A` takes the
+# transcripts, and the next review reads them, because the reviewer is told to
+# read every untracked file.
+# A directory that was there before is left alone, empty or not: it may be the
+# user's (a link, or DEV_TRIO_LOG_DIR set to a source tree), and `*` would hide
+# their files from Git.
+# Known limits, both within the moment between the look and the write: a
+# directory that another process of the caller's makes at this very path then
+# counts as this call's, and a run that is killed then leaves a directory that
+# no later run adds the file to.
+dev_trio_prepare_team_log_dir() {
+  local existed=1 dir path
+  [ -e "$1" ] || existed=0
+  dir=$(dev_trio_prepare_log_dir "$1") || return $?
+  if [ "$existed" -eq 0 ]; then
+    path="$dir/.gitignore"
+    # noclobber: of two runs that start together, one makes the file. The inner
+    # subshell's stdout is the file, because after a failed write Bash 3.2
+    # prints the text again on whatever stdout is.
+    ( umask 077; set -C; ( printf '*\n' ) > "$path" ) 2>/dev/null || true
+    # The run works without the file, so this is only a warning.
+    [ -s "$path" ] || printf 'dev-trio: could not write %q; Git may list the files of this run\n' "$path" >&2 || true
+  fi
+  printf '%s\n' "$dir"
 }
 
 # ---- agy workspace (#103) ---------------------------------------------------

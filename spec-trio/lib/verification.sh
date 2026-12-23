@@ -85,15 +85,17 @@ spec_protect_worktree() {
   fi
 }
 
+# LC_ALL=C on the backlog readers: it is read as bytes, so a byte that is not
+# UTF-8 cannot fail awk or sed (#480). Only ASCII whitespace is whitespace.
 spec_pending_count() {
-  awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { n++ } END { print n+0 }' "$BACKLOG_FILE"
+  LC_ALL=C awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { n++ } END { print n+0 }' "$BACKLOG_FILE"
 }
 
 spec_select_task() {
-  TASK_LINE=$(awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { print NR; exit }' "$BACKLOG_FILE") || return 1
+  TASK_LINE=$(LC_ALL=C awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { print NR; exit }' "$BACKLOG_FILE") || return 1
   TASK=""
   [ -n "$TASK_LINE" ] || return 0
-  TASK=$(sed -n "${TASK_LINE}p" "$BACKLOG_FILE" | sed -E 's/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+//')
+  TASK=$(LC_ALL=C sed -n "${TASK_LINE}p" "$BACKLOG_FILE" | LC_ALL=C sed -E 's/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+//')
 }
 
 spec_resolve_target() {
@@ -118,7 +120,7 @@ spec_complete_task() {
   # Preserve a supplied backlog symlink while atomically replacing its target.
   tmp=$(mktemp "$target.spec-trio.XXXXXX") || return 1
   cp -p "$target" "$tmp" || return 1
-  awk -v ln="$TASK_LINE" 'NR == ln { sub(/\[ \]/, "[x]") } { print }' "$BACKLOG_FILE" > "$tmp" || return 1
+  LC_ALL=C awk -v ln="$TASK_LINE" 'NR == ln { sub(/\[ \]/, "[x]") } { print }' "$BACKLOG_FILE" > "$tmp" || return 1
   spec_publish_backlog "$tmp" || return 1
   COMPLETED=$((COMPLETED + 1))
   printf '## iter %d · SHIP (completed)\nTask: %s\nReview: %s\n\n' "$ITER" "$TASK" "$REVIEW_LOG" >> "$FIX_PLAN_FILE" || return 1
