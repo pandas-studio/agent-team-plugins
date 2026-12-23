@@ -192,6 +192,9 @@ The model reviews in eval-trio need dev-trio. For debates, see
 
 ### Update
 
+If a langgraph-conductor run is waiting for your approval, approve or reject it
+first. A new version may refuse to continue it.
+
 **Claude Code** does not update these plugins by itself unless you
 [turn auto-update on](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated)
 for the marketplace. To update now, run both commands in a terminal, the second
@@ -211,12 +214,14 @@ Then restart Claude Code.
 codex plugin marketplace upgrade pandas-studio
 ```
 
-**Antigravity** keeps its own copy, so pull and install again:
+**Antigravity** keeps its own copy, so pull and install again. Run this in the
+folder you cloned, and keep only the plugins you use in the list (`runtime` is
+langgraph-conductor):
 
 ```bash
-cd agent-team-plugins
-git pull
-agy plugin install "$PWD/debate-conductor" --scope user   # and each other plugin you use
+git pull && for p in debate-conductor eval-trio runtime dev-trio; do
+  agy plugin install "$PWD/$p" --scope user
+done
 ```
 
 Some things are copies that an update does not reach:
@@ -235,7 +240,10 @@ First undo what you set up yourself, while the plugin is still there:
 - **The ralph-trio Stop hook:** delete the entry that runs `stop-hook.sh` from the
   project's `.claude/settings.local.json`.
 - **A scheduled ralph-trio run:** `launchctl unload -w ~/Library/LaunchAgents/com.user.ralph.plist`,
-  then delete that file. With cron, delete the line you added.
+  then delete that file. With cron, delete the line you added. Delete the wrappers
+  `~/bin/ralph-solo` and `~/bin/ralph-overnight` if you made them.
+- **Open debate views in tmux:** ask the host to run debate-conductor's
+  `team-3pane.sh --prune`. It lists the views and prints the commands that close them.
 
 Then remove the plugin:
 
@@ -249,14 +257,19 @@ To remove the marketplace too, use `claude plugin marketplace remove pandas-stud
 which also uninstalls its plugins, or `codex plugin marketplace remove pandas-studio`,
 which does not: remove the plugins first.
 
-These files stay until you delete them:
+These files stay until you delete them. The paths are the defaults:
 
 | What | Where |
 | :--- | :--- |
 | PM policies | `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` of each project, between the lines `<!-- BEGIN … PM policy -->` and `<!-- END … PM policy -->` |
-| Logs, transcripts and state | `.dev-trio/`, `.debate-conductor/`, `.ralph-trio/`, `.spec-trio/` and `.agent-team/` in each project, and the report folders you gave eval-trio |
+| Logs, transcripts and state | `.dev-trio/`, `.debate-conductor/`, `.ralph-trio/`, `.spec-trio/` and `.agent-team/` in each project, and the report folders you gave eval-trio. dev-trio's review ledger is in the main worktree |
+| Antigravity's logs of dev-trio calls | `~/.gemini/antigravity-cli/log/cli-dev-trio-*.log` |
+| Branches and worktrees of ralph-trio and spec-trio runs | Branches named `ralph/…`, also after a merge, and worktrees that a failed run kept (`git worktree list`). Look for unmerged work first |
 | Files from a `bootstrap` skill | `PROMPT.md`, `BACKLOG.md`, `fix_plan.md` and `spec.md`, which hold your own text by now |
-| Model configuration, shared by all plugins | `~/.config/agent-team-plugins/models.json`, or under `$XDG_CONFIG_HOME` |
+| Model configuration, shared by all plugins | `~/.config/agent-team-plugins/models.json`, or [where you moved it](./docs/configuration.md#shared-model-configuration) |
+
+The model CLIs also keep their own history of each call, which these plugins do
+not manage.
 
 ## Shared model configuration
 
