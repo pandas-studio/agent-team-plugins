@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove secrets and private code from anything you paste, above all from transcripts.
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Plugin
+      options:
+        - dev-trio
+        - debate-conductor
+        - ralph-trio
+        - spec-trio
+        - eval-trio
+        - langgraph-conductor
+        - Installation or documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Where did you run it?
+      options:
+        - Claude Code
+        - Codex
+        - Antigravity
+        - A plain terminal, cron or launchd
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: The plugin, the host and your operating system.
+      placeholder: dev-trio 0.8.107, Claude Code 2.1.354, macOS 27.2
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: The command you ran, what you expected, and what you got, with the exact error text and exit code if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Doctor output
+      description: dev-trio, debate-conductor, ralph-trio and spec-trio have a check that calls no model. Ask the host to run it, for example `dev-trio-doctor.sh`.
+      render: text

@@ -120,6 +120,33 @@ Before you start, know that:
 - **A second model still misses bugs.** `SHIP` means that reviewer found nothing
   that blocks. It does not replace your tests.
 
+## Supported hosts
+
+The host is the tool you type in. It leads the team, and the other CLIs work for it.
+
+| Plugin | Claude Code | Codex | Antigravity |
+| :--- | :--- | :--- | :--- |
+| dev-trio | Yes | Yes | Experimental |
+| debate-conductor | Yes | Yes | Yes |
+| ralph-trio | Yes | Yes | No |
+| spec-trio | Yes | Yes | No |
+| eval-trio | Yes | Yes | Yes |
+| langgraph-conductor | Yes | No | Yes |
+
+- **Yes** means that the commands below installed the plugin into an empty
+  configuration and its main command then ran. This was checked on macOS on
+  2026-12-23, with stand-ins for the model CLIs, so it does not show how well a
+  model does the job.
+- **Experimental:** in Antigravity, dev-trio runs with its Codex settings. Reviews
+  work, but its PM policy goes to `AGENTS.md`, and a review by Antigravity itself
+  is recorded as independent ([#502](https://github.com/pandas-studio/agent-team-plugins/issues/502)).
+- **No:** in Antigravity, ralph-trio and spec-trio do not find the plugins they
+  depend on ([#500](https://github.com/pandas-studio/agent-team-plugins/issues/500)).
+  langgraph-conductor has no Codex version.
+
+This table is about the host only. Codex and Antigravity can fill roles in every
+plugin, whichever host leads.
+
 ## Install the marketplace in Claude Code
 
 ```text
@@ -153,13 +180,83 @@ reviews by default. See Codex as PM in
 ```bash
 git clone https://github.com/pandas-studio/agent-team-plugins.git
 cd agent-team-plugins
-for p in dev-trio debate-conductor ralph-trio spec-trio eval-trio runtime; do
+for p in debate-conductor eval-trio runtime dev-trio; do   # dev-trio is experimental here
   agy plugin install "$PWD/$p" --scope user
 done
 ```
 
-debate-conductor can be led from Antigravity; see
+The model reviews in eval-trio need dev-trio. For debates, see
 [Antigravity as PM](./debate-conductor/README.md#antigravity-pm).
+
+## Update and remove
+
+### Update
+
+**Claude Code** does not update these plugins by itself unless you
+[turn auto-update on](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated)
+for the marketplace. To update now, run both commands in a terminal, the second
+one for each plugin you use. Without the first, the second can call an old
+version the latest.
+
+```bash
+claude plugin marketplace update pandas-studio
+claude plugin update dev-trio@pandas-studio
+```
+
+Then restart Claude Code.
+
+**Codex** updates the installed plugins together with the marketplace:
+
+```bash
+codex plugin marketplace upgrade pandas-studio
+```
+
+**Antigravity** keeps its own copy, so pull and install again:
+
+```bash
+cd agent-team-plugins
+git pull
+agy plugin install "$PWD/debate-conductor" --scope user   # and each other plugin you use
+```
+
+Some things are copies that an update does not reach:
+
+- **PM policies.** If you ran an `install-pm` skill in a project, run it again
+  there and start a new session.
+- **langgraph-conductor** needs its setup again: ask the host to run
+  `langgraph-conduct-setup`.
+- **A scheduled ralph-trio run** may still point at the old plugin folder. See
+  [Scheduled solo runs](./ralph-trio/README.md#scheduled-solo-runs-with-launchd-or-cron).
+
+### Remove
+
+First undo what you set up yourself, while the plugin is still there:
+
+- **The ralph-trio Stop hook:** delete the entry that runs `stop-hook.sh` from the
+  project's `.claude/settings.local.json`.
+- **A scheduled ralph-trio run:** `launchctl unload -w ~/Library/LaunchAgents/com.user.ralph.plist`,
+  then delete that file. With cron, delete the line you added.
+
+Then remove the plugin:
+
+```bash
+claude plugin uninstall dev-trio@pandas-studio   # Claude Code
+codex plugin remove dev-trio@pandas-studio       # Codex
+agy plugin uninstall dev-trio                    # Antigravity
+```
+
+To remove the marketplace too, use `claude plugin marketplace remove pandas-studio`,
+which also uninstalls its plugins, or `codex plugin marketplace remove pandas-studio`,
+which does not: remove the plugins first.
+
+These files stay until you delete them:
+
+| What | Where |
+| :--- | :--- |
+| PM policies | `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` of each project, between the lines `<!-- BEGIN … PM policy -->` and `<!-- END … PM policy -->` |
+| Logs, transcripts and state | `.dev-trio/`, `.debate-conductor/`, `.ralph-trio/`, `.spec-trio/` and `.agent-team/` in each project, and the report folders you gave eval-trio |
+| Files from a `bootstrap` skill | `PROMPT.md`, `BACKLOG.md`, `fix_plan.md` and `spec.md`, which hold your own text by now |
+| Model configuration, shared by all plugins | `~/.config/agent-team-plugins/models.json`, or under `$XDG_CONFIG_HOME` |
 
 ## Shared model configuration
 
