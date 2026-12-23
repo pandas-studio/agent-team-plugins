@@ -35,7 +35,7 @@ Config lives at `$AGENT_TEAM_MODELS_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}
 | Role | Default model | Per-role model env override |
 | :--- | :--- | :--- |
 | `dev-trio.researcher` | `agy` | `DEV_TRIO_RESEARCHER_MODEL` |
-| `dev-trio.reviewer` | `codex` | `DEV_TRIO_REVIEWER_MODEL` |
+| `dev-trio.reviewer` | `codex`; under a Codex PM `ask-reviewer.sh` defaults to `claude` | `DEV_TRIO_REVIEWER_MODEL` |
 | `debate-conductor.generator` | `agy` from Claude/Codex, `claude` from agy | `DEBATE_GENERATOR_MODEL` |
 | `debate-conductor.critic` | `codex` from Claude/agy, `claude` from Codex | `DEBATE_CRITIC_MODEL` |
 | `langgraph-conductor.planner` | `claude` | `LANGGRAPH_CONDUCTOR_PLANNER_MODEL` |
