@@ -36,11 +36,10 @@ You need macOS or Linux (on Windows, WSL), [Claude Code](https://code.claude.com
 the [Codex CLI](https://developers.openai.com/codex/cli) logged in, Python 3.9+
 and `jq` 1.6+.
 
-1. Go to the root of a Git repository that has at least one commit. Tell Git to
-   ignore the review transcripts in this clone, then start Claude Code:
+1. Go to the root of a Git repository that has at least one commit, and start
+   Claude Code:
 
    ```bash
-   printf '\n.dev-trio/\n' >> "$(git rev-parse --git-path info/exclude)"
    claude
    ```
 
@@ -107,11 +106,17 @@ Before you start, know that:
   which can allow writing ([#265](https://github.com/pandas-studio/agent-team-plugins/issues/265)).
 - **The coding loops in ralph-trio and spec-trio edit and commit code.** Run
   them on a separate branch or worktree.
-- **Transcripts are saved inside your project by default**, and Git does not
-  ignore them until you tell it to. Before you use another plugin, exclude its
-  folder the way step 1 does: `.debate-conductor/`, `.ralph-trio/`,
-  `.spec-trio/`, or `.agent-team/` for langgraph-conductor. eval-trio writes to
-  the folder you name; choose one outside the project.
+- **Transcripts are saved inside your project by default.** dev-trio keeps the
+  log folders it creates out of Git (one made before 0.8.107 needs
+  [a rule from you](./dev-trio/README.md#logs)). The other plugins do not yet,
+  so exclude their folders in your clone before you use them:
+
+  ```bash
+  printf '\n%s' .debate-conductor/ .ralph-trio/ .spec-trio/ .agent-team/ '' >> "$(git rev-parse --git-path info/exclude)"
+  ```
+
+  `.agent-team/` belongs to langgraph-conductor. eval-trio writes to the folder
+  you name; choose one outside the project.
 - **A second model still misses bugs.** `SHIP` means that reviewer found nothing
   that blocks. It does not replace your tests.
 

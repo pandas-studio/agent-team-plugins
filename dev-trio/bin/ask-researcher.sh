@@ -405,7 +405,7 @@ else
   esac
 fi
 
-LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
+LOG_DIR=$(dev_trio_prepare_team_log_dir "$LOG_DIR") || exit 2
 # The dashboard reads the answer's lead and its cited URLs from $FINAL.
 run_paths researcher research "$AGY_WORKSPACE"
 LATEST_TMP=""

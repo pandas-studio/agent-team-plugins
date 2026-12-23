@@ -745,7 +745,7 @@ fi
 # config edited in between can start another CLI than the one recorded here.
 INDEPENDENCE="$(dev_trio_independence "$REVIEWER_MODEL" "$PM_HOST")" || exit $?
 
-LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
+LOG_DIR=$(dev_trio_prepare_team_log_dir "$LOG_DIR") || exit 2
 # An optional caller-owned, fresh receipt binds the exact output paths.
 RECEIPT="${DEV_TRIO_REVIEW_RECEIPT:-}"
 case "$RECEIPT" in
