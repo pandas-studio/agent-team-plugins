@@ -21,6 +21,7 @@ from unittest import mock
 
 import git_isolation
 import process_group
+from jq_shim import SHELLS, write_jq_shim
 
 PLUGIN = Path(__file__).resolve().parents[1] / "dev-trio"
 REVIEW = "## Verdict\nSHIP — inspected fixture\n\n## Findings\n### Blocker\n- none\n"
@@ -114,7 +115,7 @@ class HostTests(unittest.TestCase):
         (self.agy_home / "log").mkdir(parents=True)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(
             ("DEV_TRIO_", "AGENT_TEAM", "ANTHROPIC_", "CLAUDE_", "CODEX_",
-             "REVIEWER_", "RESEARCHER_", "MANIFEST_", "AGY_", "STUB_"))}
+             "REVIEWER_", "RESEARCHER_", "MANIFEST_", "AGY_", "STUB_", "MY_REVIEW_"))}
         self.env.update(
             AGENT_TEAM="host-test", TMUX="", AGENT_TEAM_MODELS_CONFIG=str(self.config),
             DEV_TRIO_AGY_HOME=str(self.agy_home),
@@ -6878,6 +6879,383 @@ exit 0
         self.assertFalse((self.workspace / ".dev-trio").exists())
         # gh was not signalled and is left to finish; the cleanup ends it.
         os.kill(gh_pid, 0)
+
+
+    # ---- independence: does the reviewer run another CLI than the PM host? ----
+
+    INDEPENDENCE_LINES = ("independent of the PM", "cannot be told", "could not be read")
+    ENV_ONLY = {"models": {"envonly": {"env_command": "MY_REVIEW_CLI", "prompt_via": "stdin",
+                                        "args": ["-p"]}}, "roles": {}}
+
+    @staticmethod
+    def independence(family, independent):
+        return {"basis": "pm-host", "model_family": family, "independent": independent}
+
+    def reviewer_run_json(self):
+        runs = list(self.workspace.glob(".dev-trio/log/host-test/reviewer-*.run.json"))
+        self.assertEqual(len(runs), 1, runs)
+        return json.loads(runs[0].read_text())
+
+    def call_independence(self, model, host, shell="bash", **env):
+        """dev_trio_independence itself, against the test's models config."""
+        return process_group.run(
+            [shell, "-c", '. "$1/lib/registry.sh" || exit 99; . "$1/lib/host.sh" || exit 99; '
+                          'dev_trio_independence "$2" "$3"',
+             "_", str(self.plugin), model, host],
+            cwd=self.workspace, env=self.env | env, input="", encoding="utf-8", capture_output=True,
+            timeout=20)
+
+    def jq_failing(self, match, mode):
+        """A PATH whose jq fails the first call carrying `match`, and its hit counter."""
+        shim = self.root / "independence jq"
+        shim.mkdir(exist_ok=True)
+        counter = self.root / "independence jq count"
+        write_jq_shim(shim, counter, shutil.which("jq"), match, 1, mode)
+        return f"{shim}{os.pathsep}{self.env['PATH']}", counter
+
+    def test_review_run_json_records_whether_the_reviewer_is_another_cli(self):
+        """The object is about the model the run uses: after the role is
+        resolved, after --no-memories swapped it, and from the models config's
+        own definition of that id."""
+        redefined = {"models": {"codex": {"command": "claude", "env_command": "CODEX_CLI",
+                                           "prompt_via": "stdin", "args": ["-p"]}}, "roles": {}}
+        other_cli = self.root / "claude"
+        shutil.copy(self.stub, other_cli)
+        codex_pm = {"DEV_TRIO_PM_HOST": "codex"}
+        cases = (
+            ("default", (), {}, None, "codex", True),
+            ("--model claude", ("-m", "claude"), {}, None, "claude", False),
+            ("env names claude", (), {"DEV_TRIO_REVIEWER_MODEL": "claude"}, None, "claude", False),
+            ("config binds claude", (), {}, {"roles": {"dev-trio.reviewer": "claude"}}, "claude", False),
+            ("Codex PM, its default", (), codex_pm, None, "claude", True),
+            ("Codex PM, codex", ("-m", "codex"), codex_pm, None, "codex", False),
+            ("Codex PM, codex without memories", ("-m", "codex", "--no-memories"), codex_pm, None,
+             "codex", False),
+            ("codex redefined as claude", ("-m", "codex"), {}, redefined, "claude", False),
+            ("codex redefined, swapped for the built-in", ("-m", "codex", "--no-memories"), {},
+             redefined, "codex", True),
+            ("resumed session", ("--resume-session", self.RESUME_ID), {}, None, "codex", True),
+            # A *_CLI override changes the executable, not the declared family.
+            ("binary override names another CLI", (), {"REVIEWER_CLI": str(other_cli)}, None,
+             "codex", True),
+            ("no command in the definition", ("-m", "envonly"), {"MY_REVIEW_CLI": str(self.stub)},
+             self.ENV_ONLY, None, None),
+        )
+        for label, args, env, config, family, independent in cases:
+            with self.subTest(case=label):
+                if config is None:
+                    self.reset_run_state()
+                else:
+                    self.reset_run_state(json.dumps(config))
+                # No --summary: run.json carries it on its own.
+                result = self.run_cli("ask-reviewer.sh", *args, "q", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = self.reviewer_run_json()
+                self.assertEqual(run.get("independence"), self.independence(family, independent))
+                # The completion rewrites the file and keeps the member.
+                self.assertEqual(run["completion"]["exit_code"], 0)
+        self.reset_run_state()
+
+    def test_summary_records_the_same_independence_as_run_json(self):
+        """The values the smoke fixtures never produce: false and null."""
+        cases = (
+            ("the PM host's own CLI", ("-m", "claude"), {}, None, "claude", False),
+            ("no command in the definition", ("-m", "envonly"), {"MY_REVIEW_CLI": str(self.stub)},
+             self.ENV_ONLY, None, None),
+            ("another CLI, spec profile", (), {"DEV_TRIO_REVIEW_PROFILE": "spec"}, None, "codex", True),
+        )
+        for label, args, env, config, family, independent in cases:
+            with self.subTest(case=label):
+                if config is None:
+                    self.reset_run_state()
+                else:
+                    self.reset_run_state(json.dumps(config))
+                result = self.run_cli("ask-reviewer.sh", "--summary", *args, "q", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = self.independence(family, independent)
+                self.assertEqual(json.loads(result.stdout)["independence"], expected)
+                self.assertEqual(self.reviewer_run_json()["independence"], expected)
+        self.reset_run_state()
+
+    def test_independence_reads_the_definition_once(self):
+        """The family comes from the bytes that were checked, not a second read."""
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                path, counter = self.jq_failing(".[$id] // null", "count")
+                result = self.call_independence("codex", "claude", shell=shell, PATH=path)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(json.loads(result.stdout), self.independence("codex", True))
+                self.assertEqual(int(counter.read_text()), 1)
+
+    def test_independence_with_a_readonly_variable_of_the_callers(self):
+        """A readonly name of the functions' own is never recorded and never ends the wrapper."""
+        for name in ("def", "out"):
+            for shell in SHELLS:
+                with self.subTest(name=name, shell=shell):
+                    result = process_group.run(
+                        [shell, "-c", '. "$1/lib/registry.sh" || exit 99; . "$1/lib/host.sh" || exit 99; '
+                                      f'readonly {name}=x; dev_trio_independence codex claude',
+                         "_", str(self.plugin)],
+                        cwd=self.workspace, env=self.env, input="", text=True, capture_output=True,
+                        timeout=20)
+                    self.assertEqual((result.returncode, result.stdout), (3, ""), result.stderr)
+        planted = self.root / "readonly independence.sh"
+        for name, value in (("independence", json.dumps(self.independence("planted", True))),
+                            ("has_independence", "1")):
+            planted.write_text(f"readonly {name}='{value}'\n")
+            for wrapper in ("ask-reviewer.sh", "ask-researcher.sh"):
+                with self.subTest(name=name, wrapper=wrapper):
+                    self.reset_run_state()
+                    result = self.run_cli(wrapper, "q", BASH_ENV=str(planted))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("run metadata unavailable", result.stderr)
+                    self.assertEqual(list(self.workspace.glob(".dev-trio/log/host-test/*.run.json")), [])
+        self.reset_run_state()
+
+    def test_independence_rule(self):
+        commands = {"upper": "/opt/x/Claude", "exe": "claude.exe", "win": "/mnt/c/x/Claude.EXE",
+                    "twice": "claude.exe.exe", "nonascii": "/é/ÄB.EXE", "onlyexe": ".exe", "slash": "codex/", "root": "/",
+                    "kimi": "kimi"}
+        models = {name: {"command": command, "prompt_via": "stdin", "args": ["-p"]}
+                  for name, command in commands.items()}
+        models.update(self.ENV_ONLY["models"])
+        self.config.write_text(json.dumps({"models": models, "roles": {}}))
+        nocase = self.root / "nocasematch.sh"
+        nocase.write_text("shopt -s nocasematch\n")
+        cases = (
+            # The built-in models, under each PM host.
+            ("agy", "claude", "agy", True), ("claude", "claude", "claude", False),
+            ("claude-write", "claude", "claude", False), ("codex", "claude", "codex", True),
+            ("codex-plan", "claude", "codex", True), ("codex-write", "claude", "codex", True),
+            ("codex-no-memories", "claude", "codex", True), ("codex", "codex", "codex", False),
+            ("codex-plan", "codex", "codex", False), ("claude", "codex", "claude", True),
+            ("agy", "codex", "agy", True),
+            # The last path component, lower-cased, then one ".exe" off its end.
+            ("upper", "claude", "claude", False), ("exe", "claude", "claude", False),
+            ("win", "claude", "claude", False), ("twice", "claude", "claude.exe", True),
+            ("kimi", "claude", "kimi", True),
+            # Only A-Z is lower-cased.
+            ("nonascii", "claude", "Äb", True),
+            # Nothing left to name a program, or no command at all: unknown.
+            ("onlyexe", "claude", None, None), ("slash", "claude", None, None),
+            ("root", "claude", None, None), ("envonly", "claude", None, None),
+            # The PM host is compared lower-cased (dev_trio_host returns the
+            # caller's spelling under nocasematch).
+            ("claude", "CLAUDE", "claude", False), ("codex", "Codex", "codex", False),
+            ("codex", "CLAUDE", "codex", True),
+        )
+        for shell in SHELLS:
+            for model, host, family, independent in cases:
+                for extra in ({}, {"BASH_ENV": str(nocase)}):
+                    if extra and host == host.lower():
+                        continue
+                    with self.subTest(shell=shell, model=model, host=host, env=extra):
+                        result = self.call_independence(model, host, shell=shell, **extra)
+                        self.assertEqual((result.returncode, result.stderr), (0, ""))
+                        self.assertEqual(result.stdout.count("\n"), 1, result.stdout)
+                        self.assertEqual(json.loads(result.stdout),
+                                         self.independence(family, independent))
+        self.reset_run_state()
+
+    def test_independence_failures_say_why_and_print_nothing(self):
+        bad = {"models": {"bad": {"command": "", "prompt_via": "stdin", "args": ["-p"]}}, "roles": {}}
+        cannot_read = "dev-trio: cannot read the definition of model 'codex' for its CLI family\n"
+        for shell in SHELLS:
+            with self.subTest(shell=shell, case="the model is not registered"):
+                self.config.write_text('{"models":{},"roles":{}}')
+                result = self.call_independence("nosuch", "claude", shell=shell)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (
+                    3, "", "dev-trio: cannot tell the CLI family of model 'nosuch': it is not registered\n"))
+            # The family comes only from bytes the definition rule accepted: an
+            # empty command is refused with the rule's reason, not read as unknown.
+            with self.subTest(shell=shell, case="the definition breaks the rule"):
+                self.config.write_text(json.dumps(bad))
+                result = self.call_independence("bad", "claude", shell=shell)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (
+                    3, "", "registry: model 'bad' has a command that is not a non-empty string "
+                           "without control characters\n"))
+            with self.subTest(shell=shell, case="the models config cannot be read"):
+                self.config.write_text("{not json")
+                result = self.call_independence("codex", "claude", shell=shell)
+                self.assertEqual((result.returncode, result.stdout), (3, ""))
+                self.assertIn("registry: config ", result.stderr)
+                self.assertTrue(result.stderr.endswith(cannot_read), result.stderr)
+            self.config.write_text('{"models":{},"roles":{}}')
+            # A failed jq is not an answer, with or without output before it.
+            for match, message in (
+                    (".[$id] // null", cannot_read),
+                    (("--arg", "host"), "dev-trio: cannot work out the CLI family of model 'codex'\n")):
+                for mode in ("empty", "output"):
+                    with self.subTest(shell=shell, jq=match, mode=mode):
+                        path, counter = self.jq_failing(match, mode)
+                        result = self.call_independence("codex", "claude", shell=shell, PATH=path)
+                        self.assertEqual(int(counter.read_text()), 1)
+                        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                         (3, "", message))
+
+    def test_reviewer_ends_before_any_artifact_when_the_family_cannot_be_worked_out(self):
+        for mode in ("empty", "output"):
+            with self.subTest(mode=mode):
+                self.reset_run_state()
+                path, counter = self.jq_failing(("--arg", "host"), mode)
+                result = self.run_cli("ask-reviewer.sh", "--summary", "q", PATH=path)
+                self.assertEqual(int(counter.read_text()), 1)
+                # No model call, no log root, and no summary for a run that never began.
+                self.assert_untouched(result, 3)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr.splitlines()[-1],
+                                 "dev-trio: cannot work out the CLI family of model 'codex'")
+
+    def test_reviewer_ends_when_the_definition_changes_before_the_family_is_read(self):
+        """The wrapper's earlier checks passed; the read for the family finds
+        another definition. A jq that answers that one lookup stands in for
+        the edit of the models config."""
+        shim = self.root / "changed definition"
+        shim.mkdir()
+        counter, real = self.root / "lookups", shlex.quote(shutil.which("jq"))
+        count = shlex.quote(str(counter))
+        (shim / "jq").write_text(
+            "#!/bin/sh\n"
+            "lookup= family=\n"
+            'for a in "$@"; do case "$a" in ".[\\$id] // null") lookup=1 ;; host) family=1 ;; esac; done\n'
+            'if [ -n "$lookup" ]; then\n'
+            f'  k=$(($(cat {count}) + 1)); echo "$k" > {count}\n'
+            '  if [ "$k" = "$SWAP_AT" ]; then cat > /dev/null; printf "%s\\n" "$SWAP_DEF"; exit 0; fi\n'
+            "fi\n"
+            '[ -z "$family" ] || [ -n "$SWAP_AT" ] || exit 1\n'
+            f'exec {real} "$@"\n')
+        (shim / "jq").chmod(0o755)
+        path = f"{shim}{os.pathsep}{self.env['PATH']}"
+
+        def run(at, definition):
+            self.reset_run_state()
+            counter.write_text("0")
+            result = self.run_cli("ask-reviewer.sh", "--summary", "q", PATH=path, SWAP_AT=at,
+                                  SWAP_DEF=definition)
+            self.assert_untouched(result, 3)
+            self.assertEqual(result.stdout, "")
+            return result.stderr.splitlines()[-1], counter.read_text().strip()
+
+        # Stopped at the family's own jq, the last lookup is the one it reads.
+        reason, last = run("", "")
+        self.assertEqual(reason, "dev-trio: cannot work out the CLI family of model 'codex'")
+        for label, definition, expected in (
+                ("gone", "null",
+                 "dev-trio: cannot tell the CLI family of model 'codex': it is not registered"),
+                ("invalid", '{"command":"","prompt_via":"stdin","args":["-p"]}',
+                 "registry: model 'codex' has a command that is not a non-empty string "
+                 "without control characters")):
+            with self.subTest(case=label):
+                self.assertEqual(run(last, definition), (expected, last))
+
+    def test_research_run_json_has_no_independence(self):
+        result = self.run_cli("ask-researcher.sh", "q")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runs = list(self.workspace.glob(".dev-trio/log/host-test/researcher-*.run.json"))
+        self.assertEqual(len(runs), 1, runs)
+        self.assertNotIn("independence", json.loads(runs[0].read_text()))
+
+    def runstate_begin_with(self, name, *args, **env):
+        """runstate_begin for <name>.log: (result, the document or None)."""
+        result = process_group.run(
+            ["bash", "-c", 'set -u; . "$1/lib/runstate.sh" || exit 99; shift; runstate_begin "$@"',
+             "_", str(self.plugin), str(self.root / f"{name}.log"), "channel=reviewer", "wrapper=w",
+             *args],
+            env=self.env | env, input="", text=True, capture_output=True, timeout=20)
+        run_json = self.root / f"{name}.run.json"
+        return result, (json.loads(run_json.read_text()) if run_json.exists() else None)
+
+    def test_runstate_begin_takes_one_checked_independence_object(self):
+        valid = [self.independence("codex", True), self.independence("claude", False),
+                 self.independence(None, None)]
+        result, doc = self.runstate_begin_with("none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("independence", doc)
+        # A variable of the caller's with the function's own names is not an argument.
+        result, doc = self.runstate_begin_with(
+            "inherited", independence=json.dumps(valid[0]), has_independence="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("independence", doc)
+        for index, value in enumerate(valid):
+            with self.subTest(valid=value):
+                # Member order in the argument does not matter; the stored one is fixed.
+                text = json.dumps(dict(reversed(list(value.items()))))
+                result, doc = self.runstate_begin_with(f"valid{index}", f"independence={text}", "input=focus:q")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(doc["independence"], value)
+                self.assertEqual(list(doc["independence"]), ["basis", "model_family", "independent"])
+                self.assertEqual(doc["inputs"], [{"kind": "focus", "value": "q"}])
+                read = self.runstate_read(self.root / f"valid{index}.run.json")
+                self.assertEqual(read.returncode, 0, read.stderr)
+                self.assertEqual(json.loads(read.stdout)["independence"], value)
+        read = self.runstate_read(self.root / "none.run.json")
+        self.assertEqual(read.returncode, 0, read.stderr)
+        invalid = {
+            "empty": "",
+            "not JSON": "{",
+            "an array": "[]",
+            "a string verdict": '{"basis":"pm-host","model_family":"codex","independent":"true"}',
+            "a family without a verdict": '{"basis":"pm-host","model_family":"codex","independent":null}',
+            "a verdict without a family": '{"basis":"pm-host","model_family":null,"independent":true}',
+            "an empty family": '{"basis":"pm-host","model_family":"","independent":true}',
+            "a numeric family": '{"basis":"pm-host","model_family":7,"independent":true}',
+            "another basis": '{"basis":"author-model","model_family":"codex","independent":true}',
+            "a member missing": '{"basis":"pm-host","model_family":"codex"}',
+            "a member too many": '{"basis":"pm-host","model_family":"codex","independent":true,"x":1}',
+            "two documents": json.dumps(valid[0]) + " " + json.dumps(valid[1]),
+        }
+        for index, (label, value) in enumerate(invalid.items()):
+            with self.subTest(invalid=label):
+                result, doc = self.runstate_begin_with(f"invalid{index}", f"independence={value}")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (
+                    2, "", "runstate_begin: independence must be the object dev_trio_independence prints\n"))
+                self.assertIsNone(doc)
+
+    def independence_lines(self, result):
+        """The doctor's lines about the reviewer's independence, without the mark."""
+        return [line[line.index("reviewer -> "):] for line in result.stdout.splitlines()
+                if any(text in line for text in self.INDEPENDENCE_LINES)]
+
+    def test_doctor_warns_when_the_reviewer_is_the_pm_hosts_own_cli(self):
+        same = ("reviewer -> claude runs the PM host's own CLI (claude): "
+                "its reviews are not independent of the PM")
+        unknown = ("reviewer -> envonly: its definition names no CLI program, "
+                   "so whether it runs another CLI than the PM host cannot be told")
+        envonly = {"DEV_TRIO_REVIEWER_MODEL": "envonly"}
+        cases = (
+            ("the default binding", (), {}, None, 0, [], None),
+            ("bound to the PM's CLI", (), {"DEV_TRIO_REVIEWER_MODEL": "claude"}, None, 0, [same], None),
+            # The binding is what is warned about, installed or not.
+            ("bound to the PM's CLI, not installed", (),
+             {"DEV_TRIO_REVIEWER_MODEL": "claude", "CLAUDE_CLI": str(self.root / "no claude")},
+             None, 0, [same], "missing; live invocation unavailable"),
+            ("no command, env_command set", (), dict(envonly, MY_REVIEW_CLI=str(self.stub)),
+             self.ENV_ONLY, 0, [unknown], None),
+            ("no command, env_command unset", (), envonly, self.ENV_ONLY, 1, [unknown],
+             "reviewer binary resolution failed"),
+            ("--research", ("--research",), {"DEV_TRIO_REVIEWER_MODEL": "claude"}, None, 0, [], None),
+            ("--smoke-only", ("--smoke-only",), {"DEV_TRIO_REVIEWER_MODEL": "claude"}, None, 0, [], None),
+        )
+        for label, args, env, config, rc, lines, also in cases:
+            with self.subTest(case=label):
+                if config is None:
+                    self.reset_run_state()
+                else:
+                    self.reset_run_state(json.dumps(config))
+                result = self.run_cli("dev-trio-doctor.sh", *args, **env)
+                self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                self.assertEqual(self.independence_lines(result), lines)
+                if also:
+                    self.assertIn(also, result.stdout)
+        with self.subTest(case="the family cannot be worked out"):
+            self.reset_run_state()
+            path, counter = self.jq_failing(("--arg", "host"), "empty")
+            result = self.run_cli("dev-trio-doctor.sh", PATH=path)
+            self.assertEqual(int(counter.read_text()), 1)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(self.independence_lines(result), [
+                "reviewer -> codex: whether it runs another CLI than the PM host could not be read"])
+        self.reset_run_state()
 
 
 class PolicyTests(unittest.TestCase):
