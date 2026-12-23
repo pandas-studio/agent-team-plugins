@@ -85,7 +85,11 @@ as it is: if `git status` lists it, tell the user before anything runs `git add 
 '${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id='<id>' --decision=reject
 ```
 
-Approving requires the `reviewed_change_sha256` you showed the user, from `status`. A
+**Stop before `approve` and ask the user.** Show them the review, the changed files,
+`reviewed_change_sha256` and `excluded_paths_not_attested` from `status`, then run the
+one command they choose. A request to start or resume a run is not an approval.
+
+Approving requires the `reviewed_change_sha256` you showed the user. A
 missing or different digest returns code 2 and leaves the checkpoint unchanged; re-read
 `status` and ask again. The receipt records it as `approved_change_sha256`. Rejecting
 needs no digest.
@@ -153,8 +157,10 @@ an already saved pending node.
   are computed from the filesystem against a base manifest recorded when the run
   starts (every tracked file's mode and content digest, plus the ignore rules
   that live outside the tree: `core.excludesFile` and `.git/info/exclude`,
-  frozen). Editing the index, config, refs or ignore rules mid-run cannot change
-  what is attested. Git is still asked which paths changed and must agree with
+  frozen). Editing the index, config, refs or those two rules mid-run cannot change
+  what is attested. A `.gitignore` inside the tree is not frozen: the edit itself is
+  attested, but a new file it hides is only listed in `ignored_paths`, unless
+  `--strict-ignored` is on. Git is still asked which paths changed and must agree with
   the filesystem; any disagreement fails closed. That covers a file hidden by
   `info/exclude`, index surgery and a `core.fileMode=false` chmod, and it
   surfaces a CRLF rewrite or a case-only rename, so treat those as unsupported
