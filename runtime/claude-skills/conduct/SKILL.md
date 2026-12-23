@@ -38,23 +38,24 @@ differently, and the parked run then stops as `needs-human` — start a new run.
 
 ## Start a run
 
-Every argument below is required except `--max-attempts`, `--strict-ignored`,
-`--exclude-path`, `--role-timeout` and `--gate-timeout`.
-`--allow-path` is **repository-root-relative** and repeatable; anything the
-coder changes outside it fails the gate.
+Required: `--project-id`, `--spec`, `--task`, `--test-command` and at least one
+`--allow-path`. `--allow-path` is **repository-root-relative** and repeatable;
+anything the coder changes outside it fails the gate.
 
 ```bash
 '${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' run \
-  --project-id demo --workspace . --spec SPEC.md \
-  --task 'implement the first vertical slice' \
-  --test-command 'pytest -q' \
-  --allow-path src --allow-path tests \
-  --exclude-path .reviewer-cache
+  --project-id='demo' --workspace='.' --spec='SPEC.md' \
+  --task='implement the first vertical slice' \
+  --test-command='pytest -q' \
+  --allow-path='src' --allow-path='tests' \
+  --exclude-path='.reviewer-cache'
 ```
 
 Start with a clean worktree. Commit SPEC.md first or keep it outside the repository.
 Tracked/untracked pre-existing changes are reported before any model call; strict ignored
 mode also checks ignored files. Do not automatically exempt existing user files.
+Files the test command creates, such as `__pycache__/`, fail the scope gate unless Git
+ignores them: check that before the run, and ask before you change `.gitignore`.
 The default is **2 total attempts (1 retry)**, with at most **5 total attempts**.
 Role timeouts, nonzero exits and empty answers consume an attempt. Successful plan/research
 outputs are reused. This does not bound retries or billing inside a model CLI.
@@ -63,18 +64,25 @@ outputs are reused. This does not bound retries or billing inside a model CLI.
 
 Each value you substitute (task text, paths, `<id>`, the digest) is one
 single-quoted word, and a `'` inside it is written `'\''`; never double quotes.
+Join it to its option with `=`, as above: after a space, a value that starts
+with `-` is read as another option and the command stops.
 
 The command prints a JSON view containing the `thread_id`. Keep it — every
-other subcommand takes it.
+other subcommand takes it. If you pass `--state-dir`, pass the same one to every
+later command.
+
+A new state directory gets a `.gitignore` that keeps the whole folder out of Git.
+One that was there before, including a `.agent-team` made before 0.1.21, is left
+as it is: if `git status` lists it, tell the user before anything runs `git add -A`.
 
 ## Inspect, resume, approve
 
 ```bash
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id '<id>'
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id '<id>'   # continue after a crash
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision approve \
-  --reviewed-digest '<reviewed_change_sha256 from status>'
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision reject
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id='<id>'
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id='<id>'   # continue after a crash
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id='<id>' --decision=approve \
+  --reviewed-digest='<reviewed_change_sha256 from status>'
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id='<id>' --decision=reject
 ```
 
 Approving requires the `reviewed_change_sha256` you showed the user, from `status`. A

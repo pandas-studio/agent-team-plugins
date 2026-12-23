@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -101,6 +102,43 @@ def _publish(fd: int, name: str, content: bytes) -> bool:
                 failure.add_note(f"artifact cleanup also failed: {exc}")
         elif cleanup_errors:
             raise cleanup_errors[0]
+
+
+def create_ignored_directory(path: Path) -> bool:
+    """Create PATH holding a `.gitignore` that hides all of it from Git.
+
+    Returns whether this call created it. The directory is filled under a
+    temporary name and then renamed, so no other process ever sees it without
+    the rule. A path that exists is left as it is, whatever it holds: `*` in a
+    directory of the user's own would hide their files. (rename replaces an
+    empty directory, so one that appears during this call gets the rule too.)
+    """
+    path = path.expanduser().absolute()
+    if os.path.lexists(path):
+        return False
+    temporary = f".agent-team-{uuid.uuid4().hex}.tmp"
+    with directory_fd(path.parent) as parent:
+        os.mkdir(temporary, dir_fd=parent)
+        try:
+            fd = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            try:
+                _publish(fd, ".gitignore", b"*\n")
+            finally:
+                os.close(fd)
+            os.rename(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException as exc:
+            for remove, name in ((os.unlink, f"{temporary}/.gitignore"), (os.rmdir, temporary)):
+                try:
+                    remove(name, dir_fd=parent)
+                except OSError as cleanup:
+                    if cleanup.errno != errno.ENOENT:
+                        exc.add_note(f"cleanup also failed: {cleanup}")
+            if isinstance(exc, OSError) and exc.errno in (errno.EEXIST, errno.ENOTEMPTY,
+                                                          errno.ENOTDIR):
+                return False  # another process created the path first
+            raise
+        os.fsync(parent)
+    return True
 
 
 @dataclass(frozen=True)

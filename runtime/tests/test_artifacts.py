@@ -1,8 +1,11 @@
+import errno
+import os
 from pathlib import Path
 
 import pytest
 
-from agent_team_graph.artifacts import ArtifactStore
+from agent_team_graph import artifacts
+from agent_team_graph.artifacts import ArtifactStore, create_ignored_directory
 from agent_team_graph.graph import _normalize_allowed, _outside_scope
 
 
@@ -245,3 +248,73 @@ def test_successful_publication_still_reports_cleanup_failure(tmp_path, monkeypa
     finally:
         os.close(fd)
     assert (tmp_path / "answer").read_bytes() == b"complete"
+
+
+def _ignored(directory):
+    return (directory / ".gitignore").read_bytes() == b"*\n"
+
+
+def _names(directory):
+    return sorted(entry.name for entry in directory.iterdir())
+
+
+def test_ignored_directory_is_created_once_with_its_parents(tmp_path):
+    target = tmp_path / "new" / "parents" / "state"
+    assert create_ignored_directory(target) is True
+    assert _ignored(target)
+    assert _names(target.parent) == ["state"] and _names(tmp_path / "new") == ["parents"]
+    (target / ".gitignore").write_text("kept\n")
+    assert create_ignored_directory(target) is False
+    assert (target / ".gitignore").read_text() == "kept\n"
+
+
+@pytest.mark.parametrize("kind", ["empty", "source", "link", "dangling-link", "file"])
+def test_an_existing_path_never_gets_an_ignore_rule(tmp_path, kind):
+    target, other = tmp_path / "state", tmp_path / "other"
+    if kind in ("empty", "source"):
+        target.mkdir()
+    if kind == "source":
+        (target / "main.py").write_text("x = 1\n")
+    if kind == "link":
+        other.mkdir()
+    if kind in ("link", "dangling-link"):
+        target.symlink_to(other)
+    if kind == "file":
+        target.write_text("a file\n")
+    before = _names(tmp_path)
+    assert create_ignored_directory(target) is False
+    assert _names(tmp_path) == before
+    assert not list(tmp_path.rglob(".gitignore"))
+
+
+def test_the_directory_never_appears_without_its_rule(tmp_path, monkeypatch):
+    """A second process wins the race at the last moment: both see one finished directory."""
+    target, rename, seen = tmp_path / "state", os.rename, []
+
+    def late(source, destination, **kwargs):
+        monkeypatch.setattr(os, "rename", rename)
+        seen.append(target.exists())
+        assert create_ignored_directory(target) is True
+        (target / "locks").mkdir()
+        # What this call is about to publish is complete too.
+        assert _ignored(tmp_path / source)
+        rename(source, destination, **kwargs)
+
+    monkeypatch.setattr(os, "rename", late)
+    assert create_ignored_directory(target) is False
+    assert seen == [False]
+    assert _names(target) == [".gitignore", "locks"] and _ignored(target)
+    assert _names(tmp_path) == ["state"]
+
+
+@pytest.mark.parametrize("step", ["publish", "rename"])
+def test_a_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch, step):
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(*((artifacts, "_publish") if step == "publish" else (os, "rename")), full)
+    with pytest.raises(OSError, match="No space left"):
+        create_ignored_directory(tmp_path / "state")
+    assert _names(tmp_path) == []
+    monkeypatch.undo()
+    assert create_ignored_directory(tmp_path / "state") is True

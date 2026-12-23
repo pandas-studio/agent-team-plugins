@@ -109,6 +109,77 @@ def cli_run(tmp_path, monkeypatch, capsys):
     return invoke, runner, workspace, state
 
 
+def _git(workspace, *args):
+    import subprocess
+
+    return subprocess.run(["git", "-C", str(workspace), *args], check=True,
+                          capture_output=True, text=True).stdout.splitlines()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_run_leaves_nothing_of_its_own_for_git_to_add(cli_run, monkeypatch, capsys, strict):
+    """The default state directory, in a repository that has no ignore rule for it."""
+    import json
+    from pathlib import Path
+
+    from agent_team_graph.cli import main
+
+    _, runner, workspace, _ = cli_run
+    runner.writes = {"README.md": "changed\n"}
+    monkeypatch.chdir(workspace)
+    argv = ["run", "--project-id=demo", "--spec=../SPEC.md", "--task=bounded task",
+            "--allow-path=README.md", "--test-command=true", "--thread-id=t"]
+    assert main([*argv, *(["--strict-ignored"] if strict else [])]) == 3
+    view = json.loads(capsys.readouterr().out)
+    state = workspace / ".agent-team"
+    assert (state / ".gitignore").read_bytes() == b"*\n"
+    assert (state / "runs.sqlite3").is_file() and (state / "locks").is_dir()
+    gate = next(a for a in view["artifacts"] if a["name"] == "40-gate-attempt-1.json")
+    assert Path(gate["path"]).is_relative_to(state)
+    recorded = json.loads(Path(gate["path"]).read_text())
+    assert not [p for p in recorded["ignored_paths"] if p.startswith(".agent-team")]
+    (workspace / "new.py").write_text("x = 1\n")
+    _git(workspace, "add", "-A")
+    assert _git(workspace, "diff", "--cached", "--name-only") == ["README.md", "new.py"]
+    digest = view["reviewed_change_sha256"]
+    _git(workspace, "reset", "-q")
+    (workspace / "new.py").unlink()
+    assert main(["approve", "--thread-id=t", "--decision=approve",
+                 f"--reviewed-digest={digest}"]) == 0
+
+
+def test_an_existing_state_directory_stays_visible_to_git(cli_run, monkeypatch, capsys):
+    from agent_team_graph.cli import main
+
+    _, _, workspace, _ = cli_run
+    (workspace / "docs").mkdir()
+    monkeypatch.chdir(workspace)
+    assert main(["run", "--project-id=demo", "--spec=../SPEC.md", "--task=t", "--state-dir=docs",
+                 "--allow-path=README.md", "--test-command=true"]) == 3
+    capsys.readouterr()
+    assert not (workspace / "docs/.gitignore").exists()
+    (workspace / "docs/guide.md").write_text("mine\n")
+    _git(workspace, "add", "-A")
+    assert "docs/guide.md" in _git(workspace, "diff", "--cached", "--name-only")
+
+
+def test_a_state_directory_that_cannot_be_made_stops_before_models(cli_run, monkeypatch):
+    import errno
+
+    from agent_team_graph import artifacts
+
+    invoke, runner, _, state = cli_run
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(artifacts, "_publish", full)
+    rc, view = invoke("run")
+    assert rc == 2 and str(state) in view["error"] and "No space left" in view["error"]
+    assert runner.roles == [] and not state.exists()
+    assert not list(state.parent.glob(".agent-team-*"))
+
+
 @pytest.mark.parametrize("database_exists", [False, True])
 @pytest.mark.parametrize("command, extra", [("status", []), ("resume", []),
                                            ("approve", ["--decision", "reject"])])
