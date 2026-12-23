@@ -318,10 +318,12 @@ rm -f "$CODEX_STDERR"
 
 RESPONSE_BODY=""
 REVIEW_READ_FAILED=0
+# LC_ALL=C here and on the retry items below: text is read as bytes, so a byte
+# that is not UTF-8 cannot fail awk (#480).
 if [ -n "$DEV_CODEX_FINAL" ] && [ -s "$DEV_CODEX_FINAL" ]; then
   RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL") || REVIEW_READ_FAILED=1
 elif [ -n "$DEV_CODEX_LOG" ] && [ -f "$DEV_CODEX_LOG" ]; then
-  RESPONSE_BODY=$(awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
+  RESPONSE_BODY=$(LC_ALL=C awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
 fi
 
 {
@@ -364,7 +366,7 @@ if [ -n "$REWRITE_BACKLOG" ]; then
     # audit file may be truncated, and awk reads a path like `a=b/x` as an
     # assignment.
     if ! RETRIES=$(printf '%s\n' "$RESPONSE_BODY" \
-      | awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
+      | LC_ALL=C awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
       ralph_log "  failed to extract the retry items"
       BACKLOG_FAILED=1
     elif [ -z "$RETRIES" ]; then

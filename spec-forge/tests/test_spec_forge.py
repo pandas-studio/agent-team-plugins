@@ -12,11 +12,15 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
 PLUGIN = Path(__file__).resolve().parents[1]
 ROOT = PLUGIN.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from utf8_locale import utf8_locale
+
 CLI = PLUGIN / "bin/spec-forge"
 VALID = PLUGIN / "tests/fixtures/valid"
 DRAFTS = ("spec.md", "BACKLOG.md", "report.md")
@@ -647,6 +651,42 @@ class LintTest(SpecForgeCase):
         for before, after in (("IFS=", "''"), ("IFS=:", ":")):
             with self.subTest(before=before):
                 self.assertEqual(lint_under(before), (expected, f"IFS={after}"))
+
+    def test_a_non_utf8_byte_in_a_criterion_name_is_linted_under_a_utf8_locale(self):
+        # #480: macOS cut and awk fail on the byte under a UTF-8 locale.
+        spec = self.run_dir / "spec.md"
+        text = spec.read_bytes()
+        head = b"### \xc2\xa75.1 "
+        self.assertEqual(text.count(head), 1)
+        spec.write_bytes(text.replace(head, head + b"caf\xe9 "))
+        for name in (utf8_locale(), "C"):
+            with self.subTest(locale=name):
+                result = self.lint(env={"LC_ALL": name})
+                self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+    def test_a_unicode_space_after_an_id_is_a_malformed_id(self):
+        # spec-trio's parser and the lint scan must split a heading alike (#480).
+        text = (self.run_dir / "spec.md").read_text(encoding="utf-8")
+        for space in ("\u00a0", "\u3000"):
+            (self.run_dir / "spec.md").write_text(text.replace("### §5.2 ", "### §5.2" + space), encoding="utf-8")
+            for name in (utf8_locale(), "C"):
+                with self.subTest(space=space, locale=name):
+                    self.assertIn("S2 malformed ", self.lint(env={"LC_ALL": name}).stdout)
+
+    def test_a_violation_that_quotes_a_non_utf8_byte_is_printed(self):
+        spec = self.run_dir / "spec.md"
+        text = spec.read_bytes()
+        head = b"### \xc2\xa75.1 "
+        spec.write_bytes(text.replace(head, b"### \xc2\xa75.1caf\xe9 "))
+        reports = []
+        for name in (utf8_locale(), "C"):
+            result = subprocess.run([str(CLI), "lint", "--run", str(self.run_dir)], cwd=self.tmp,
+                                    env=dict(self.env, LC_ALL=name), capture_output=True, timeout=60)
+            count = len(json.loads((self.run_dir / "lint.json").read_text())["violations"])
+            self.assertEqual((result.returncode, len(result.stdout.splitlines())), (5, count), result.stderr)
+            reports.append(result.stdout)
+        self.assertEqual(reports[0], reports[1])
+        self.assertIn(b"caf\xe9", reports[0])
 
     def test_not_a_run_directory(self):
         (self.run_dir / "run.json").unlink()
