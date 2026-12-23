@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
@@ -107,38 +106,26 @@ def _publish(fd: int, name: str, content: bytes) -> bool:
 def create_ignored_directory(path: Path) -> bool:
     """Create PATH holding a `.gitignore` that hides all of it from Git.
 
-    Returns whether this call created it. The directory is filled under a
-    temporary name and then renamed, so no other process ever sees it without
-    the rule. A path that exists is left as it is, whatever it holds: `*` in a
-    directory of the user's own would hide their files. (rename replaces an
-    empty directory, so one that appears during this call gets the rule too.)
+    Returns whether this call created it. A path that exists is left as it is,
+    whatever it holds: `*` in a directory of the user's own would hide their
+    files. A process killed between the two steps leaves a directory without
+    the rule, and later calls treat it as the user's.
     """
     path = path.expanduser().absolute()
-    if os.path.lexists(path):
-        return False
-    temporary = f".agent-team-{uuid.uuid4().hex}.tmp"
     with directory_fd(path.parent) as parent:
-        os.mkdir(temporary, dir_fd=parent)
-        fd = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-        published = False
         try:
-            if not _publish(fd, ".gitignore", b"*\n"):
-                raise FileExistsError(f"{temporary}/.gitignore")
-            try:
-                os.rename(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
-                published = True
-            except OSError as exc:
-                # Another process created the path first.
-                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR):
-                    raise
-        finally:
-            if not published:
-                with suppress(FileNotFoundError):
-                    os.unlink(".gitignore", dir_fd=fd)
-                os.rmdir(temporary, dir_fd=parent)
-            os.close(fd)
+            os.mkdir(path.name, dir_fd=parent)
+        except FileExistsError:
+            return False
+        try:
+            with directory_fd(path, create=False) as fd:
+                _publish(fd, ".gitignore", b"*\n")
+        except BaseException:
+            with suppress(OSError):  # not empty: another run is using it already
+                os.rmdir(path.name, dir_fd=parent)
+            raise
         os.fsync(parent)
-    return published
+    return True
 
 
 @dataclass(frozen=True)

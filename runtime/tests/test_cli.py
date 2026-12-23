@@ -177,7 +177,6 @@ def test_a_state_directory_that_cannot_be_made_stops_before_models(cli_run, monk
     rc, view = invoke("run")
     assert rc == 2 and str(state) in view["error"] and "No space left" in view["error"]
     assert runner.roles == [] and not state.exists()
-    assert not list(state.parent.glob(".agent-team-*"))
 
 
 @pytest.mark.parametrize("database_exists", [False, True])

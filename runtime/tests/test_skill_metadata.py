@@ -170,6 +170,10 @@ def test_conduct_commands_are_exactly_the_documented_wrapper_calls(host):
     # Claude Code replaces the braced token at load; Antigravity does not.
     assert ("CLAUDE_PLUGIN_ROOT" in text) is (host == "claude")
     assert _fenced_blocks(text) == _expected_blocks(host)
+    # Approval is the user's: the skill must show what is approved, then wait.
+    stop = text[text.index("**Stop before `approve` and ask the user.**"):].split("\n\n")[0]
+    for part in ("reviewed_change_sha256", "excluded_paths_not_attested", "is not an approval"):
+        assert part in stop, part
 
 
 def test_conduct_copies_differ_only_where_the_host_does():

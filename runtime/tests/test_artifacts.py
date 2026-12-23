@@ -291,36 +291,24 @@ def test_an_existing_path_never_gets_an_ignore_rule(tmp_path, kind):
     assert tree() == before
 
 
-def test_the_directory_never_appears_without_its_rule(tmp_path, monkeypatch):
-    """A second process wins the race at the last moment: both see one finished directory."""
-    target, rename, seen = tmp_path / "state", os.rename, []
-
-    def late(source, destination, **kwargs):
-        monkeypatch.setattr(os, "rename", rename)
-        seen.append(target.exists())
-        assert create_ignored_directory(target) is True
-        (target / "locks").mkdir()
-        # What this call is about to publish is complete too.
-        assert _ignored(tmp_path / source)
-        rename(source, destination, **kwargs)
-
-    monkeypatch.setattr(os, "rename", late)
-    assert create_ignored_directory(target) is False
-    assert seen == [False]
-    assert _names(target) == [".gitignore", "locks"] and _ignored(target)
-    assert _names(tmp_path) == ["state"]
-
-
-@pytest.mark.parametrize("step, code", [("publish", errno.ENOSPC), ("rename", errno.ENOSPC),
-                                        ("publish", errno.EEXIST)])
-def test_a_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch, step, code):
-    """Only a rename collision means that another process made the directory."""
-    def fail(*args, **kwargs):
-        raise OSError(code, "injected")
+def test_a_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError(errno.ENOSPC, "injected")
 
     with monkeypatch.context() as patch:
-        patch.setattr(*((artifacts, "_publish") if step == "publish" else (os, "rename")), fail)
+        patch.setattr(artifacts, "_publish", fail)
         with pytest.raises(OSError, match="injected"):
             create_ignored_directory(tmp_path / "state")
     assert _names(tmp_path) == []
     assert create_ignored_directory(tmp_path / "state") is True
+
+
+def test_a_failed_creation_keeps_what_another_run_put_there(tmp_path, monkeypatch):
+    def fail(*args):
+        (tmp_path / "state" / "locks").mkdir()
+        raise OSError(errno.ENOSPC, "injected")
+
+    monkeypatch.setattr(artifacts, "_publish", fail)
+    with pytest.raises(OSError, match="injected"):
+        create_ignored_directory(tmp_path / "state")
+    assert _names(tmp_path / "state") == ["locks"]

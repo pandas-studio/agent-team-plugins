@@ -154,9 +154,9 @@ an already saved pending node.
   starts (every tracked file's mode and content digest, plus the ignore rules
   that live outside the tree: `core.excludesFile` and `.git/info/exclude`,
   frozen). Editing the index, config, refs or those two rules mid-run cannot change
-  what is attested. A `.gitignore` inside the tree is not frozen: the edit itself is
-  attested, but a new file it hides is only listed in `ignored_paths`, unless
-  `--strict-ignored` is on. Git is still asked which paths changed and must agree with
+  what is attested. A `.gitignore` inside the tree is not frozen: an edit to a tracked
+  one is attested, but new files it hides, which can include a new `.gitignore`, are
+  only listed in `ignored_paths`, unless `--strict-ignored` is on. Git is still asked which paths changed and must agree with
   the filesystem; any disagreement fails closed. That covers a file hidden by
   `info/exclude`, index surgery and a `core.fileMode=false` chmod, and it
   surfaces a CRLF rewrite or a case-only rename, so treat those as unsupported
@@ -171,7 +171,8 @@ an already saved pending node.
     reviewer see something other than the attested bytes. Keep the coder
     sandboxed without write access to `.git`.
 - Submodule and nested-repository content is never attested. Their set is frozen
-  at run start, and a new nested repository (including a `git init` by a tool),
+  at run start, and a new nested repository (including a `git init` by a tool; one
+  inside ignored content counts only with `--strict-ignored`),
   a moved submodule or a removed gitlink fails closed. Files named `.git` are
   never listed and never attested.
 - **Trust boundary: the coder must not be able to write the state-dir either.** Checkpoints

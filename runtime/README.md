@@ -50,8 +50,8 @@ part of it planning. A larger task takes longer.
   research and Codex (`codex`) for review. To use other models, see
   [Choose the models](#choose-the-models).
 
-A run that succeeds at the first attempt makes four model calls. They use your
-own quota or API credit, and the code they read goes to those providers.
+A run that succeeds at the first attempt starts four CLIs, one per role. They
+use your own quota or API credit, and the code they read goes to those providers.
 
 ## Install
 
@@ -174,8 +174,8 @@ ignored.
 
 - **`needs-human` right away, "pre-existing changes":** commit or remove the
   files it names. No model was called.
-- **The gate failed on scope, or the verdict is `OUT-OF-SCOPE`:** something
-  changed outside `--allow-path`. `40-gate-attempt-<n>.json` in the run's folder,
+- **`OUT-OF-SCOPE`:** usually something changed outside `--allow-path`. The
+  review says why, and `40-gate-attempt-<n>.json` in the run's folder,
   `.agent-team/artifacts/<run_id>/`, lists the paths. Often it is a file your
   tests created.
 - **It crashed or was killed:** `resume` continues it and reuses finished calls.
@@ -214,8 +214,9 @@ file. It is not permission to push.
 Not covered:
 
 - files Git ignores, unless you use `--strict-ignored`. The gate lists them as
-  `ignored_paths`. This includes new files that a `.gitignore` edited during the run
-  hides; the edit itself is covered, and so are files Git already tracked
+  `ignored_paths`. This includes new files that a `.gitignore` hides since the run
+  started, and that can be a new `.gitignore` itself. Files Git already tracked
+  stay covered
 - the state folder and paths given with `--exclude-path`. `status` lists them as
   `excluded_paths_not_attested`; check that list before you approve
 - the contents of submodules and nested repositories
@@ -223,7 +224,7 @@ Not covered:
 
 A run stops rather than approve what it cannot check: a changed file whose name
 is not UTF-8, a Git filter such as git-lfs on a tracked file, a new nested
-repository, or Git and the files disagreeing about what changed. Line-ending
+repository outside ignored folders, or Git and the files disagreeing about what changed. Line-ending
 rewrites and case-only renames can cause the last one.
 
 ## Security
@@ -239,8 +240,8 @@ your permissions. Two places need protection that only you can give:
   are refused, such as hidden index entries and replacement refs. A coder that
   can write to `.git` might find another.
 
-The reviewer is told not to edit. If the content you would approve changes during
-the review, the run stops.
+The reviewer is told not to edit. If a completed review changed the content you would
+approve, the run stops.
 
 ## Use it from Python
 
