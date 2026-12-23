@@ -314,11 +314,13 @@ def group_has_live_member(pgid: int) -> bool:
     """Whether ps shows a member that is not a zombie. True when ps cannot tell."""
     try:
         listed = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
-                                stdin=subprocess.DEVNULL, text=True, timeout=5, check=True)
+                                stdin=subprocess.DEVNULL, text=True, errors="replace", timeout=5, check=True)
     except (OSError, subprocess.SubprocessError):
         return True
     rows = [line.split() for line in listed.stdout.splitlines()]
-    return any(row[0] == str(pgid) and not row[1].startswith("Z") for row in rows if len(row) == 2)
+    if listed.stderr.strip() or not rows or any(len(row) != 2 or not row[0].isdecimal() for row in rows):
+        return True
+    return any(row[0] == str(pgid) and not row[1].startswith("Z") for row in rows)
 
 
 def kill_group(proc: subprocess.Popen) -> None:
@@ -341,7 +343,7 @@ def abandon(proc: subprocess.Popen) -> None:
         pass
     try:
         proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
 
@@ -400,7 +402,8 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
         abandon(proc)
         raise
     except (OSError, subprocess.TimeoutExpired):
-        outcome = "process-error"
+        # A failed cleanup does not change why the check was stopped.
+        outcome = "process-error" if outcome == "exit" else outcome
         abandon(proc)
         rc = proc.returncode
     finally:

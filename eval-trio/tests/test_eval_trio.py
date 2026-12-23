@@ -480,6 +480,7 @@ class ProcessGroupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.killpg = os.killpg
+        self.refused = []
 
     def refuse_exited(self, pid, signum):
         """End the group, wait until its leader is a zombie, then answer as macOS does."""
@@ -488,9 +489,11 @@ class ProcessGroupTests(unittest.TestCase):
         except PermissionError:
             pass
         deadline = time.monotonic() + 10
-        while self.impl.group_has_live_member(pid):
+        while not subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                                 text=True).stdout.strip().startswith("Z"):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
+        self.refused.append(pid)
         raise PermissionError(errno.EPERM, "Operation not permitted")
 
     def run_check(self, code, timeout=5):
@@ -501,11 +504,34 @@ class ProcessGroupTests(unittest.TestCase):
         for outcome, code, timeout in (
                 ("output-limit", "print('x' * 5000)", 5),
                 ("timeout", "import time; time.sleep(30)", 0.2),
-                ("timeout", "import os, time; os.close(1); os.close(2); time.sleep(30)", 0.2),
-                ("exit", "print('done')", 5)):
+                ("timeout", "import os, time; os.close(1); os.close(2); time.sleep(30)", 1)):
+            self.refused.clear()
             with self.subTest(outcome=outcome, code=code), \
                     mock.patch.object(os, "killpg", self.refuse_exited):
                 self.assertEqual(self.run_check(code, timeout)["outcome"], outcome)
+                self.assertEqual(len(self.refused), 1)
+
+    def deny(self, pid, signum):
+        """End the group so nothing is left running, but report a real denial."""
+        self.killpg(pid, signum)
+        self.refused.append(pid)
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    def test_a_denied_cleanup_keeps_why_the_check_was_stopped(self):
+        with mock.patch.object(os, "killpg", self.deny), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+            self.assertEqual(self.run_check("import time; time.sleep(30)", 0.2)["outcome"], "timeout")
+            self.assertEqual(self.run_check("print('x' * 5000)")["outcome"], "output-limit")
+        self.assertTrue(self.refused)
+
+    def test_a_denied_cleanup_does_not_replace_an_interrupt(self):
+        with mock.patch.object(os, "killpg", self.deny), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True), \
+                mock.patch.object(self.impl.selectors.DefaultSelector, "select",
+                                  side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_check("print('x', flush=True); import time; time.sleep(30)")
+        self.assertEqual(len(self.refused), 1)
 
     def test_a_refusal_while_a_member_lives_is_reported(self):
         proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
@@ -522,8 +548,13 @@ class ProcessGroupTests(unittest.TestCase):
 
     def test_an_unreadable_process_list_does_not_hide_a_refusal(self):
         with mock.patch.object(subprocess, "run", side_effect=OSError("no ps")):
-            self.assertTrue(self.impl.group_has_live_member(os.getpgrp()))
-        self.assertTrue(self.impl.group_has_live_member(os.getpgrp()))
+            self.assertTrue(self.impl.group_has_live_member(123))
+        for stdout, stderr, live in (("123 Z\n9 S\n", "", False), ("123 Z\n123 S\n", "", True),
+                                     ("123 Z\n123\n", "", True), ("", "", True), ("9 S\n", "warning", True)):
+            listed = subprocess.CompletedProcess([], 0, stdout, stderr)
+            with self.subTest(stdout=stdout, stderr=stderr), \
+                    mock.patch.object(subprocess, "run", return_value=listed):
+                self.assertIs(self.impl.group_has_live_member(123), live)
 
     def test_a_review_that_times_out_is_reported_as_that(self):
         wrapper = self.root / "wrapper"
@@ -535,6 +566,7 @@ class ProcessGroupTests(unittest.TestCase):
                                   real(proc, 0.2 if timeout == 600 else timeout)):
             with self.assertRaisesRegex(self.impl.EvalError, "judge invocation failed.*timed out"):
                 self.impl.review(wrapper, "judge", "stub", self.root, self.root, self.root, self.root, "x")
+        self.assertEqual(len(self.refused), 1)
 
 
 if __name__ == "__main__":

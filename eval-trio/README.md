@@ -34,9 +34,10 @@ found a problem.
   a branch or a commit.
 - For the model reviews: `jq`, the [dev-trio](../dev-trio) plugin, and the two
   CLIs, installed and logged in. By default these are Antigravity (`agy`) as the
-  Challenger and Codex (`codex`) as the Judge. When Codex leads, Claude judges.
+  Challenger and Codex (`codex`) as the Judge. When Codex or Antigravity leads,
+  Claude (`claude`) judges.
 
-A full run makes two model calls. They use your own quota or API credit, and the
+A run that passes its checks starts two model reviews. They use your own quota or API credit, and the
 task, the change and the check results go to those providers. With
 `--checks-only` you need neither dev-trio nor a model, but the best result is
 then `HOLD`.
@@ -93,29 +94,34 @@ EVAL=/path/to/agent-team-plugins/eval-trio
 "$EVAL/bin/eval-trio" run --case='case.json' --output-dir='/path/outside/the/project/run-1' --allow-execution
 ```
 
-Add `--checks-only` to skip the models. `--output-dir` must not exist yet; the
-run creates it, readable only by you. Choose a folder outside your project, so
-that its logs are not committed. Without `--allow-execution`, which confirms that
-the submitted code may run, nothing is executed.
+Add `--checks-only` to skip the models. `--output-dir` must not exist yet, but
+its parent must; the run creates it, readable only by you. Choose a folder
+outside your project, so that its logs are not committed. Without
+`--allow-execution`, which confirms that the submitted code may run, no check
+and no model runs.
 
 ## Settings
 
 | Variable | Meaning |
 | --- | --- |
 | `EVAL_TRIO_CHALLENGER_MODEL` | Default `agy` |
-| `EVAL_TRIO_JUDGE_MODEL` | Default `codex`, or `claude` when Codex leads. It must differ from the Challenger |
-| `DEV_TRIO_PM_HOST` | `claude` (default) or `codex`: which host leads. The skills set it |
+| `EVAL_TRIO_JUDGE_MODEL` | Default `codex`, or `claude` when `DEV_TRIO_PM_HOST` is `codex`. It must differ from the Challenger |
+| `DEV_TRIO_PM_HOST` | `claude` (default) or `codex`: which host leads. The skills set it; the one for Antigravity sets `codex` |
 | `DEV_TRIO_BIN` | dev-trio's `bin/` folder, if it is not found by itself |
 
 Two ids that run the same CLI, such as `codex` and `codex-plan`, count as
 different ([#501](https://github.com/pandas-studio/agent-team-plugins/issues/501)).
 
 dev-trio is looked for in this order: `DEV_TRIO_BIN`, the folder next to
-eval-trio, PATH, then the host's enabled `dev-trio@pandas-studio`.
+eval-trio, PATH, Codex's enabled `dev-trio@pandas-studio` when
+`DEV_TRIO_PM_HOST` is `codex`, then Claude Code's. A `DEV_TRIO_BIN` without the
+review script is an error.
 
-Checks get only `PATH`, `LANG` and an empty `HOME` and `TMPDIR`. A check that runs
-out of time is killed together with the processes it started. The reviewers keep
-your normal environment, because they need your logins.
+Checks get only `PATH`, `LANG` and an empty `HOME` and `TMPDIR`. When a check
+ends or runs out of time, its process group is killed; a process that moved
+itself to another group can survive. The reviewers keep your normal environment,
+because they need your logins, except for the variables that point Git at a
+repository.
 
 ## Case format
 
@@ -142,7 +148,7 @@ The case from the example above:
 
 Task, criteria, and check file sources are regular files beneath the case
 directory; symlinks and path traversal are rejected. Submission paths may be
-absolute or relative to that directory. Directory submissions omit `.git` and
+absolute or relative to that directory. Directory submissions omit a top-level `.git` folder and
 reject symlinks and special files. Git submissions read committed objects at
 the resolved SHAs, require base to be an ancestor of head, and reject
 symlinks, gitlinks, and special modes. Dirty working-tree data is excluded;
@@ -157,8 +163,9 @@ exit with one of the nonzero `expected_base.rc` values and match any optional
 `stdout_regex`/`stderr_regex`; head must exit zero. Check IDs must be unique,
 and all check definitions and independent files are validated before any check
 runs. Check files cannot replace
-submission files. A missing test on base therefore cannot count as a valid
-failure. Timeouts, signal deaths, spawn errors and output-limit events are
+submission files. Give the test as a check file and name its failure with a
+regex: with `rc` alone, a test that is missing on base can look like the
+expected failure. Timeouts, signal deaths, spawn errors and output-limit events are
 `ERROR`, never an expected base failure. Output is capped at 64 KiB combined;
 an over-cap result is `ERROR`, so a pattern cannot be silently missed. Full
 check output bytes are kept in `evidence/outputs/`; `checks.json` contains
@@ -184,14 +191,17 @@ The public schemas are in `schema/case.schema.json` and
 | 3 | Challenger verdict other than `SHIP` or any finding, Judge `DISCUSS`/Minor finding, checks-only success, or no fixed checks | `HOLD` | 2 |
 | 4 | All fixed checks pass, Challenger `SHIP` with empty findings, Judge `SHIP` with no findings | `PASS` | 0 |
 
+Exit status 2 is also what a wrong command line returns, without a report. A
+script should read `status` from a `report.json` with `complete: true`.
+
 An open Challenger finding always blocks PASS in v1, even when the Judge says
 SHIP. `--checks-only` success is HOLD because it has no independent model
-review. A review-only result is HOLD because it has no fixed checks; the Judge
+review. A review-only result is HOLD at best, because it has no fixed checks; the Judge
 verdict remains in `models.judge.result`. Valid `SHIP`, `NEEDS-FIX`, and
 `DISCUSS` come from the exact dev-trio `.review.json`. `parse-failed`,
 `invocation-failed`, `permission-denied`, a missing receipt, or a wrapper
 exit/result mismatch produce ERROR. No Markdown or `latest` link determines a
-status. The per-invocation receipt binds the result path; its hash is recorded.
+status. The per-invocation receipt binds the result path; `result_sha256` records its hash.
 
 The Challenger uses a separate dev-trio `ask-reviewer.sh` invocation with an
 adversarial role prompt and the `agy` model by default. This gives it the same
