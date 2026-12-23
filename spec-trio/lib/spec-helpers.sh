@@ -279,10 +279,14 @@ check_scope() {
 # the looser inline form (`## §5. Test criteria`). Subsection IDs accept
 # multi-digit minor numbers (`§5.10` is valid) and an optional trailing
 # period (`### §5.1.`). Anything outside the §5 block is ignored.
+#
+# LC_ALL=C: the spec is read as bytes, so a byte that is not UTF-8 cannot fail awk
+# (#480). Only ASCII whitespace separates an id from its name, the rule spec-forge's
+# lint reads headings by; it reports an id that holds anything else as malformed.
 parse_test_criteria() {
   local spec="$1"
   [ -f "$spec" ] || return 0
-  awk '
+  LC_ALL=C awk '
     # H2 heading: toggle in_5 based on whether this is §5.
     /^##[[:space:]]/ && !/^###/ {
       if ($0 ~ /^##[[:space:]]+§5([[:space:].]|$)/) in_5 = 1
@@ -318,8 +322,13 @@ parse_test_criteria() {
 # stopword set, and obvious filler like the literal word "criterion".
 # The first 3 surviving tokens (in order) are emitted to keep grep
 # patterns tight.
-criterion_keywords() {
+#
+# A name that tr cannot convert (a byte that is not UTF-8, on macOS) is read as
+# bytes (#480). Not every name: that would split accented words. The body is a
+# subshell, so the export stays in it.
+criterion_keywords() (
   local name="$1"
+  printf '%s\n' "$name" | tr 'A-Z' 'a-z' >/dev/null 2>&1 || export LC_ALL=C
   printf '%s\n' "$name" | tr 'A-Z' 'a-z' | tr -c '[:alnum:]_' ' ' | awk '
     BEGIN {
       # generic English noise + spec-vocabulary noise; if a criterion is
@@ -346,4 +355,4 @@ criterion_keywords() {
       print ""
     }
   '
-}
+)

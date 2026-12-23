@@ -320,8 +320,9 @@ sf_lint_run() {
   done
 
   if [ "$missing" = 0 ]; then
+    # LC_ALL=C: a criterion name can hold a byte that is not UTF-8 (#480).
     sf_lint_scan_spec "$in/spec.md" > "$work/spec.rec" &&
-      parse_test_criteria "$in/spec.md" | cut -f1 > "$work/parser.rec" &&
+      parse_test_criteria "$in/spec.md" | LC_ALL=C cut -f1 > "$work/parser.rec" &&
       sf_lint_scan_backlog "$in/BACKLOG.md" > "$work/backlog.rec" &&
       sf_lint_scan_report "$in/report.md" > "$work/report.rec" &&
       sf_lint_judge "$work" >> "$work/violations.tsv" || return "$SF_RC_IO"
@@ -338,7 +339,7 @@ sf_lint_run() {
   fi
 
   LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2n -k3,3 -u "$work/violations.tsv" > "$work/sorted.tsv" || return "$SF_RC_IO"
-  awk -F'\t' '{ print $1 ":" $2 ": " $3 " " $4 }' "$work/sorted.tsv"
+  LC_ALL=C awk -F'\t' '{ print $1 ":" $2 ": " $3 " " $4 }' "$work/sorted.tsv"
 
   local hashes="{}" sha
   for f in $SF_LINT_FILES; do

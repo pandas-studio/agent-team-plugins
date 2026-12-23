@@ -257,21 +257,23 @@ ralph_log() {
 # pop_top_task BACKLOG_FILE — echoes the first unchecked task line ("- [ ] ...")
 # and rewrites the file with that line marked done ("- [x] ..."). Empty echo +
 # rc=1 if no pending task remains, rc=2 on read or update failure.
+# LC_ALL=C: the backlog is read as bytes, so a byte that is not UTF-8 cannot fail
+# awk (#480). Only ASCII whitespace is whitespace.
 pop_top_task() {
   local f="$1"
   local task tmp
-  task=$(awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { print NR ":" $0; exit }' "$f") || return 2
+  task=$(LC_ALL=C awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { print NR ":" $0; exit }' "$f") || return 2
   [ -n "$task" ] || return 1
   local lineno="${task%%:*}" text="${task#*:}"
   tmp=$(mktemp "$f.XXXXXX") || return 2
   if ! cp -p "$f" "$tmp" ||
-     ! awk -v ln="$lineno" 'NR==ln { sub(/\[ \]/, "[x]") } { print }' "$f" > "$tmp" ||
+     ! LC_ALL=C awk -v ln="$lineno" 'NR==ln { sub(/\[ \]/, "[x]") } { print }' "$f" > "$tmp" ||
      ! mv -f "$tmp" "$f"; then
     rm -f "$tmp"
     return 2
   fi
   # strip leading "- [ ] " from text for caller convenience
-  echo "$text" | sed -E 's/^[[:space:]]*-[[:space:]]*\[[ x]\][[:space:]]+//'
+  echo "$text" | LC_ALL=C sed -E 's/^[[:space:]]*-[[:space:]]*\[[ x]\][[:space:]]+//'
 }
 
 # append_to_backlog FILE LINE — adds a new pending task to the bottom.

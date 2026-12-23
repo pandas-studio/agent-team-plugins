@@ -355,7 +355,9 @@ if [ "$DRY_RUN" = "1" ]; then
   # the empty-or-fully-checked BACKLOG case this cap exists to prevent.
   # wc -l always emits a single integer; tr strips BSD wc's leading
   # whitespace. Defense-in-depth: any unexpected non-numeric → 0.
-  DRY_RUN_BACKLOG_COUNT=$(grep -E '^[[:space:]]*-[[:space:]]*\[[ ]\][[:space:]]+' "$BACKLOG_FILE" 2>/dev/null | wc -l | tr -d ' ')
+  # LC_ALL=C: under a UTF-8 locale GNU grep leaves out a matching line that holds
+  # a byte that is not UTF-8 (#480).
+  DRY_RUN_BACKLOG_COUNT=$(LC_ALL=C grep -E '^[[:space:]]*-[[:space:]]*\[[ ]\][[:space:]]+' "$BACKLOG_FILE" 2>/dev/null | wc -l | tr -d ' ')
   case "$DRY_RUN_BACKLOG_COUNT" in *[!0-9]*|"") DRY_RUN_BACKLOG_COUNT=0 ;; esac
 else
   DRY_RUN_BACKLOG_COUNT=0

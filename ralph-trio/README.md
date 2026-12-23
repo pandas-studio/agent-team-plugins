@@ -130,8 +130,8 @@ stdout; stderr guidance is never a plan.
 
 A planner must exit 0 and produce non-whitespace stdout. A coder must exit 0
 and either produce non-whitespace stdout or change repository file content
-during that invocation. Silent edits are valid; an already-satisfied task must
-print a summary. Existing dirty files, empty commits, and harness bookkeeping
+during that invocation. Only ASCII whitespace counts as whitespace here. Silent
+edits are valid; an already-satisfied task must print a summary. Existing dirty files, empty commits, and harness bookkeeping
 (the configured workspace’s `log/` and `state/` subdirectories, `.claude/`,
 other trio state, backlog, and fix-plan files) are not new work. Setting the
 workspace root to the repository itself does not exclude implementation files.
