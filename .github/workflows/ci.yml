@@ -1,7 +1,7 @@
 name: CI
 
 # A pull request's branch runs once, as pull_request. A branch with no pull
-# request, or a tag, runs only when dispatched by hand: four macOS jobs per
+# request, or a tag, runs only when dispatched by hand: five macOS jobs per
 # run, and the account runs five at a time.
 on:
   push:
@@ -75,6 +75,31 @@ jobs:
           grep -F 'native Windows shells (Git Bash, MSYS2, Cygwin) are not supported; run Claude Code inside WSL' ledger-err.txt
           [ ! -e "$RUNNER_TEMP/ledger" ] || { echo 'a ledger directory was created' >&2; exit 1; }
 
+  # A pull request that changes only documents (scripts/docs_only.py has the
+  # list) does not wait for five macOS runners: a hosted one is often not
+  # available, and a job that gets none ends as cancelled and blocks the merge.
+  # A push to main and a manual run always run everything.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          # The merge base with the base branch.
+          fetch-depth: 0
+      - name: Does the pull request change only documents?
+        id: docs
+        if: github.event_name == 'pull_request'
+        env:
+          # The commit, not origin/<branch>: a tag of that name would win.
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          answer=$(python3 scripts/docs_only.py "$BASE")
+          echo "docs_only=$answer" | tee -a "$GITHUB_OUTPUT"
+
   # macOS catches what the Ubuntu job cannot: bash 3.2, BSD userland, and the
   # darwin-only tests (#153). /bin/bash is 3.2 there, but the runner image puts
   # Homebrew's bash 5 first on PATH, so a shim dir makes every `bash` and
@@ -90,6 +115,8 @@ jobs:
   # limit at 30m44s, so that module runs as its own part, tests-debate.
   # The limits cap a hung run; they are not a budget to fill.
   macos-part:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: macos-latest
     strategy:
       # A failed part does not cancel the others, so a re-run is of that part.
@@ -152,16 +179,24 @@ jobs:
 
   # The ruleset on main requires a check named `macos`; the parts report under
   # their own names. always(): a job whose need did not pass is skipped
-  # otherwise, and a skipped required check does not block a merge.
+  # otherwise, and a skipped required check does not block a merge. For the
+  # same reason it checks why the parts were skipped: only documents passes, a
+  # failed `changes` job does not.
   macos:
-    needs: macos-part
+    needs: [changes, macos-part]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every macOS part passed
+      - name: Every macOS part passed, or only documents changed
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           PARTS_RESULT: ${{ needs.macos-part.result }}
         run: |
-          echo "macos-part: $PARTS_RESULT"
-          [ "$PARTS_RESULT" = success ]
+          echo "changes: $CHANGES_RESULT, docs_only: ${DOCS_ONLY:-not asked}, macos-part: $PARTS_RESULT"
+          case "$CHANGES_RESULT/$DOCS_ONLY/$PARTS_RESULT" in
+            success/true/skipped) echo "only documents changed; the macOS parts did not run" ;;
+            success/*/success) ;;
+            *) exit 1 ;;
+          esac
