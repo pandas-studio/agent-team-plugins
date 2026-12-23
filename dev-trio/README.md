@@ -462,6 +462,7 @@ Per-team log namespace. Each invocation writes to:
 
 ```
 $PWD/.dev-trio/log/<team>/
+├── .gitignore                         # one line: *
 ├── researcher-<TS>-<PID>.log          # raw researcher output + framing
 ├── researcher-<TS>-<PID>.final.md     # the answer alone
 ├── reviewer-<TS>-<PID>.log            # raw reviewer output + framing
@@ -474,6 +475,16 @@ $PWD/.dev-trio/log/<team>/
 ├── latest-reviewer.final.md           # symlink to its final response
 └── <name>-<TS>-<PID>.manifest.json    # RFC 0004 typed run manifest
 ```
+
+The `.gitignore` keeps the directory out of `git add -A`, and out of the next
+review, which reads every untracked file. The wrappers and `pr-context.sh` write
+it when they **create** the team directory, also under `DEV_TRIO_LOG_DIR`. A team
+directory that was there before, such as one made before 0.8.107, is left alone,
+because it could hold files of yours that `*` would hide from Git: add
+`.dev-trio/log/` to your ignore rules, or put the one-line file there yourself.
+Files that Git already tracks stay tracked. If the file cannot be written, that
+run prints a warning and goes on; later runs do not try again, so add the rule
+yourself.
 
 The channel is the role, never the model: a reviewer run on agy still writes
 `reviewer-*`, and its run metadata records `model: "agy"`. Directories written
@@ -767,8 +778,7 @@ before the wrapper can set a umask of its own. Send them to a private directory 
 checkout, where `git add -A` cannot pick them up. Delete them only after `record` has
 succeeded: when it fails, `$out/summary.json` is what you retry with. Without
 `DEV_TRIO_LOG_DIR` the wrapper writes its transcript, final and result under
-`$PWD/.dev-trio/log`, which only a repository with an ignore rule for it (this one has
-`.dev-trio/log/`) keeps out of `git add -A`. Keep that directory for as long as you want a
+`$PWD/.dev-trio/log`; [Logs](#logs) says when that is kept out of `git add -A`. Keep that directory for as long as you want a
 record's `paths.log` to lead somewhere.
 
 | Command | What it does |
