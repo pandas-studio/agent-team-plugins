@@ -735,7 +735,7 @@ else
   reviewer_final_is_native() { return 1; }
 fi
 
-LOG_DIR=$(dev_trio_prepare_log_dir "$LOG_DIR") || exit 2
+LOG_DIR=$(dev_trio_prepare_team_log_dir "$LOG_DIR") || exit 2
 # An optional caller-owned, fresh receipt binds the exact output paths.
 RECEIPT="${DEV_TRIO_REVIEW_RECEIPT:-}"
 case "$RECEIPT" in

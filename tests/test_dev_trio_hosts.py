@@ -160,6 +160,113 @@ class HostTests(unittest.TestCase):
                     self.assertEqual(len(files), 1, files)
                     self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
 
+    def _untracked(self):
+        return subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                              cwd=self.workspace, check=True, capture_output=True,
+                              text=True).stdout.splitlines()
+
+    def test_a_run_leaves_nothing_for_git_to_add(self):
+        # The default reviewer is told to read every untracked file, so an
+        # unignored transcript is both committed by `git add -A` and read by
+        # the next review.
+        subprocess.run(["git", "init", "-q"], cwd=self.workspace, check=True)
+        for script in ("ask-researcher.sh", "ask-reviewer.sh"):
+            for root in (None, self.workspace / "my logs"):
+                with self.subTest(script=script, root=root):
+                    # A directory of its own: the first run's file would hide
+                    # a second script that writes none.
+                    team = script.partition(".")[0]
+                    extra = {} if root is None else {"DEV_TRIO_LOG_DIR": str(root)}
+                    result = self.run_cli(script, "private input", AGENT_TEAM=team, **extra)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    logs = (root or self.workspace / ".dev-trio/log") / team
+                    self.assertTrue(list(logs.glob("*.run.json")))
+                    self.assertEqual(self._untracked(), [])
+                    self.assertEqual((logs / ".gitignore").read_bytes(), b"*\n")
+                    self.assertEqual((logs / ".gitignore").stat().st_mode & 0o777, 0o600)
+
+    def test_a_team_directory_that_was_there_before_gets_no_ignore_file(self):
+        # `*` there would hide the user's own files from Git and from the review.
+        subprocess.run(["git", "init", "-q"], cwd=self.workspace, check=True)
+        (self.workspace / "new.py").write_text("print()\n")
+        logs = self.workspace / ".dev-trio/log"
+        logs.mkdir(parents=True, mode=0o700)
+        (logs / "linked").symlink_to("../..", target_is_directory=True)
+        for name, files in (("src", ["module.py"]), ("newline", ["\n"]), ("empty", [])):
+            (self.workspace / name).mkdir()
+            for file in files:
+                (self.workspace / name / file).write_text("print()\n")
+        for team, root in (("linked", None), ("src", self.workspace), ("newline", self.workspace),
+                           ("empty", self.workspace)):
+            with self.subTest(team=team):
+                extra = {} if root is None else {"DEV_TRIO_LOG_DIR": str(root)}
+                result = self.run_cli("ask-reviewer.sh", "focus", AGENT_TEAM=team, **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(".gitignore", result.stderr)
+        self.assertEqual(list(self.workspace.rglob(".gitignore")), [])
+        self.assertIn("?? new.py", self._untracked())
+        self.assertIn("?? src/module.py", self._untracked())
+
+    def _prepare_team_log_dir(self, directory, before="", redirect=""):
+        return process_group.run(
+            ["bash", "-c", f'set -euo pipefail; . "$1"; {before}\n'
+             f'dir=$(dev_trio_prepare_team_log_dir "$2" {redirect}); printf "%s\\n" "$dir"; '
+             'case $- in *C*) echo noclobber ;; esac; umask', "_",
+             str(self.plugin / "lib/host.sh"), str(directory)],
+            env=self.env, text=True, capture_output=True, timeout=20)
+
+    # The file opens and the write fails, as on a full file system: a file size
+    # limit of 0, set only in the subshell that writes. It stops root too.
+    FULL_DISK = ('trap "" XFSZ; printf() { if [ "$1" = "*\\n" ]; then ulimit -f 0; fi; '
+                 'builtin printf "$@"; }')
+
+    def test_an_ignore_file_that_cannot_be_written_is_only_a_warning(self):
+        directory = self.root / "team dir"
+        result = self._prepare_team_log_dir(directory, self.FULL_DISK)
+        # Bash 3.2 keeps the unwritten text and prints it later: not into the
+        # path the caller captures.
+        self.assertEqual((result.returncode, result.stdout), (0, f"{directory}\n0022\n"), result.stderr)
+        self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
+        self.assertIn("could not write", result.stderr)
+
+    def test_a_warning_that_cannot_be_printed_does_not_stop_the_run(self):
+        directory = self.root / "team dir"
+        result = self._prepare_team_log_dir(directory, self.FULL_DISK, redirect="2>&-")
+        self.assertEqual((result.returncode, result.stdout), (0, f"{directory}\n0022\n"), result.stderr)
+
+    def test_a_run_that_loses_the_race_for_the_ignore_file_keeps_the_winners(self):
+        directory = self.root / "team dir"
+        # The other run makes both after this one found no directory.
+        result = self._prepare_team_log_dir(
+            directory, 'mkdir() { command mkdir "$@"; builtin printf "winner\\n" > "$2/.gitignore"; }')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, f"{directory}\n0022\n", ""))
+        self.assertEqual((directory / ".gitignore").read_bytes(), b"winner\n")
+
+    def test_the_ignore_file_changes_no_option_or_umask_of_its_shell(self):
+        # Called without $(...), which would hide a change from the caller.
+        directory = self.root / "team dir"
+        result = process_group.run(
+            ["bash", "-c", 'set -euo pipefail; . "$1"; umask 027; before="$-"; '
+             'dev_trio_prepare_team_log_dir "$2"; [ "$-" = "$before" ]; umask', "_",
+             str(self.plugin / "lib/host.sh"), str(directory)],
+            env=self.env, text=True, capture_output=True, timeout=20)
+        self.assertEqual((result.returncode, result.stdout), (0, f"{directory}\n0027\n"), result.stderr)
+        self.assertEqual((directory / ".gitignore").read_bytes(), b"*\n")
+
+    def test_a_team_directory_that_cannot_be_made_keeps_status_3(self):
+        directory = self.root / "team dir"
+        result = self._prepare_team_log_dir(directory, "mkdir() { return 1; }")
+        self.assertEqual((result.returncode, result.stdout), (3, ""), result.stderr)
+        self.assertFalse(directory.exists())
+
+    def test_a_refused_team_directory_keeps_its_status_and_gets_no_ignore_file(self):
+        parent = self.root / "open parent"
+        parent.mkdir()
+        parent.chmod(0o777)
+        result = self._prepare_team_log_dir(parent / "team")
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertEqual(list(parent.iterdir()), [])
+
     def test_preexisting_nonregular_raw_log_path_is_refused_without_opening(self):
         shim_dir = self.root / "fixed date shim"
         shim_dir.mkdir()
@@ -5953,7 +6060,9 @@ exit 0
                                      "context_file", "focus"])
         self.assertEqual(context.read_text(), self.pr_context_text(payload, fork))
         self.assertEqual(context.stat().st_mode & 0o777, 0o600)
-        self.assertEqual([p.name for p in log_dir.iterdir()], [context.name])
+        self.assertEqual(sorted(p.name for p in log_dir.iterdir()), [".gitignore", context.name])
+        self.assertEqual((log_dir / ".gitignore").read_bytes(), b"*\n")
+        self.assertEqual([line for line in self._untracked() if ".dev-trio" in line], [])
         # One gh call: the number, all seven fields (with `number` alone gh
         # answers without asking the API), no prompt, nothing on stdin.
         self.assertEqual([(c["argv"], c["prompt"], c["stdin"]) for c in self.gh_calls()],
@@ -6352,7 +6461,7 @@ exit 0
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(result.stderr.splitlines(), lines)
-                self.assertEqual(list(log_dir.iterdir()), [])
+                self.assertEqual([p.name for p in log_dir.iterdir()], [".gitignore"])
                 if tool == "date":
                     self.assertFalse(mktemp_log.exists(), "mktemp ran after date failed")
         log_dir.chmod(0o775)
@@ -6361,7 +6470,7 @@ exit 0
         self.assertEqual(result.stdout, "")
         self.assertIn("unsafe team log directory", result.stderr.splitlines()[0])
         self.assertEqual(result.stderr.splitlines()[1:], lines)
-        self.assertEqual(list(log_dir.iterdir()), [])
+        self.assertEqual([p.name for p in log_dir.iterdir()], [".gitignore"])
 
     def mkdir_shim(self, target, fail="exit 1"):
         """PATH whose mkdir fails, with a marker, only when its last argument
@@ -6477,7 +6586,7 @@ exit 0
         os.close(reader)
         _, stderr = process.communicate(timeout=30)
         self.assertEqual(process.returncode, 2, stderr)
-        files = list((self.workspace / ".dev-trio/log/host-test").iterdir())
+        files = [p for p in (self.workspace / ".dev-trio/log/host-test").iterdir() if p.name != ".gitignore"]
         self.assertEqual(len(files), 1)
         # No JSON on stderr: only where the file is, and the marker.
         self.assertEqual(stderr.splitlines(), [
