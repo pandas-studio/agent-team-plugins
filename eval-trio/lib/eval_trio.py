@@ -310,6 +310,41 @@ def overlay(prepared: list[tuple[Path, Path, bytes]], target: Path) -> list[dict
     return entries
 
 
+def group_has_live_member(pgid: int) -> bool:
+    """Whether ps shows a member that is not a zombie. True when ps cannot tell."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
+                                stdin=subprocess.DEVNULL, text=True, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    rows = [line.split() for line in listed.stdout.splitlines()]
+    return any(row[0] == str(pgid) and not row[1].startswith("Z") for row in rows if len(row) == 2)
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the process group PROC leads. A group with nothing left to kill is not an error."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS answers EPERM for a group that holds only exited processes (#483).
+        if group_has_live_member(proc.pid):
+            raise
+
+
+def abandon(proc: subprocess.Popen) -> None:
+    """Best-effort end of PROC's group while another error is being handled."""
+    try:
+        kill_group(proc)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
               output_cap: int) -> tuple[dict[str, Any], bytes, bytes]:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch / "home"),
@@ -348,10 +383,7 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
             if outcome != "exit":
                 break
         if outcome != "exit":
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_group(proc)
             rc = proc.wait(timeout=5)
         else:
             remaining = timeout - (time.monotonic() - started)
@@ -359,31 +391,17 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
                 rc = proc.wait(timeout=max(0, remaining))
             except subprocess.TimeoutExpired:
                 outcome = "timeout"
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                kill_group(proc)
                 rc = proc.wait(timeout=5)
         # A check can exit after starting a child that closed inherited pipes.
         # It still belongs to this process group and must not outlive the run.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_group(proc)
     except KeyboardInterrupt:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
+        abandon(proc)
         raise
     except (OSError, subprocess.TimeoutExpired):
         outcome = "process-error"
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
+        abandon(proc)
         rc = proc.returncode
     finally:
         sel.close()
@@ -525,11 +543,7 @@ def review(wrapper: Path, role: str, model: str, workspace: Path, spec: Path,
         try:
             rc = proc.wait(timeout=600)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
+            abandon(proc)
             raise
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EvalError(f"{role} invocation failed: {exc}") from exc
