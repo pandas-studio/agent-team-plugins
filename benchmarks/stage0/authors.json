@@ -1,0 +1,12 @@
+{
+  "authors": {
+    "bench-codex": {
+      "command": "codex",
+      "args": ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "features.memories=false", "-m", "@CODEX_MODEL@", "-"]
+    },
+    "bench-claude": {
+      "command": "claude",
+      "args": ["-p", "--permission-mode", "acceptEdits", "--model", "@CLAUDE_MODEL@"]
+    }
+  }
+}

@@ -509,6 +509,34 @@ debate_conductor_prepare_log_dir() {
   printf '%s\n' "$physical"
 }
 
+# debate_conductor_prepare_log_dir for a team's run files: same output and statuses, and
+# a team directory that this call creates is kept out of Git by a .gitignore
+# holding `*`, which covers itself too. Without it `git add -A` takes the
+# transcripts. Copied from dev-trio's dev_trio_prepare_team_log_dir;
+# tests/test_vendored_copies.py keeps the two the same.
+# A directory that was there before is left alone, empty or not: it may be the
+# user's (a link, or DEBATE_LOG_DIR set to a source tree), and `*` would hide
+# their files from Git.
+# Known limits, both within the moment between the look and the write: a
+# directory that another process of the caller's makes at this very path then
+# counts as this call's, and a run that is killed then leaves a directory that
+# no later run adds the file to.
+debate_conductor_prepare_team_log_dir() {
+  local existed=1 dir path
+  [ -e "$1" ] || existed=0
+  dir=$(debate_conductor_prepare_log_dir "$1") || return $?
+  if [ "$existed" -eq 0 ]; then
+    path="$dir/.gitignore"
+    # noclobber: of two runs that start together, one makes the file. The inner
+    # subshell's stdout is the file, because after a failed write Bash 3.2
+    # prints the text again on whatever stdout is.
+    ( umask 077; set -C; ( printf '*\n' ) > "$path" ) 2>/dev/null || true
+    # The run works without the file, so this is only a warning.
+    [ -s "$path" ] || printf 'debate-conductor: could not write %q; Git may list the files of this run\n' "$path" >&2 || true
+  fi
+  printf '%s\n' "$dir"
+}
+
 # debate_conductor_check_log_path PATH [TEAM] — the walk debate_conductor_prepare_log_dir
 # makes over the existing part of the absolute PATH, as spelled. No directory is
 # created. With TEAM, a validated team id, PATH is a log base and PATH/TEAM, if

@@ -32,6 +32,8 @@ DOCTORS = (
     ("ralph-trio", ROOT / "ralph-trio" / "bin" / "ralph-trio-doctor.sh", 2),
     ("spec-trio", ROOT / "spec-trio" / "bin" / "spec-trio-doctor.sh", 1),
 )
+# The scripts a plugin installs, or runs from an installed plugin, cannot source UNSET_SH.
+UNSET_COPIES = (ROOT / "spec-trio" / "tests" / "smoke-pr5.sh", *(script for _, script, _ in DOCTORS))
 
 GIT_SHIM_HELPER = r"""
 import json
@@ -185,9 +187,11 @@ class BystanderRepositoryTests(unittest.TestCase):
                  if not name.startswith("GIT_") and name != "BASH_ENV"}
         clean.update(ISOLATED)
         repo = self.root / "bystander"
+        # The seed commit must not leave a detached maintenance process changing
+        # the bystander's .git directory while we compare its snapshots (#499).
         for args in (["init", "-q", str(repo)],
                      ["-C", str(repo), "-c", "user.name=Original", "-c", "user.email=original@example.com",
-                      "commit", "-q", "--allow-empty", "-m", "original"]):
+                      "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "original"]):
             subprocess.run(["git", *args], check=True, capture_output=True, env=clean)
         self.git_dir = repo / ".git"
         # `git config` writes to the file GIT_CONFIG names, whatever GIT_DIR says.
@@ -207,6 +211,13 @@ class BystanderRepositoryTests(unittest.TestCase):
                          f"the bystander repository changed\n{result.stdout}{result.stderr}")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
+
+    def test_a_new_maintenance_lock_is_still_a_change(self):
+        lock = self.git_dir / "objects" / "maintenance.lock"
+        with self.assertRaisesRegex(AssertionError, r"maintenance\.lock"):
+            self.run_beside([sys.executable, "-c",
+                             "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+                             str(lock)])
 
     @unittest.skipUnless(shutil.which("jq"), "the fixtures need jq")
     def test_python_fixtures_leave_it_alone(self):
@@ -230,9 +241,29 @@ class BystanderRepositoryTests(unittest.TestCase):
             "_", str(ROOT / "tests" / "smoke-hardening" / "lib.sh")])
         self.assertEqual(result.stdout, "1\n")
 
+    @unittest.skipUnless(shutil.which("jq"), "doctors need jq")
+    def test_doctor_fixtures_leave_it_alone(self):
+        home = self.root / "home"
+        home.mkdir()
+        # The siblings come from this checkout, so no real claude lists plugins,
+        # and the developer's model config is not read.
+        self.env.update(HOME=str(home), DEV_TRIO_BIN=str(ROOT / "dev-trio" / "bin"),
+                        DEBATE_CONDUCTOR_BIN=str(ROOT / "debate-conductor" / "bin"),
+                        AGENT_TEAM_MODELS_CONFIG=str(self.root / "absent.json"))
+        # Each line comes from a smoke that runs after a fixture commit; a doctor
+        # that skipped its smokes would leave the repository alone too.
+        ran = {
+            "ralph-trio": "pre-coding research grafted into the first coder prompt",
+            "spec-trio": "P3: Review and Review2 both got the commit range from the iter base",
+        }
+        for name, script, _ in DOCTORS:
+            with self.subTest(doctor=name):
+                result = self.run_beside(["bash", str(script)])
+                self.assertIn(ran[name], result.stdout)
+
 
 class ShellUnsetTests(unittest.TestCase):
-    """The shell smokes unset git's repository variables by name (#477)."""
+    """The shell smokes and the doctors unset git's repository variables by name (#477, #482)."""
 
     def statement(self):
         lines = UNSET_SH.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -249,12 +280,13 @@ class ShellUnsetTests(unittest.TestCase):
             env=dict(env, **dict.fromkeys(listed, "inherited")), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(set(listed) & json.loads(result.stdout).keys()), [],
-                         f"add these to {UNSET_SH.name} and smoke-pr5.sh")
+                         f"add these to {UNSET_SH.name} and its copies in UNSET_COPIES")
 
-    def test_plugin_smoke_carries_the_same_statement(self):
-        smoke = ROOT / "spec-trio" / "tests" / "smoke-pr5.sh"
+    def test_plugin_scripts_carry_the_same_statement(self):
         self.assertTrue(self.statement().startswith("unset GIT_"))
-        self.assertIn("\n" + self.statement(), smoke.read_text(encoding="utf-8"))
+        for script in UNSET_COPIES:
+            with self.subTest(script=script.name):
+                self.assertIn("\n" + self.statement(), script.read_text(encoding="utf-8"))
 
     def test_a_variable_that_cannot_be_unset_stops_the_script(self):
         # Without errexit, so that only the statement's own exit can stop it.
@@ -477,6 +509,33 @@ class DoctorGitIsolationTests(unittest.TestCase):
                         reported_dirs, failed_dirs,
                         f"{name}: expected failure lines for {failed_dirs}, got {reported_dirs}\n{result.stdout}",
                     )
+
+
+class BystanderRepositorySetupTests(unittest.TestCase):
+    def test_seed_commit_does_not_launch_automatic_maintenance(self):
+        # Inspect the real git commit rather than trying to catch a transient lock
+        # with a timed filesystem scan. Trace only this fixture's commit.
+        with tempfile.TemporaryDirectory(prefix="git maintenance trace ") as temporary:
+            trace = Path(temporary) / "trace.jsonl"
+            real_run = subprocess.run
+
+            def traced_run(argv, **kwargs):
+                if argv[0] == "git" and "commit" in argv:
+                    kwargs["env"] = dict(kwargs["env"], GIT_TRACE2_EVENT=str(trace))
+                return real_run(argv, **kwargs)
+
+            case = BystanderRepositoryTests()
+            self.addCleanup(case.doCleanups)
+            with mock.patch.object(subprocess, "run", side_effect=traced_run):
+                case.setUp()
+
+            events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(any(event.get("event") == "start" and
+                                "commit" in event.get("argv", []) for event in events))
+            self.assertEqual([event.get("argv") for event in events
+                              if event.get("event") == "child_start"
+                              and "maintenance" in event.get("argv", [])
+                              and "--auto" in event.get("argv", [])], [])
 
 
 if __name__ == "__main__":
