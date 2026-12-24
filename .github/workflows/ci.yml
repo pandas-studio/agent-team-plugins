@@ -113,17 +113,28 @@ jobs:
   # tests (#345). On 2026-12-16 the log directory checks (#373) doubled
   # test_debate_conductor_hosts locally (383 s to 812 s) and tests hit the
   # limit at 30m44s, so that module runs as its own part, tests-debate.
+  # `rest` and `tests` run on Intel, because arm64 runners are the scarce ones:
+  # on 2026-12-24 four of main's five arm64 jobs had none after 38 min, when an
+  # Intel job queued with them had started after 5 min. Intel is slower: `rest`
+  # took 33 min there (run 51506512512) and about 19 on arm64, so its limit is
+  # higher. The three parts left on arm64 keep that architecture tested.
   # The limits cap a hung run; they are not a budget to fill.
   macos-part:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       # A failed part does not cancel the others, so a re-run is of that part.
       fail-fast: false
       matrix:
-        part: [tests, tests-dev, tests-debate, smoke, rest]
-    timeout-minutes: 35
+        include:
+          - { part: tests, runner: macos-26-intel, check_minutes: 50 }
+          - { part: tests-dev, runner: macos-latest, check_minutes: 30 }
+          - { part: tests-debate, runner: macos-latest, check_minutes: 30 }
+          - { part: smoke, runner: macos-latest, check_minutes: 30 }
+          - { part: rest, runner: macos-26-intel, check_minutes: 50 }
+    name: macos-part (${{ matrix.part }})
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,9 +150,24 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      - run: brew install shellcheck
+      # Only `rest` runs shellcheck. Not from brew: on the Intel image
+      # `brew install shellcheck` hung for 49 min and the runner was lost
+      # (run 51339868370). check.sh fails if shellcheck is missing here.
+      - name: Install shellcheck from its release archive
+        if: matrix.part == 'rest'
+        timeout-minutes: 5
         env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
+          SC_VERSION: v0.12.0
+          SC_SHA256: 5d7d970bb3b1f4bbc085bb832931732628969873df9e13678cd0204ab540fc65
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/shellcheck.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$archive" \
+            "https://github.com/koalaman/shellcheck/releases/download/$SC_VERSION/shellcheck-$SC_VERSION.darwin.x86_64.tar.gz"
+          echo "$SC_SHA256  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-$SC_VERSION" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/shellcheck-$SC_VERSION/shellcheck" --version
       - name: Put /bin/bash (3.2) first on PATH
         run: |
           mkdir -p "$RUNNER_TEMP/bash32"
@@ -172,7 +198,7 @@ jobs:
           os.setsid();
           print("check.sh pid", os.getpid(), "pgid", os.getpgid(0), "sid", os.getsid(0), flush=True);
           os.execv("/bin/bash", ["/bin/bash", "scripts/check.sh", os.environ["CHECK_PART"]])'
-        timeout-minutes: 30
+        timeout-minutes: ${{ matrix.check_minutes }}
         env:
           CI: "true"
           CHECK_PART: ${{ matrix.part }}
