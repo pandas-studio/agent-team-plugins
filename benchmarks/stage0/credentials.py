@@ -10,11 +10,11 @@ spending limit, stores it in the macOS keychain and revokes it after the run:
 (`-w` as the last word makes `security` ask for the key, so it is in no shell
 history.) A runner reads a key when it starts and hands it to that CLI's
 containers in one environment variable. `docker run` gets the variable's name
-on its command line and the value through its own environment, so no process
-list and no record of an attempt holds it. Codex reads CODEX_API_KEY without
+on its command line and the value through its own environment, so neither that
+command line nor a record the runner writes holds it. Codex reads CODEX_API_KEY without
 writing an auth.json.
 
-As soon as an attempt's container is gone, found_in() looks for the key in
+As soon as an attempt's container is gone, search() looks for the key in
 everything it left, before anything else reads it. It finds the key as it was
 given, not an encoded or a divided one. An attempt the runner did not finish
 was perhaps not searched; this does it by hand, with both keys:
@@ -23,16 +23,18 @@ was perhaps not searched; this does it by hand, with both keys:
 """
 
 import os
-import stat
 import subprocess
 import sys
+import tempfile
+import time
 
 VARIABLES = {"codex": "CODEX_API_KEY", "claude": "ANTHROPIC_API_KEY"}
 SERVICES = {"codex": "stage0-benchmark-codex", "claude": "stage0-benchmark-claude"}
 CHUNK = 1024 * 1024
 # An attempt leaves some megabytes. More than this is not searched, and said to be so.
 MOST_BYTES = 1024 * 1024 * 1024
-MOST_ENTRIES = 200000
+MOST_SECONDS = 120
+CLEAN = "not found"
 
 
 class Missing(Exception):
@@ -52,59 +54,42 @@ def read(cli):
     # A short or odd value is a slip of the hand, and searching for it would match anything.
     if len(key) < 20 or not all("!" <= letter <= "~" for letter in key):
         raise Missing("the keychain item %s does not hold an API key" % service)
+    if key.startswith("sk-ant-") != (cli == "claude"):
+        raise Missing("the keychain item %s holds a key of the other vendor" % service)
     return key
 
 
-def found_in(directory, key):
-    """Paths under directory whose name or content holds key, and what could not be searched.
+def search(directory, key):
+    """CLEAN, or in words that the key was found or that not everything could be searched.
 
-    No link is followed, no path is reported with the key in it, and the search is bounded:
-    a container wrote these files.
+    tar turns the whole tree into one stream: names, link targets and contents, without
+    following a link or opening a pipe. Nothing it prints is passed on, because a name may
+    hold a key. Any warning means that something is missing from the stream.
     """
-    needle, found, entries, budget = key.encode("ascii"), [], 0, MOST_BYTES
-
-    def report(path, why=""):
-        shown = os.fsencode(os.path.relpath(path, str(directory))).decode("utf-8", "backslashreplace")
-        found.append(shown.replace(key, "<the key>") + why)
-
-    for parent, names, files in os.walk(str(directory), followlinks=False,
-                                        onerror=lambda error: report(error.filename, " (could not be read)")):
-        for name in sorted(names + files):
-            path = os.path.join(parent, name)
-            entries += 1
-            if entries > MOST_ENTRIES:
-                report(path, " (and what follows: too many files to search)")
-                return found
-            if key in name:
-                report(path)
-                continue
-            try:
-                state = os.lstat(path)
-                if stat.S_ISLNK(state.st_mode):
-                    if needle in os.fsencode(os.readlink(path)):
-                        report(path)
-                elif stat.S_ISREG(state.st_mode):
-                    budget -= state.st_size
-                    if budget < 0:
-                        report(path, " (and what follows: too large to search)")
-                        return found
-                    if _holds(path, needle):
-                        report(path)
-            except OSError:
-                report(path, " (could not be read)")
-    return found
-
-
-def _holds(path, needle):
-    kept = b""
-    with open(path, "rb") as handle:
-        while True:
-            data = handle.read(CHUNK)
-            if not data:
-                return False
-            if needle in kept + data:
-                return True
-            kept = (kept + data)[-(len(needle) - 1):]
+    needle, kept, size = key.encode("ascii"), b"", 0
+    deadline = time.monotonic() + MOST_SECONDS
+    with tempfile.TemporaryFile() as warnings:
+        tar = subprocess.Popen(["tar", "--format", "gnutar", "--no-xattrs", "--no-acls", "--no-mac-metadata",
+                                "-cf", "-", "-C", str(directory), "."],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=warnings)
+        try:
+            while True:
+                data = tar.stdout.read(CHUNK)
+                if not data:
+                    break
+                if needle in kept + data:
+                    return "the key was found"
+                kept = (kept + data)[-(len(needle) - 1):]
+                size += len(data)
+                if size > MOST_BYTES or time.monotonic() > deadline:
+                    return "not searched to the end: too large"
+            if tar.wait() != 0 or warnings.seek(0, os.SEEK_END):
+                return "not searched to the end: something could not be read"
+            return CLEAN
+        finally:
+            tar.kill()
+            tar.stdout.close()
+            tar.wait()
 
 
 def main(argv):
@@ -112,13 +97,13 @@ def main(argv):
         print("usage: credentials.py DIRECTORY", file=sys.stderr)
         return 2
     try:
-        found = {cli: found_in(argv[0], read(cli)) for cli in sorted(VARIABLES)}
+        found = {cli: search(argv[0], read(cli)) for cli in sorted(VARIABLES)}
     except Missing as missing:
         print("credentials: %s" % missing, file=sys.stderr)
         return 2
-    for cli, paths in found.items():
-        print("%s: %s" % (cli, "not found" if not paths else ", ".join(paths)))
-    return 1 if any(found.values()) else 0
+    for cli, result in found.items():
+        print("%s: %s" % (cli, result))
+    return 0 if set(found.values()) == {CLEAN} else 1
 
 
 if __name__ == "__main__":

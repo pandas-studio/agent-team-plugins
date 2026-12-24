@@ -44,13 +44,24 @@ class Read(unittest.TestCase):
             for shown in ("short-secret", KEY):
                 self.assertNotIn(shown, str(caught.exception))
 
+    def test_a_key_of_the_other_vendor_is_refused(self):
+        for cli, key in (("codex", "sk-ant-" + KEY), ("claude", "sk-" + KEY)):
+            done = subprocess.CompletedProcess([], 0, stdout=key.encode())
+            with mock.patch.object(credentials.subprocess, "run", return_value=done), \
+                    self.assertRaises(credentials.Missing, msg=cli) as caught:
+                credentials.read(cli)
+            self.assertIn("other vendor", str(caught.exception))
+            self.assertNotIn(key, str(caught.exception))
+
     def test_no_security_program(self):
         with mock.patch.object(credentials.subprocess, "run", side_effect=FileNotFoundError("security")):
             with self.assertRaises(credentials.Missing):
                 credentials.read("claude")
 
 
-class FoundIn(unittest.TestCase):
+class Search(unittest.TestCase):
+    FOUND = "the key was found"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -58,72 +69,71 @@ class FoundIn(unittest.TestCase):
 
     def test_nothing_to_find(self):
         (self.root / "a").write_text("nothing " + KEY[:-1], encoding="utf-8")
-        self.assertEqual(credentials.found_in(self.root, KEY), [])
+        (self.root / "\ud55c\uae00 \u00e9").mkdir()
+        os.mkfifo(str(self.root / "pipe"))
+        self.assertEqual(credentials.search(self.root, KEY), credentials.CLEAN)
 
-    def test_content_name_and_link(self):
-        (self.root / "deep").mkdir()
-        (self.root / "deep" / "db").write_bytes(b"\0\xff" + KEY.encode() + b"\0")
-        (self.root / ("log-" + KEY)).write_text("", encoding="utf-8")
-        os.symlink("/nowhere/" + KEY, str(self.root / "link"))
-        self.assertEqual(sorted(credentials.found_in(self.root, KEY)), ["deep/db", "link", "log-<the key>"])
+    def test_wherever_the_key_is(self):
+        def content(root):
+            (root / "db").write_bytes(b"\0\xff" + KEY.encode() + b"\0")
+
+        def file_name(root):
+            (root / ("log-" + KEY)).write_text("", encoding="utf-8")
+
+        def long_path(root):
+            deep = root / ("d" * 90) / ("e" * 90 + KEY)
+            deep.mkdir(parents=True)
+
+        def link(root):
+            os.symlink("/nowhere/" + KEY, str(root / "link"))
+
+        def sparse(root):
+            with open(str(root / "sparse"), "wb") as handle:
+                handle.seek(3 * credentials.CHUNK)
+                handle.write(KEY.encode())
+        for number, put in enumerate((content, file_name, long_path, link, sparse)):
+            place = self.root / str(number)
+            (place / "inside").mkdir(parents=True)
+            put(place / "inside")
+            self.assertEqual(credentials.search(place, KEY), self.FOUND, put.__name__)
 
     def test_across_two_reads(self):
-        for before in range(credentials.CHUNK - len(KEY) - 1, credentials.CHUNK + 2):
-            (self.root / "big").write_bytes(b"x" * before + KEY.encode() + b"y")
-            self.assertEqual(credentials.found_in(self.root, KEY), ["big"], before)
+        for chunk in range(len(KEY), 4 * len(KEY)):
+            (self.root / "f").write_bytes(b"x" * 700 + KEY.encode() + b"y")
+            with mock.patch.object(credentials, "CHUNK", chunk):
+                self.assertEqual(credentials.search(self.root, KEY), self.FOUND, chunk)
 
     def test_a_link_is_not_followed(self):
         with tempfile.TemporaryDirectory() as other:
             (Path(other) / "outside").write_text(KEY, encoding="utf-8")
             os.symlink(other, str(self.root / "directory"))
             os.symlink(str(Path(other) / "outside"), str(self.root / "file"))
-            self.assertEqual(credentials.found_in(self.root, KEY), [])
-
-    def test_a_pipe_does_not_block(self):
-        os.mkfifo(str(self.root / "pipe"))
-        self.assertEqual(credentials.found_in(self.root, KEY), [])
+            self.assertEqual(credentials.search(self.root, KEY), credentials.CLEAN)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")
-    def test_what_cannot_be_read_is_reported(self):
-        (self.root / "file").write_text("x", encoding="utf-8")
-        (self.root / "file").chmod(0)
-        (self.root / "directory").mkdir(mode=0)
-        self.addCleanup((self.root / "directory").chmod, 0o700)
-        self.assertEqual(sorted(credentials.found_in(self.root, KEY)),
-                         ["directory (could not be read)", "file (could not be read)"])
+    def test_what_cannot_be_read_is_not_clean(self):
+        for number, text in enumerate(("x", None)):  # an empty file hides nothing
+            place = self.root / str(number)
+            (place / "inside").mkdir(parents=True)
+            locked = place / "inside" / "locked"
+            locked.mkdir() if text is None else locked.write_text(text, encoding="utf-8")
+            locked.chmod(0)
+            self.addCleanup(locked.chmod, 0o700)
+            self.assertIn("could not be read", credentials.search(place, KEY), text)
 
-
-    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
-    def test_the_key_is_never_part_of_what_is_reported(self):
-        inside = self.root / ("d-" + KEY) / "inside"
-        inside.mkdir(parents=True)
-        (inside / "file").write_text(KEY, encoding="utf-8")
-        locked = self.root / ("locked-" + KEY)
-        locked.mkdir(mode=0)
-        self.addCleanup(locked.chmod, 0o700)
-        (self.root / ("unreadable-" + KEY)).write_text("x", encoding="utf-8")
-        (self.root / ("unreadable-" + KEY)).chmod(0)
-        found = credentials.found_in(self.root, KEY)
-        self.assertNotIn(KEY, "\n".join(found))
-        self.assertIn("d-<the key>/inside/file", found)
-        self.assertIn("locked-<the key> (could not be read)", found)
-        self.assertEqual(credentials.found_in(locked, KEY), [". (could not be read)"])
-
-    def test_the_search_is_bounded_and_says_so(self):
-        with open(str(self.root / "a-sparse"), "wb") as handle:
-            handle.truncate(credentials.MOST_BYTES + 1)
-        (self.root / "b").write_text(KEY, encoding="utf-8")
-        self.assertEqual(credentials.found_in(self.root, KEY), ["a-sparse (and what follows: too large to search)"])
-        (self.root / "a-sparse").unlink()
-        with mock.patch.object(credentials, "MOST_ENTRIES", 0):
-            self.assertEqual(credentials.found_in(self.root, KEY), ["b (and what follows: too many files to search)"])
+    def test_the_search_is_bounded(self):
+        (self.root / "f").write_bytes(b"x" * 100000)
+        for name, bound in (("MOST_BYTES", 1000), ("MOST_SECONDS", -1)):
+            with mock.patch.object(credentials, name, bound):
+                self.assertIn("too large", credentials.search(self.root, KEY), name)
 
     def test_by_hand(self):
         with mock.patch.object(credentials, "read", lambda cli: KEY + cli), contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(credentials.main([str(self.root)]), 0)
-            (self.root / "f").write_text(KEY + "claude", encoding="utf-8")
+            (self.root / (KEY + "codex")).write_text(KEY + "claude", encoding="utf-8")
             self.assertEqual(credentials.main([str(self.root)]), 1)
-        self.assertEqual(said.getvalue(), "claude: not found\ncodex: not found\nclaude: f\ncodex: not found\n")
+        self.assertEqual(said.getvalue(), "claude: not found\ncodex: not found\n"
+                                          "claude: the key was found\ncodex: the key was found\n")
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(credentials.main([]), 2)
 
@@ -206,7 +216,7 @@ class Containers(unittest.TestCase):
                 self.assertFalse((directory / "solution").exists(), role)
                 self.assertFalse((directory / "evidence.json").exists(), role)
                 kept = (directory / "attempt.json").read_text(encoding="utf-8")
-                self.assertEqual(sorted(json.loads(kept)["key_found_in"]), ["repo/<the key>", "repo/m.py"], role)
+                self.assertEqual(json.loads(kept)["key_search"], "the key was found", role)
                 self.assertNotIn(KEY, kept + str(caught.exception), role)
                 proof, state = classify.load(directory / "evidence.json")
                 self.assertFalse(classify.validity(record, proof, state)[0], role)

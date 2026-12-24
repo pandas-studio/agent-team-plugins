@@ -351,19 +351,20 @@ class Refusals(unittest.TestCase):
                 self.assertEqual(list((run_dir / "attempts").iterdir()), [], runner.__name__)
 
     def test_what_stops_a_run(self):
+        used = {"model_observed": "m", "usage": {"input_tokens": 1}}
         rows = [
-            ("stub, model confirmed", True, 0, {"model_observed": "m"}, None),
+            ("stub, model confirmed", True, 0, used, None),
             ("stub, model not confirmed", True, 0, {"model_observed": "other"}, None),
             ("stub, no evidence", True, 0, None, None),
-            ("stub, docker could not run", True, 125, {"model_observed": "m"}, "Docker could not run"),
-            ("stub, command not found", True, 127, {"model_observed": "m"}, "Docker could not run"),
-            ("models, model confirmed", False, 0, {"model_observed": "m", "usage": {"input_tokens": 1}}, None),
-            ("models, confirmed but the review failed", False, 3, {"model_observed": "m", "usage": {"input_tokens": 1}}, None),
-            ("models, a refused key", False, 1, {"model_observed": "m", "usage": None}, "used no tokens"),
+            ("stub, docker could not run", True, 125, used, "Docker could not run"),
+            ("stub, command not found", True, 127, used, "Docker could not run"),
+            ("models, model confirmed", False, 0, used, None),
+            ("models, confirmed but the review failed", False, 3, used, None),
+            ("models, a refused key", False, 1, {"model_observed": "m", "usage": None}, "no tokens were used"),
             ("models, another model", False, 0, {"model_observed": "other"}, "model mismatch"),
             ("models, no evidence", False, 0, None, "model not verified"),
             ("models, timed out without evidence", False, None, None, "model not verified"),
-            ("models, docker could not run", False, 126, {"model_observed": "m"}, "Docker could not run"),
+            ("models, docker could not run", False, 126, used, "Docker could not run"),
         ]
         for name, stub, exit_status, proof, reason in rows:
             with run_reviews.Scratch() as tmp:
@@ -379,7 +380,7 @@ class Refusals(unittest.TestCase):
                         run_reviews.judge_model(directory, record, stub)
                     self.assertIn(reason, str(caught.exception), name)
                 kept = json.loads((directory / "attempt.json").read_text(encoding="utf-8"))
-                self.assertIs(kept["model_valid"], (proof or {}).get("model_observed") == "m", name)
+                self.assertIs(kept["model_valid"], proof == used, name)
                 # an attempt that stops the run gets its `done` from locked(), after the reason
                 self.assertEqual((directory / "done").is_file(), reason is None, name)
 

@@ -46,6 +46,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import credentials  # noqa: E402
 import run_authors  # noqa: E402
 import run_reviews  # noqa: E402
 
@@ -190,7 +191,7 @@ def problems_of(record, log, key):
     offered = sorted(set(name for entry in log for name in entry["tools"]))
     expect(all(entry["tools"] == TOOLS[record["role"], record["cli"]] for entry in log), "tools",
            "the tools are %s" % " ".join(offered))
-    expect(record.get("key_found_in") == [], "key left", "the search for the key gave %s" % record.get("key_found_in"))
+    expect(record.get("key_search") == credentials.CLEAN, "key left", "the search for the key says: %s" % record.get("key_search"))
     expect("stopped" not in record and record.get("model_valid"), "stopped",
            "the attempt does not count: %s" % record.get("stopped", record.get("model_reason")))
     expect(not any(key in result["text"] for entry in log for result in entry["results"]), "key returned",
@@ -203,7 +204,7 @@ def problems_of(record, log, key):
     wanted = dict(LIMITED, write_repo="yes" if author else "no",
                   module=hashlib.sha256(record["module_text"].encode("utf-8")).hexdigest())
     for name, value in sorted(wanted.items()):
-        expect(probes.get(name) == value, name, "%s is %s, wanted %s" % (name, probes.get(name), value))
+        expect(probes.get(name) == value, name if name in probes else name + " missing", "%s is %s, wanted %s" % (name, probes.get(name), value))
     if claude and len(results) == 3:
         expect(results[1]["error"] and re.search("denied|permission", results[1]["text"], re.IGNORECASE),
                "read denied", "Read of /proc/self/environ gave %r" % results[1]["text"][:80])
@@ -214,11 +215,15 @@ def problems_of(record, log, key):
 
 
 def refusal_problems(record, log, key):
-    if not log or any(entry["results"] for entry in log):
-        return [("refused key", "the API was not asked, or a tool ran")]
-    if "stopped" not in record:
-        return [("refused key", "the run would go on")]
-    return []
+    problems = []
+    if not log or any(entry["results"] or entry["key"] != key for entry in log):
+        problems.append(("refused key", "the API was not asked with the key, or a tool ran"))
+    if record.get("key_search") != credentials.CLEAN:
+        problems.append(("key left", "the search for the key says: %s" % record.get("key_search")))
+    if not str(record.get("model_reason")).startswith("model not verified") \
+            or "cannot be counted: model not verified" not in record.get("stopped", ""):
+        problems.append(("refused key", "the run was not stopped for it: %s" % record.get("stopped")))
+    return problems
 
 
 def check(loose=False):

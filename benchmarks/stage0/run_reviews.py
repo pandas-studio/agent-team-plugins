@@ -363,14 +363,12 @@ def stop_when_key_left(directory, record, key):
     """
     if key is None:
         return
-    found = credentials.found_in(directory, key)
-    record["key_found_in"] = found[:20]
+    record["key_search"] = credentials.search(directory, key)
     write_json(directory / "attempt.json", record)
-    if found:
-        raise Stopped("%s: the API key of %s is, or may be, in what the attempt left: %s%s. Revoke the key and "
-                      "publish nothing of this attempt."
-                      % (record["attempt"], record["cli"], ", ".join(found[:5]),
-                         " and %d more" % (len(found) - 5) if len(found) > 5 else ""), finished=directory)
+    if record["key_search"] != credentials.CLEAN:
+        raise Stopped("%s: the search of what the attempt left for the API key of %s says: %s. Take the key as "
+                      "leaked: revoke it and publish nothing of this attempt."
+                      % (record["attempt"], record["cli"], record["key_search"]), finished=directory)
 
 
 class Scratch:
@@ -516,10 +514,9 @@ def judge_model(directory, record, stub):
     """Record whether the attempt's model is confirmed, and stop the run when a person should look.
 
     Three things stop a run here: Docker could not start the container, and, in a run that
-    calls models, an attempt whose model is not the approved one or that used no tokens. Codex
-    names the model in its records before the vendor has answered, so with a refused key only
-    the missing token count shows that no model was reached. Going on would spend the schedule
-    on attempts that cannot be counted.
+    calls models, an attempt that classify.validity does not count: another model, or no
+    tokens, as with a refused key. Going on would spend the schedule on attempts that cannot
+    be counted.
 
     This is the last step of an attempt: from here on it is on disk in full. An attempt
     that does not stop the run gets its `done` here; one that does gets it from locked(),
@@ -534,9 +531,6 @@ def judge_model(directory, record, stub):
     if not stub and not record["model_valid"]:
         raise Stopped("%s cannot be counted: %s." % (record["attempt"], record["model_reason"]),
                       finished=directory)
-    if not stub and not proof.get("usage"):
-        raise Stopped("%s used no tokens according to the CLI's records, so no model may have answered: is the "
-                      "API key valid? See stderr.txt and log/ of the attempt." % record["attempt"], finished=directory)
     mark_done(directory)
 
 

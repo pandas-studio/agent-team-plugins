@@ -117,10 +117,12 @@ attempt's `attempt.json` and `evidence.json` before going on.
   the CLIs can and do is not measured.
 - **Permissions.** Each CLI's own sandbox limits the commands it runs, and
   `check_permissions.py` measures the outcome with the real CLIs and a
-  stand-in API: a reviewer's command can read and run the code, cannot write
+  stand-in API. It tries one shell command per attempt and one connection, to
+  the only server there is: a reviewer's command can read and run the code, cannot write
   to the repository or the home directory, opens no connection and sees no
   key; an author's command can also write to the repository. Web search and
-  subagents are off for both. Three differences are left. Codex refuses
+  subagents are off for both. Three differences are left; the first two were seen while the check was
+  written and are not part of it. Codex refuses
   commands of the form `rm -f`, Claude Code does not. Claude Code's commands
   can write to a temporary directory, a Codex reviewer's cannot. Claude Code
   has a Read tool, and an author's also Edit and Write, beside the shell.
@@ -197,8 +199,8 @@ python3 benchmarks/stage0/check_permissions.py   # uses made-up keys, calls no m
 A runner gives a key only to that vendor's CLI, in one environment variable
 of the attempt's container. When the container is gone it looks for the key
 in what the attempt left, before anything reads, copies or grades that, and
-stops the run when it finds the key or cannot search everything (1 GiB and
-200,000 files at most). Delete the two keychain items and revoke the keys after the run,
+stops the run when it finds the key or cannot search everything (1 GiB or two
+minutes at most). Delete the two keychain items and revoke the keys after the run,
 whatever came of it.
 
 Whether a key is valid shows only in the first attempt of each CLI: with a
