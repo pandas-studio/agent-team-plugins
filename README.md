@@ -106,12 +106,14 @@ Before you start, know that:
   which can allow writing ([#265](https://github.com/pandas-studio/agent-team-plugins/issues/265)).
 - **The coding loops in ralph-trio and spec-trio edit and commit code.** Run
   them on a separate branch or worktree.
-- **Transcripts are saved inside your project by default.** dev-trio and
-  debate-conductor keep the log folders they create out of Git, but not a dev-trio
-  folder made [before 0.8.107](./dev-trio/README.md#logs), a debate-conductor
-  folder made [before 0.5.95](./debate-conductor/README.md#logs), or a context
-  file that you or the host put in `.debate-conductor/log/`. The other plugins do
-  not yet. To cover all of these, exclude the folders in your clone:
+- **Transcripts are saved inside your project by default.** dev-trio,
+  debate-conductor and langgraph-conductor keep the folders they create out of
+  Git. That leaves four cases: ralph-trio and spec-trio, which do not do this yet;
+  folders made before [dev-trio 0.8.107](./dev-trio/README.md#logs),
+  [debate-conductor 0.5.95](./debate-conductor/README.md#logs) or
+  [langgraph-conductor 0.1.21](./runtime/README.md#what-the-run-saves); context
+  files in `.debate-conductor/log/`; and a write that failed with a warning. To
+  cover all of them, exclude the folders in your clone:
 
   ```bash
   printf '\n%s' .dev-trio/ .debate-conductor/ .ralph-trio/ .spec-trio/ .agent-team/ '' >> "$(git rev-parse --git-path info/exclude)"
