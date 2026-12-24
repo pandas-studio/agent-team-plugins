@@ -1,0 +1,15 @@
+{
+  "models": {
+    "bench-codex": {
+      "command": "codex",
+      "prompt_via": "stdin",
+      "args": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-c", "features.memories=false", "-m", "@CODEX_MODEL@", "-"],
+      "final_args": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-c", "features.memories=false", "-m", "@CODEX_MODEL@", "--output-last-message", "{final}", "-"]
+    },
+    "bench-claude": {
+      "command": "claude",
+      "prompt_via": "stdin",
+      "args": ["-p", "--model", "@CLAUDE_MODEL@"]
+    }
+  }
+}
