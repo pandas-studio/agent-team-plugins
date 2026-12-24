@@ -1,0 +1,152 @@
+# Stage 0 of the review benchmark
+
+[RFC 0006](../../rfcs/0006-review-benchmark.md) asks whether a
+review by another vendor's model finds more than a review by the author's own
+model. Stage 0 answers none of that. It checks that the apparatus works: 40
+reviews (10 candidates with a seeded bug and 10 correct ones, each read once
+by two reviewers) and 2 author calls on a practice task. This directory is
+that apparatus. It is not a plugin and has no version.
+
+Nothing here calls a model. Everything below runs with a stand-in CLI, and a
+run without the stand-in stops before its first attempt (see the last
+section).
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `tasks/<id>/` | The published part of a task: `task.md` (the only text a reviewer or author gets), `base/` (the skeleton, which becomes the baseline commit) and `candidate/` (the change under review) |
+| `withheld.sha256`, `withheld.py` | The hashes of the parts that are not published yet, and the tool that checks them: each task's `hidden_tests/`, `reference/` and `meta.json` (class, number of tests, mutants, the seeded bug and its fix) |
+| `validate_tasks.py` | Accepts a task when its reference passes the hidden tests, each of at least three different mutants fails, and the candidate ends as its class says. "Fails" means every test ran and one failed |
+| `run_reviews.py` | One container per review, through `ask-reviewer.sh --summary -m <id> --with-spec` |
+| `run_authors.py` | One container per author call, then the hidden tests |
+| `models.json`, `authors.json` | The two reviewers and the two authors, with sandbox and model name fixed |
+| `evidence.py` | Reads the model and the token counts from each CLI's own records |
+| `classify.py` | The four classes of RFC section 3, and separately whether an attempt may be counted |
+| `make_sheet.py` | The sheet a person labels, without reviewer names |
+| `check_isolation.py` | What a reviewer's and an author's container is given and can read |
+| `stub_cli.py` | The stand-in CLI |
+| `Dockerfile` | `base` (what the wrapper needs) and `cli` (adds codex and Claude Code at fixed versions) |
+
+## Withheld until the run is over
+
+This repository is public and a real attempt has the network. A task's hidden
+tests, its reference solution and its `meta.json` say what a reviewer must
+not know, so they are not in the repository before the run. `withheld.sha256`
+lists the hash of each of those 63 files: it fixes them before the run, and
+`python3 benchmarks/stage0/withheld.py check DIR` shows that a directory holds
+exactly those files. They are published, beside the tasks, with the results.
+
+Until then they are in a directory `withheld/` beside this file, which Git
+ignores, on the machine of whoever runs the benchmark. Without it the
+commands below stop with a message, and the tests that build attempts are
+skipped.
+
+## Run it without a model
+
+```sh
+docker build --target base -t stage0-attempt:base benchmarks/stage0
+python3 benchmarks/stage0/withheld.py check          # 63 files, all as listed
+python3 benchmarks/stage0/validate_tasks.py          # 21 of 21 tasks accepted
+python3 benchmarks/stage0/check_isolation.py         # isolation check: passed
+python3 benchmarks/stage0/check_isolation.py --self-test
+python3 -m unittest benchmarks/stage0/test_classify.py benchmarks/stage0/test_evidence.py \
+  benchmarks/stage0/test_make_sheet.py benchmarks/stage0/test_validate_tasks.py \
+  benchmarks/stage0/test_run_reviews.py benchmarks/stage0/test_run_authors.py
+```
+
+`scripts/check.sh` does not find these tests. The tests that need Docker are
+skipped, with a message, when an image is missing; one of them needs the
+`cli` image.
+
+## What a run leaves
+
+`RUN_DIR` must be outside the checkout, and its path must not hold the user's
+name, the home directory or the machine's name: a container can read the host
+path of every directory mounted into it (`/proc/self/mountinfo`).
+
+The first invocation copies `dev-trio/` and this directory, without ignored
+files, to `RUN_DIR/snapshot`, and adds the withheld files after checking them
+against `withheld.sha256`. Every attempt is built from that copy, so a change
+in the checkout during a run changes nothing. `RUN_DIR` also keeps the
+settings and the schedule of its first invocation; a later invocation with
+other ones, or one that finds the snapshot changed, is refused.
+
+Each attempt has a directory under `RUN_DIR/attempts` (`a001`… for reviews,
+`w001`… for authors):
+
+- `attempt.json` is written before the container starts, as soon as it ends
+  and after the results are collected. The exit status and a timeout in it
+  are what the runner saw.
+- `review.json` is the wrapper's result file, when the call left one.
+- `evidence.json` is what the CLI's own records say about the model.
+- `home/`, `log/` and `repo/` are the container's home, the wrapper's log
+  directory and the reviewed copy.
+
+An attempt that has a directory is never run again. A failed attempt stays a
+failure.
+
+A run stops, and `RUN_DIR/stopped` says why, when Docker could not start a
+container, when a container that timed out cannot be confirmed stopped, and,
+in a run that calls models, at the first attempt whose model is not confirmed
+to be the approved one. Nothing starts in that `RUN_DIR` until the file is
+removed. Start a run that calls models with `--limit 1` and read that
+attempt's `attempt.json` and `evidence.json` before going on.
+
+## Limits
+
+- **Network and this repository.** A real attempt needs the network to reach
+  its model, and nothing here narrows it to that. The repository is public,
+  and the wrapper's manifest, which is in the container, names it. That is
+  why the hidden tests, the references and `meta.json` are withheld (above).
+  What is published can still be fetched by a CLI that chooses to: every
+  task's description and candidate, and this directory's programs. Whether
+  the CLIs can and do is not measured.
+- **Permissions.** `models.json` gives Codex a read-only sandbox and gives
+  Claude Code its headless defaults. What each may run or write is not
+  measured and not matched yet, and only Codex's own record states its
+  sandbox. RFC section 5 asks for both.
+- The containers were run on Docker Desktop for macOS, which shows a mounted
+  directory as owned by the container's user. A Linux host has not been tried.
+- `check_isolation.py` says what a process in the container can read. What
+  the real CLIs do with their own configuration, tools and sandbox is checked
+  with the real CLIs, after credentials are in place. It recognises a
+  withheld file by its whole content: a part of one inside another file, and
+  the Git objects of a copy, are not looked into.
+- The hidden tests and the code under test share one Python process. That is
+  enough for code that is merely wrong, and no defence against code written
+  to deceive its tests. Stage 0 grades this directory's files and two answers
+  to a practice task.
+- The reviewers differ from the product's defaults: the sandbox and the model
+  are fixed in `models.json`, where the built-in `codex` model passes no
+  `--sandbox` argument.
+- An attempt whose records name no model or more than one, or hold more than
+  one session, cannot be counted. A Claude Code subagent that ran another
+  model makes it more than one.
+- An author's call that exits with an error or times out is `no-solution`
+  whatever it left in the module. The hidden tests run on Python 3.13 and the
+  attempt containers hold Python 3.11.
+- What a container writes to its output, its home and its log directory is
+  kept without a size limit. Only what the runner reads back from there is
+  bounded, and no link is followed when it does.
+- The images are recorded by their id for each run, but the Dockerfile
+  installs Debian packages without fixing their versions, so two builds can
+  differ.
+- A container sees the host path of `RUN_DIR` and the attempt's number in its
+  mount table. The runner refuses a `RUN_DIR` whose path would name the user
+  or the machine there.
+- The repository an author's container wrote to is read as plain files. Git
+  is never run on it, and a reviewed copy is not read again after its review.
+
+## Calling models
+
+Not before the repository owner has decided how credentials reach the
+container, which two model names are fixed, and how many calls are allowed.
+Until then no part of this directory puts a credential into a container: an
+attempt's home directory starts empty, so both CLIs report that they are not
+logged in and a run without `--stub` stops before its first attempt.
+
+Both runners also refuse to call a model without `--max-calls`, with
+uncommitted changes under `dev-trio/` or `benchmarks/`, once `RUN_DIR` holds
+that many attempts (reviews and authors together), and while another runner
+is working in `RUN_DIR`.
