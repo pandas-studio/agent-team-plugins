@@ -106,13 +106,15 @@ Before you start, know that:
   which can allow writing ([#265](https://github.com/pandas-studio/agent-team-plugins/issues/265)).
 - **The coding loops in ralph-trio and spec-trio edit and commit code.** Run
   them on a separate branch or worktree.
-- **Transcripts are saved inside your project by default.** dev-trio keeps the
-  log folders it creates out of Git (one made before 0.8.107 needs
-  [a rule from you](./dev-trio/README.md#logs)). The other plugins do not yet,
-  so exclude their folders in your clone before you use them:
+- **Transcripts are saved inside your project by default.** dev-trio and
+  debate-conductor keep the log folders they create out of Git, but not a dev-trio
+  folder made [before 0.8.107](./dev-trio/README.md#logs), a debate-conductor
+  folder made [before 0.5.95](./debate-conductor/README.md#logs), or a context
+  file that you or the host put in `.debate-conductor/log/`. The other plugins do
+  not yet. To cover all of these, exclude the folders in your clone:
 
   ```bash
-  printf '\n%s' .debate-conductor/ .ralph-trio/ .spec-trio/ .agent-team/ '' >> "$(git rev-parse --git-path info/exclude)"
+  printf '\n%s' .dev-trio/ .debate-conductor/ .ralph-trio/ .spec-trio/ .agent-team/ '' >> "$(git rev-parse --git-path info/exclude)"
   ```
 
   `.agent-team/` belongs to langgraph-conductor. eval-trio writes to the folder
