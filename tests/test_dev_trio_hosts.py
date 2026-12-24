@@ -2599,14 +2599,24 @@ exit 0
         for host in ("claude", "codex"):
             with self.subTest(pm_host=host):
                 self.reset_run_state(config)
+                self.env.pop("M514_CLI", None)
                 result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "m514", "q",
                                       DEV_TRIO_PM_HOST=host)
                 self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertEqual(result.stdout, "")
-                self.assertNotIn("[ask-reviewer]", result.stderr)
-                self.assertNotEqual(result.stderr, "")
+                self.assertEqual(result.stderr, "registry: model 'm514' has no command\n")
                 self.assertEqual(self.recorded(), [])
                 self.assertFalse((self.workspace / ".dev-trio").exists())
+
+    def test_a_failed_login_probe_gets_no_install_or_override_hint(self):
+        for extra in ({}, {"REVIEWER_CLI": str(self.stub)}):
+            with self.subTest(extra=sorted(extra)):
+                self.reset_run_state()
+                result = self.run_cli("ask-reviewer.sh", "--model", "claude", "q", DEV_TRIO_PM_HOST="codex",
+                                      **self.SANDBOX_AUTH, **extra)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("dev-trio: Claude login unverified", result.stderr)
+                self.assertNotIn("[ask-reviewer]", result.stderr)
 
     def test_a_claude_pm_still_probes_no_login(self):
         self.reset_run_state()

@@ -722,18 +722,22 @@ fi
 # The executable is looked for on every PM host, before any log, result or
 # receipt is written. Exit 2 without a failed login probe is the missing
 # executable: say what to do next.
-CHECK_RC=0
-REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" || CHECK_RC=$?
-if [ "$CHECK_RC" -ne 0 ]; then
-  if [ "$CHECK_RC" -eq 2 ] && [ -z "${DEV_TRIO_LOGIN_CHECK:-}" ]; then
+# In a function, so the status is a local and no variable of the caller's
+# environment is assigned on the way to the CLI.
+reviewer_check_cli() {
+  local rc=0
+  REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  if [ "$rc" -eq 2 ] && [ -z "${DEV_TRIO_LOGIN_CHECK:-}" ]; then
     if [ -n "${REVIEWER_CLI:-}" ]; then
       echo '[ask-reviewer] REVIEWER_CLI names that executable for every reviewer model: correct it or unset it. dev-trio-doctor.sh checks the setup without calling a model.' >&2
     else
       echo '[ask-reviewer] install that CLI and log in to it, or correct the variable that names it. A plain review can also go to another reviewer with --model <id> (agent-team-models list shows the ids). dev-trio-doctor.sh checks the setup without calling a model.' >&2
     fi
   fi
-  exit "$CHECK_RC"
-fi
+  return "$rc"
+}
+reviewer_check_cli || exit $?
 
 # The capture mode, decided once for this run (#299): the dispatch and the
 # transcript fallback after it both follow this decision, whatever the models
