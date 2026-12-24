@@ -2598,6 +2598,23 @@ exit 0
                     self.assertEqual(self.recorded(), [])
                     self.assertFalse((self.workspace / ".dev-trio").exists())
 
+    def test_a_default_reviewer_cli_absent_from_path_is_named(self):
+        # No override: the registry's bare `codex` is looked for on PATH.
+        bin_dir = self.root / "bin514"
+        bin_dir.mkdir()
+        self.link_host_path_without_stdbuf(bin_dir)
+        (bin_dir / "codex").unlink(missing_ok=True)
+        self.env.pop("CODEX_CLI")
+        for host in ("claude", "codex"):
+            with self.subTest(pm_host=host):
+                self.reset_run_state()
+                result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "codex", "q",
+                                      DEV_TRIO_PM_HOST=host, PATH=str(bin_dir))
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertEqual(result.stderr.splitlines(),
+                                 ["dev-trio: CLI not found: codex (model=codex)", self.HINT_INSTALL])
+                self.assertFalse((self.workspace / ".dev-trio").exists())
+
     def test_a_readonly_status_variable_of_the_callers_does_not_change_the_cli_check(self):
         for value in ("0", "2"):
             for cli, code, starts in ((str(self.stub), 0, 1), (str(self.root / "no-such-cli"), 2, 0)):
