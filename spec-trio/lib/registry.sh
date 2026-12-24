@@ -1097,7 +1097,9 @@ registry_run_answer() {
       printf "registry: model '%s' exited 0 without leaving an answer at %s — treating as failure (rc=5)\n" "$1" "$inspect" >&2
       exit 5
     fi
-    grep -q '[^[:space:]]' "$inspect"
+    # LC_ALL=C: bytes that are not UTF-8 are an answer too (#480). Only ASCII
+    # whitespace is whitespace.
+    LC_ALL=C grep -q '[^[:space:]]' "$inspect"
     case "$?" in
       0) exit 0 ;;
       1)
@@ -1115,11 +1117,12 @@ registry_run_answer() {
 # registry_extract_response <log-file>
 #   Echo the model output a wrapper logs between its '=== RESPONSE ===' header
 #   and trailing '=== END (rc=...) ===' marker. Used to synthesize a *.final.md
-#   for models lacking native final-message capture.
+#   for models lacking native final-message capture. LC_ALL=C: the log is read as
+#   bytes, so a byte that is not UTF-8 cannot fail awk (#480).
 registry_extract_response() {
   local log="$1" || return 3
   [ -f "$log" ] || return 1
-  awk '
+  LC_ALL=C awk '
     /^=== RESPONSE ===$/   { inblk=1; buf=""; next }
     /^=== END \(rc=/       { if (inblk) { printf "%s", buf }; inblk=0; buf=""; next }
     inblk                  { buf = buf $0 "\n" }
