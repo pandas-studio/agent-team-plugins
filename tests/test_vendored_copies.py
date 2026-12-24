@@ -259,6 +259,10 @@ class VendoredCopyTests(unittest.TestCase):
             "edit dev-trio's and copy the section over, changing only the names. Difference:\n"
             + b"".join(diff_lines(a, b)).decode("utf-8", "backslashreplace"))
 
+    def test_team_log_directory_is_one_copy(self):
+        a, b = (function_section(path, read(path), "prepare_team_log_dir") for path in LOG_DIR_COPIES)
+        self.assertEqual(a, b, b"".join(diff_lines(a, b)).decode("utf-8", "backslashreplace"))
+
     def test_known_differences(self):
         for name, (path_a, path_b, normalise, expected) in KNOWN_DIFF.items():
             with self.subTest(pair=name):

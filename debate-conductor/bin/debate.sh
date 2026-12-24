@@ -411,8 +411,8 @@ trap 'release_and_die HUP' HUP
 
 # prepare_log_dir_or_exit DIR: check DIR and its ancestors the way dev-trio
 # checks its log directory, creating DIR if it is missing
-# (debate_conductor_prepare_log_dir, lib/host.sh), and set PREPARED_DIR to its
-# physical path. A refusal, or a check that could not run, exits 2; a mkdir
+# (debate_conductor_prepare_team_log_dir, lib/host.sh: a directory it creates
+# is kept out of Git), and set PREPARED_DIR to its physical path. A refusal, or a check that could not run, exits 2; a mkdir
 # that ran and failed exits 1, as the plain `mkdir -p` did under `set -e`.
 # The check takes most of a second on macOS, so it runs once per directory per
 # run. Nobody else can change what passed it (the directories are the
@@ -422,7 +422,7 @@ trap 'release_and_die HUP' HUP
 PREPARED_DIR=""
 prepare_log_dir_or_exit() {
   local rc=0
-  PREPARED_DIR=$(debate_conductor_prepare_log_dir "$1") || rc=$?
+  PREPARED_DIR=$(debate_conductor_prepare_team_log_dir "$1") || rc=$?
   case "$rc" in 0) ;; 3) exit 1 ;; *) exit 2 ;; esac
 }
 

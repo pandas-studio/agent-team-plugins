@@ -121,6 +121,14 @@ report_dep DEBATE_CONDUCTOR_BIN debate-conductor debate.sh "needed for ralph-deb
 # The stub smokes below put their stubs first on PATH. An exported override
 # would win over them and route a smoke to the real scripts, so drop it here.
 unset DEV_TRIO_BIN DEBATE_CONDUCTOR_BIN
+# `git -C <fixture>` does not override an exported GIT_DIR, so the stub smokes
+# below would commit to the repository it names and set its user.email (#482).
+# A copy of tests/git-isolation.sh, which an installed plugin does not have;
+# tests/test_git_isolation.py keeps the two the same.
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  GIT_OBJECT_DIRECTORY GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE \
+  GIT_INDEX_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_PREFIX GIT_SHALLOW_FILE \
+  GIT_COMMON_DIR || exit 1
 # Fixture repos in the stub smokes below must not read the user's git config
 # (signing, hooks, templates). Each fixture commit also passes -c overrides for
 # git older than 2.32, which ignores GIT_CONFIG_GLOBAL.
