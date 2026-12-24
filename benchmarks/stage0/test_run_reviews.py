@@ -370,6 +370,99 @@ class Refusals(unittest.TestCase):
                     self.assertIn(reason, str(caught.exception), name)
                 kept = json.loads((directory / "attempt.json").read_text(encoding="utf-8"))
                 self.assertIs(kept["model_valid"], proof == {"model_observed": "m"}, name)
+                self.assertTrue((directory / "done").is_file(), name)
+
+    def test_an_attempt_without_done_starts_nothing_in_either_runner(self):
+        import run_authors
+        for runner in (run_reviews, run_authors):
+            with tempfile.TemporaryDirectory() as tmp:
+                run_dir = Path(tmp) / "run"
+                for name, finished in (("a001", True), ("a002", False), ("w001", False)):
+                    (run_dir / "attempts" / name).mkdir(parents=True)
+                    if finished:
+                        (run_dir / "attempts" / name / "done").write_text("", encoding="utf-8")
+                stub = Path(tmp) / "stub.json"
+                stub.write_text("[{}]", encoding="utf-8")
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    status = runner.main([str(run_dir)] + self.COMMON + ["--stub", str(stub)])
+                self.assertEqual(status, 2, runner.__name__)
+                self.assertIn("2 attempt(s) the runner did not finish: a002, w001.", said.getvalue(), runner.__name__)
+                self.assertEqual(sorted(path.name for path in run_dir.iterdir()), ["attempts", "lock"], runner.__name__)
+
+    def test_a_container_is_confirmed_gone_after_every_call(self):
+        # how the docker client ended, what `docker ps` then lists, is the container killed, does the run stop
+        rows = [
+            ("exit 0, gone", 0, b"", False, None),
+            ("exit 3, gone", 3, b"", False, None),
+            ("exit 0, still listed", 0, b"0123abcd\n", False, "(exit 0)"),
+            ("client killed by a signal, gone", -9, b"", True, None),
+            ("client killed by a signal, still listed", -9, b"0123abcd\n", True, "(exit -9)"),
+            ("timed out, gone", None, b"", True, None),
+            ("timed out, still listed", None, b"0123abcd\n", True, "(timed out)"),
+        ]
+        for name, exit_status, listed, killed, reason in rows:
+            calls = []
+
+            def fake(command, **options):
+                calls.append(command[:2])
+                if command[:2] == ["docker", "run"]:
+                    if exit_status is None:
+                        raise subprocess.TimeoutExpired(command, 1)
+                    return subprocess.CompletedProcess(command, exit_status)
+                if command[:2] == ["docker", "ps"]:
+                    return subprocess.CompletedProcess(command, 0, stdout=listed)
+                return subprocess.CompletedProcess(command, 0)
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run_reviews.subprocess, "run", fake), \
+                    mock.patch.object(run_reviews.time, "sleep", lambda seconds: None):
+                record = {"attempt": "a001", "process_exit": None, "timed_out": False}
+                arguments = (["docker", "run", "x"], "stage0-x", 1, record, Path(tmp), None, None, None)
+                if reason is None:
+                    run_reviews.observe(*arguments)
+                else:
+                    with self.assertRaises(run_reviews.Stopped, msg=name) as caught:
+                        run_reviews.observe(*arguments)
+                    self.assertIn("could not be confirmed gone", str(caught.exception), name)
+                    self.assertIn(reason, str(caught.exception), name)
+                self.assertEqual(["docker", "kill"] in calls, killed, name)
+                self.assertIn(["docker", "ps"], calls, name)
+                kept = json.loads((Path(tmp) / "attempt.json").read_text(encoding="utf-8"))
+                self.assertEqual((kept["process_exit"], kept["timed_out"]), (exit_status, exit_status is None), name)
+
+    @unittest.skipUnless(docker_ready(), NEEDS)
+    def test_an_attempt_that_fails_with_an_error_is_not_passed_over(self):
+        import run_authors
+        # the second value: a limit of two attempts ends the 40 reviews early (2) and is all the authors need (0)
+        for runner, first, limited in ((run_reviews, "a001", 2), (run_authors, "w001", 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                run_dir = Path(tmp) / "run"
+                stub = Path(tmp) / "stub.json"
+                stub.write_text(json.dumps([{"review": review("SHIP")}]), encoding="utf-8")
+                arguments = [str(run_dir)] + self.COMMON + ["--stub", str(stub)]
+                given = []
+
+                def failing(directory, record, task_dir, *rest):
+                    given.append([value for value in rest if isinstance(value, str)])
+                    raise TypeError("unhashable type: 'list'")
+                with mock.patch.object(runner, "run_attempt", failing):
+                    with self.assertRaises(TypeError):
+                        runner.main(arguments)
+                self.assertTrue(any(value.startswith("sha256:") for value in given[0]), runner.__name__)
+                self.assertNotIn("stage0-attempt:base", given[0], runner.__name__)
+                self.assertFalse((run_dir / "stopped").exists(), runner.__name__)
+                kept = json.loads((run_dir / "attempts" / first / "attempt.json").read_text(encoding="utf-8"))
+                self.assertTrue(kept["image_id"].startswith("sha256:"), runner.__name__)
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    self.assertEqual(runner.main(arguments), 2, runner.__name__)
+                self.assertIn("1 attempt(s) the runner did not finish: %s." % first, said.getvalue(), runner.__name__)
+                self.assertEqual([path.name for path in (run_dir / "attempts").iterdir()], [first], runner.__name__)
+                (run_dir / "attempts" / first / "done").write_text("", encoding="utf-8")
+                with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(runner.main(arguments + ["--max-calls", "2"]), limited, runner.__name__)
+                attempts = sorted((run_dir / "attempts").iterdir())
+                self.assertEqual(len(attempts), 2, runner.__name__)
+                self.assertTrue((attempts[1] / "done").is_file(), runner.__name__)
 
     def test_a_stopped_run_dir_starts_nothing_until_the_file_is_removed(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -83,10 +83,11 @@ def _lines(path):
             yield value
 
 
-def _result(models, usage, details, source, sessions=1):
-    """The model counts as observed only when one session names exactly one."""
+def _result(models, usage, details, source, sessions=1, complete=True):
+    """The model counts as observed only when one session names exactly one, in every record of it."""
     models = sorted(models)
-    return {"model_observed": models[0] if len(models) == 1 and sessions == 1 else None, "models": models,
+    observed = models[0] if len(models) == 1 and sessions == 1 and complete else None
+    return {"model_observed": observed, "models": models,
             "usage": usage if sessions == 1 else None, "details": details, "source": source}
 
 
@@ -122,25 +123,33 @@ def collect_claude(home):
     """Claude Code writes one transcript per session under .claude/projects, and one per subagent beside it.
 
     A subagent may run another model than the session, so its transcript counts: an attempt
-    whose subagent ran a second model has no single observed model. The value "<synthetic>"
-    marks a message the CLI made up itself and is not a model.
+    whose subagent ran a second model has no single observed model. Each transcript has to
+    name its model itself: one that cannot be read, or names no model, may hide another
+    model, so the attempt then has no observed model either. The value "<synthetic>" marks
+    a message the CLI made up itself and is not a model.
     """
     files = find_files(home, ".claude/projects/*/*.jsonl")
     subagents = find_files(home, ".claude/projects/*/*/subagents/*.jsonl")
     if not files:
         return _result([], None, {}, "no transcript under .claude/projects")
     models, details, per_message = set(), {"sessions": len(files), "subagent_transcripts": len(subagents)}, {}
+    unnamed = 0
     for path in files + subagents:
+        named = set()
         for record in _lines(path):
             message = record.get("message")
             if record.get("type") != "assistant" or not isinstance(message, dict):
                 continue
             if isinstance(message.get("model"), str) and message["model"] != "<synthetic>":
-                models.add(message["model"])
+                named.add(message["model"])
             if "version" in record:
                 details["cli_version"] = record["version"]
             if isinstance(message.get("usage"), dict):
-                per_message[message.get("id", len(per_message))] = message["usage"]
+                key = message.get("id")
+                per_message[key if isinstance(key, str) else len(per_message)] = message["usage"]
+        models |= named
+        unnamed += not named
+    details["transcripts_without_a_model"] = unnamed
     usage = None
     if per_message:
         usage = {}
@@ -150,6 +159,9 @@ def collect_claude(home):
                     usage[key] = usage.get(key, 0) + value
     if len(files) != 1:
         return _result(models, None, details, "%d transcripts, expected one" % len(files), len(files))
+    if unnamed:
+        return _result(models, usage, details, "%d of %d transcripts name no model" % (unnamed, len(files + subagents)),
+                       complete=False)
     return _result(models, usage, details, ".claude/projects transcript")
 
 

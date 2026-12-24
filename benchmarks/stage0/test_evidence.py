@@ -153,6 +153,43 @@ class Claude(Home):
         self.assertEqual(got["model_observed"], "model-b")
         self.assertEqual(got["usage"], {"input_tokens": 6, "output_tokens": 9})
 
+    def subagent(self, name="agent-1.jsonl"):
+        return self.home / ".claude" / "projects" / "-work-repo" / "one" / "subagents" / name
+
+    def test_every_transcript_has_to_name_the_model_itself(self):
+        rows = [
+            ("subagent with broken lines", [claude_line("m1", input_tokens=1)], "{not json\n"),
+            ("subagent without an assistant line", [claude_line("m1", input_tokens=1)],
+             json.dumps({"type": "user", "message": {"role": "user"}}) + "\n"),
+            ("empty subagent", [claude_line("m1", input_tokens=1)], ""),
+            ("empty session, subagent names the model", [], json.dumps(claude_line("s1", input_tokens=1)) + "\n"),
+        ]
+        for name, session, subagent in rows:
+            with self.subTest(name):
+                write_lines(self.transcript(), session)
+                self.subagent().parent.mkdir(parents=True, exist_ok=True)
+                self.subagent().write_text(subagent, encoding="utf-8")
+                got = evidence.collect("claude", self.home)
+                self.assertIsNone(got["model_observed"])
+                self.assertEqual(got["models"], ["model-b"])
+                self.assertEqual(got["details"]["transcripts_without_a_model"], 1)
+
+    def test_a_subagent_transcript_that_cannot_be_read(self):
+        write_lines(self.transcript(), [claude_line("m1", input_tokens=1)])
+        write_lines(self.home / "elsewhere.jsonl", [claude_line("s1", input_tokens=1)])
+        self.subagent().parent.mkdir(parents=True)
+        os.symlink(str(self.home / "elsewhere.jsonl"), str(self.subagent()))
+        got = evidence.collect("claude", self.home)
+        self.assertIsNone(got["model_observed"])
+        self.assertEqual(got["details"]["transcripts_without_a_model"], 1)
+
+    def test_a_message_id_that_is_not_text(self):
+        write_lines(self.transcript(), [claude_line(["x"], input_tokens=1), claude_line({"a": 1}, input_tokens=2),
+                                        claude_line("m1", input_tokens=4), claude_line("m1", input_tokens=4)])
+        got = evidence.collect("claude", self.home)
+        self.assertEqual(got["model_observed"], "model-b")
+        self.assertEqual(got["usage"], {"input_tokens": 7})
+
     def test_a_synthetic_message_is_not_a_model(self):
         write_lines(self.transcript(), [claude_line("m1", input_tokens=1), claude_line("m2", model="<synthetic>")])
         self.assertEqual(evidence.collect("claude", self.home)["model_observed"], "model-b")

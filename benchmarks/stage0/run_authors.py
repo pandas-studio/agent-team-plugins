@@ -165,16 +165,17 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
     authors = run_reviews.render("authors.json", args.codex_model, args.claude_model, bench)["authors"]
     approved = {"bench-codex": args.codex_model, "bench-claude": args.claude_model}
     clis = sorted(set(definition["command"] for definition in authors.values()))
-    versions = {} if stub else {cli: run_reviews.cli_version(image, cli) for cli in clis}
+    resolved = run_reviews.image_id(image)
+    versions = {} if stub else {cli: run_reviews.cli_version(resolved, cli) for cli in clis}
     planned = schedule(bench / "tasks", authors, args.seed)
     run_reviews.keep_or_compare(run_dir / "authors.json", {
-        "image": image, "image_id": run_reviews.image_id(image), "timeout_seconds": args.timeout, "grade_timeout_seconds": args.grade_timeout,
+        "image": image, "image_id": resolved, "timeout_seconds": args.timeout, "grade_timeout_seconds": args.grade_timeout,
         "cli_versions": versions, "stub_behaviours": run_reviews.behaviours_digest(behaviours),
         "attempts": [{"attempt": "w%03d" % order, "task": task_dir.name, "author": author}
                      for order, (task_dir, _, author) in enumerate(planned, start=1)]},
         "the author schedule or its settings")
     if not stub:
-        run_reviews.require_login(image, clis)
+        run_reviews.require_login(resolved, clis)
 
     attempts_dir = run_dir / "attempts"
     for order, (task_dir, module, author) in enumerate(planned, start=1):
@@ -188,11 +189,11 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
         cli = authors[author]["command"]
         record = {"attempt": attempt, "order": order, "role": "author", "task": task_dir.name, "author": author,
                   "cli": cli, "model_approved": approved[author], "cli_version": "stub" if stub else versions[cli],
-                  "checkout": head, "image": image, "timeout_seconds": args.timeout,
+                  "checkout": head, "image": image, "image_id": resolved, "timeout_seconds": args.timeout,
                   "process_exit": None, "timed_out": False, "outcome": None}
         run_reviews.write_json(directory / "attempt.json", record)
         behaviour = behaviours[(order - 1) % len(behaviours)] if stub else None
-        run_attempt(directory, record, task_dir, module, authors[author], image, args.timeout,
+        run_attempt(directory, record, task_dir, module, authors[author], resolved, args.timeout,
                     args.grade_timeout, snapshot, stub, behaviour)
         print("%s %s %s: %s (%s); %s" % (attempt, author, task_dir.name, record["outcome"],
                                          record["outcome_reason"], record["model_reason"]))

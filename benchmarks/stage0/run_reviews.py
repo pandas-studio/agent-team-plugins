@@ -22,7 +22,11 @@ Each attempt gets a directory under RUN_DIR/attempts. attempt.json is written
 before the container starts, again as soon as it ends, and once more after
 the results are collected; the exit status and a timeout are the runner's own
 observations, not the wrapper's. An attempt that has a directory is never run
-again, whatever became of it.
+again, whatever became of it. The file `done` is put into the directory when
+everything about the attempt is on disk. A directory without it belongs to an
+attempt the runner did not finish, whatever the cause (an error, a signal, a
+power cut), and RUN_DIR starts nothing until a person has looked into it and
+put the file there.
 
 RUN_DIR keeps the run's settings and its schedule from the first invocation.
 A later invocation with another seed, model, checkout, time limit or stub
@@ -30,8 +34,8 @@ file is refused, and so is one that finds the snapshot changed, and a second
 runner while one is working in RUN_DIR.
 
 The run stops, and RUN_DIR/stopped says why, when Docker could not start an
-attempt's container, when a container that timed out cannot be confirmed
-stopped, and, in a run that calls models, as soon as an attempt's model is
+attempt's container, when Docker does not confirm after a call that the
+container is gone, and, in a run that calls models, as soon as an attempt's model is
 not confirmed to be the approved one. A stopped RUN_DIR starts nothing until
 that file is removed.
 
@@ -369,16 +373,20 @@ def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
         record["timed_out"] = True
     record["finished"] = now()
     write_json(directory / "attempt.json", record)
-    if record["timed_out"]:
-        try:
+    # A client that timed out or was killed by a signal says nothing about its container.
+    # Whatever the client said, nothing is read and no other attempt starts until Docker
+    # itself reports the container gone.
+    try:
+        if record["timed_out"] or record["process_exit"] < 0:
             subprocess.run(["docker", "kill", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=60)
-            gone = container_gone(name)
-        except subprocess.TimeoutExpired:
-            gone = False
-        if not gone:
-            raise Stopped("the container %s of %s timed out and could not be confirmed stopped."
-                          % (name, record["attempt"]))
+        gone = container_gone(name)
+    except subprocess.TimeoutExpired:
+        gone = False
+    if not gone:
+        raise Stopped("the container %s of %s could not be confirmed gone after its call ended (%s)."
+                      % (name, record["attempt"],
+                         "timed out" if record["timed_out"] else "exit %s" % record["process_exit"]))
 
 
 def judge_model(directory, record, stub):
@@ -387,10 +395,14 @@ def judge_model(directory, record, stub):
     Two things stop a run: Docker could not start the container, and, in a run that calls
     models, an attempt whose model is not the approved one. Going on would spend the schedule
     on attempts that cannot be counted.
+
+    This is the last step of an attempt, so it puts `done` into the directory: from here on
+    the attempt is on disk in full, also when it stops the run.
     """
     proof, state = classify.load(directory / "evidence.json")
     record["model_valid"], record["model_reason"] = classify.validity(record, proof, state)
     write_json(directory / "attempt.json", record)
+    (directory / "done").write_text("%s\n" % now(), encoding="utf-8")
     if record["process_exit"] in (125, 126, 127):
         raise Stopped("%s: Docker could not run the container (exit %d), see stderr.txt of the attempt."
                       % (record["attempt"], record["process_exit"]))
@@ -458,6 +470,14 @@ def arguments(description):
     return parser
 
 
+def unfinished_attempts(run_dir):
+    """Names of the attempt directories without `done`: the runner never got to the end of them."""
+    attempts = run_dir / "attempts"
+    if not attempts.is_dir():
+        return []
+    return sorted(path.name for path in attempts.iterdir() if not (path / "done").is_file())
+
+
 def start(args):
     """What both runners do before their first attempt.
 
@@ -477,6 +497,12 @@ def start(args):
         if (run_dir / "stopped").exists():
             raise Refused("RUN_DIR was stopped: %s Look into it, then remove the file `stopped` there to go on."
                           % (run_dir / "stopped").read_text(encoding="utf-8").strip())
+        unfinished = unfinished_attempts(run_dir)
+        if unfinished:
+            raise Refused("RUN_DIR holds %d attempt(s) the runner did not finish: %s. It failed or was "
+                          "interrupted while it worked on them, and none is run again. Look into each, "
+                          "then put an empty file `done` into its directory to go on."
+                          % (len(unfinished), ", ".join(unfinished)))
         if (run_dir / "run.json").exists() != (run_dir / "snapshot").exists():
             raise Refused("RUN_DIR holds a snapshot without its settings, or the reverse; use a new RUN_DIR")
         snapshot = take_snapshot(run_dir, args.withheld)
@@ -517,16 +543,18 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
     bench = snapshot / "benchmarks" / "stage0"
     models = render_models(args.codex_model, args.claude_model, bench)
     approved = {"bench-codex": args.codex_model, "bench-claude": args.claude_model}
-    versions = {} if stub else {cli: cli_version(image, cli) for cli in REVIEWERS.values()}
+    # A tag can be moved during a run. Everything below runs the image by the id read here.
+    resolved = image_id(image)
+    versions = {} if stub else {cli: cli_version(resolved, cli) for cli in REVIEWERS.values()}
     planned = schedule(bench / "tasks", args.seed)
     keep_or_compare(run_dir / "reviews.json", {
-        "image": image, "image_id": image_id(image), "timeout_seconds": args.timeout, "pm_host": PM_HOST, "cli_versions": versions,
+        "image": image, "image_id": resolved, "timeout_seconds": args.timeout, "pm_host": PM_HOST, "cli_versions": versions,
         "stub_behaviours": behaviours_digest(behaviours),
         "attempts": [{"attempt": "a%03d" % order, "task": task_dir.name, "reviewer": reviewer}
                      for order, (task_dir, _, reviewer) in enumerate(planned, start=1)]},
         "the review schedule or its settings")
     if not stub:
-        require_login(image, REVIEWERS.values())
+        require_login(resolved, REVIEWERS.values())
 
     attempts_dir = run_dir / "attempts"
     launched = 0
@@ -544,11 +572,11 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
         record = {"attempt": attempt, "order": order, "role": "review", "task": task_dir.name,
                   "task_class": task_class, "reviewer": reviewer, "cli": cli,
                   "model_approved": approved[reviewer], "cli_version": "stub" if stub else versions[cli],
-                  "checkout": head, "image": image, "timeout_seconds": args.timeout,
+                  "checkout": head, "image": image, "image_id": resolved, "timeout_seconds": args.timeout,
                   "process_exit": None, "timed_out": False}
         write_json(directory / "attempt.json", record)
         behaviour = behaviours[(order - 1) % len(behaviours)] if stub else None
-        run_attempt(directory, record, task_dir, models, image, args.timeout, snapshot, stub, behaviour)
+        run_attempt(directory, record, task_dir, models, resolved, args.timeout, snapshot, stub, behaviour)
         launched += 1
         print("%s %s %s: exit %s%s" % (attempt, reviewer, task_dir.name, record["process_exit"],
                                         ", timed out" if record["timed_out"] else ""))

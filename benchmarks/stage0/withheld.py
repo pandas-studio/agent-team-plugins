@@ -2,7 +2,8 @@
 """The parts of the tasks that stay unpublished until the stage 0 run is over.
 
     withheld.py check [DIR]    exit 0 when DIR holds exactly the files that withheld.sha256 lists
-    withheld.py write [DIR]    write withheld.sha256 from the files in DIR
+    withheld.py write [DIR]    write withheld.sha256 from the files in DIR; refused, and the list kept,
+                               when DIR is missing, empty or holds a file that is no withheld part
 
 A task's hidden tests, its reference solution and its meta.json (class,
 seeded bug, mutants) say what a reviewer must not know. This repository is
@@ -17,6 +18,7 @@ snapshot after checking it against the list.
 """
 
 import hashlib
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -55,7 +57,14 @@ def verify(directory=DEFAULT, path=MANIFEST):
     problems += ["%s is missing" % name for name in sorted(set(listed) - set(found))]
     problems += ["%s differs from the list" % name for name in sorted(set(listed) & set(found))
                  if listed[name] != found[name]]
-    for name in sorted(listed):
+    problems += misplaced(listed)
+    return problems
+
+
+def misplaced(names):
+    """A line for each name that is not <task>/<one of PARTS>[/...]."""
+    problems = []
+    for name in sorted(names):
         parts = name.split("/")
         if len(parts) < 2 or parts[1] not in PARTS or ".." in parts:
             problems.append("%s is not a withheld part of a task" % name)
@@ -90,8 +99,18 @@ def main(argv=None):
         return 2
     directory = Path(argv[1]) if len(argv) == 2 else DEFAULT
     if argv[0] == "write":
-        found = listing(directory)
-        MANIFEST.write_text("".join("%s  %s\n" % (found[name], name) for name in sorted(found)), encoding="utf-8")
+        # The list is committed and is what every later check trusts: a directory that is
+        # missing, empty or holds something else must not replace it.
+        found = listing(directory) if directory.is_dir() else {}
+        problems = misplaced(found) if found else ["%s holds no file to list" % directory]
+        if problems:
+            for problem in problems:
+                print(problem, file=sys.stderr)
+            print("%s was left as it is" % MANIFEST.name, file=sys.stderr)
+            return 1
+        temporary = MANIFEST.with_name(MANIFEST.name + ".tmp")
+        temporary.write_text("".join("%s  %s\n" % (found[name], name) for name in sorted(found)), encoding="utf-8")
+        os.replace(str(temporary), str(MANIFEST))
         print("%d files listed in %s" % (len(found), MANIFEST.name))
         return 0
     problems = verify(directory)
