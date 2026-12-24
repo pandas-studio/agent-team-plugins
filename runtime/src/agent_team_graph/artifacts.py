@@ -108,8 +108,13 @@ def create_ignored_directory(path: Path) -> bool:
 
     Returns whether this call created it. A path that exists is left as it is,
     whatever it holds: `*` in a directory of the user's own would hide their
-    files. A process killed between the two steps leaves a directory without
-    the rule, and later calls treat it as the user's.
+    files.
+
+    Known limits, all within the moment between the two steps. A process killed
+    there leaves a directory without the rule, and later calls treat it as the
+    user's. So does a write that fails while a second run already uses the
+    directory; that run goes on without the rule. And a directory that another
+    process puts at PATH there gets the rule.
     """
     path = path.expanduser().absolute()
     with directory_fd(path.parent) as parent:
