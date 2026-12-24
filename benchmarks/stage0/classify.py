@@ -107,7 +107,7 @@ def validity(attempt, evidence, evidence_state):
     usage = evidence.get("usage")
     if not isinstance(usage, dict) or not any(name.endswith("_tokens") and _is_int(count) and count > 0
                                               for name, count in usage.items()):
-        return False, "model not verified: no tokens were used"
+        return False, "model not verified: the CLI's records count no tokens"
     return True, "model %s" % observed
 
 

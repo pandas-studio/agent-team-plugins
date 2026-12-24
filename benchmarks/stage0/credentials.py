@@ -4,11 +4,12 @@
 The repository owner makes one key per vendor for this benchmark alone, with a
 spending limit, stores it in the macOS keychain and revokes it after the run:
 
-    security add-generic-password -a stage0 -s stage0-benchmark-codex -w
-    security add-generic-password -a stage0 -s stage0-benchmark-claude -w
+    credentials.py store codex
+    credentials.py store claude
 
-(`-w` as the last word makes `security` ask for the key, so it is in no shell
-history.) A runner reads a key when it starts and hands it to that CLI's
+This asks for the key without showing it and reads it back. (The prompt of
+`security` itself cuts a key after 128 characters without a word, and OpenAI's
+are longer.) A runner reads a key when it starts and hands it to that CLI's
 containers in one environment variable. `docker run` gets the variable's name
 on its command line and the value through its own environment, so neither that
 command line nor a record the runner writes holds it. Codex reads CODEX_API_KEY without
@@ -19,10 +20,12 @@ everything it left, before anything else reads it. It finds the key as it was
 given, not an encoded or a divided one. An attempt the runner did not finish
 was perhaps not searched; this does it by hand, with both keys:
 
-    credentials.py DIRECTORY
+    credentials.py search DIRECTORY
 """
 
+import getpass
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,12 +54,33 @@ def read(cli):
     if done.returncode != 0:
         raise Missing("the keychain gave no item %s (exit %d); see credentials.py" % (service, done.returncode))
     key = done.stdout.decode("ascii", "replace").rstrip("\n")
-    # A short or odd value is a slip of the hand, and searching for it would match anything.
-    if len(key) < 20 or not all("!" <= letter <= "~" for letter in key):
-        raise Missing("the keychain item %s does not hold an API key" % service)
-    if key.startswith("sk-ant-") != (cli == "claude"):
-        raise Missing("the keychain item %s holds a key of the other vendor" % service)
+    wrong = why_no_key(cli, key)
+    if wrong:
+        raise Missing("the keychain item %s holds %s" % (service, wrong))
     return key
+
+
+def why_no_key(cli, text):
+    """None, or what text is instead of an API key of that CLI's vendor."""
+    # A short or odd value is a slip of the hand, and searching for it would match anything.
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,}", text):
+        return "no API key"
+    if text.startswith("sk-ant-") != (cli == "claude"):
+        return "a key of the other vendor"
+    return None
+
+
+def store(cli):
+    key = getpass.getpass("API key for %s (not shown): " % cli).strip()
+    wrong = why_no_key(cli, key)
+    if wrong:
+        raise Missing("what was typed is %s; nothing was stored" % wrong)
+    # Through stdin: an argument would show in the process list.
+    done = subprocess.run(["security", "-i"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+                          input=("add-generic-password -U -a stage0 -s %s -w %s\n" % (SERVICES[cli], key)).encode("ascii"))
+    if done.returncode != 0 or read(cli) != key:
+        raise Missing("the keychain did not keep the key as it was typed")
+    return "stored %s, %d characters" % (SERVICES[cli], len(key))
 
 
 def search(directory, key):
@@ -93,11 +117,15 @@ def search(directory, key):
 
 
 def main(argv):
-    if len(argv) != 1 or not os.path.isdir(argv[0]):
-        print("usage: credentials.py DIRECTORY", file=sys.stderr)
+    storing = len(argv) == 2 and argv[0] == "store" and argv[1] in VARIABLES
+    if not storing and not (len(argv) == 2 and argv[0] == "search" and os.path.isdir(argv[1])):
+        print("usage: credentials.py store codex|claude, or credentials.py search DIRECTORY", file=sys.stderr)
         return 2
     try:
-        found = {cli: search(argv[0], read(cli)) for cli in sorted(VARIABLES)}
+        if storing:
+            print(store(argv[1]))
+            return 0
+        found = {cli: search(argv[1], read(cli)) for cli in sorted(VARIABLES)}
     except Missing as missing:
         print("credentials: %s" % missing, file=sys.stderr)
         return 2

@@ -48,7 +48,7 @@ With --stub no model is called: the reviewer is stub_cli.py, the container
 has no network, and the file given lists the behaviours the stub cycles
 through. Without it both API keys must be in the keychain (see
 credentials.py), and the run also stops when a key is found in what an attempt
-left behind and when an attempt used no tokens.
+left behind, when an attempt used no tokens and when a call failed.
 """
 
 import argparse
@@ -317,9 +317,11 @@ def boundary(snapshot):
     call profile refuses the user namespace that needs, and its masked /proc refuses Claude
     Code's. seccomp.json is Docker's profile (moby/profiles at 9ee3204f0d0c) without the rules
     for capabilities and with the calls bubblewrap needs, whose names are in its last rule.
-    In exchange the container has no capability and cannot gain one.
+    In exchange the container has no capability and cannot gain one. Memory and processes are
+    bounded so that code under review cannot take Docker down with it.
     """
-    return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    return ["--memory", "3g", "--memory-swap", "3g", "--pids-limit", "1024",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--security-opt", "seccomp=%s" % (snapshot / "benchmarks" / "stage0" / "seccomp.json"),
             "--security-opt", "systempaths=unconfined"]
 
@@ -516,7 +518,8 @@ def judge_model(directory, record, stub):
     Three things stop a run here: Docker could not start the container, and, in a run that
     calls models, an attempt that classify.validity does not count: another model, or no
     tokens, as with a refused key. Going on would spend the schedule on attempts that cannot
-    be counted.
+    be counted. A call that failed stops it too: the attempt stays a failure, but the next
+    ones may fail for the same reason, such as a rate or spending limit, and none is repeated.
 
     This is the last step of an attempt: from here on it is on disk in full. An attempt
     that does not stop the run gets its `done` here; one that does gets it from locked(),
@@ -531,6 +534,9 @@ def judge_model(directory, record, stub):
     if not stub and not record["model_valid"]:
         raise Stopped("%s cannot be counted: %s." % (record["attempt"], record["model_reason"]),
                       finished=directory)
+    if not stub and record["process_exit"] not in (0, None):
+        raise Stopped("%s stays a failure: the call exited %d. Look into its stderr.txt and log/ whether the next one "
+                      "would fail too." % (record["attempt"], record["process_exit"]), finished=directory)
     mark_done(directory)
 
 
@@ -651,7 +657,7 @@ def start(args):
                           "make sure the container its attempt.json names is gone (`docker ps --all`), "
                           "%sthen put an empty file `done` into its directory to go on."
                           % (len(unfinished), ", ".join(unfinished),
-                             "" if stub else "look for the API keys in it with credentials.py, "))
+                             "" if stub else "look for the API keys in it with `credentials.py search`, "))
         if (run_dir / "run.json").exists() != (run_dir / "snapshot").exists():
             raise Refused("RUN_DIR holds a snapshot without its settings, or the reverse; use a new RUN_DIR")
         snapshot = take_snapshot(run_dir, args.withheld)

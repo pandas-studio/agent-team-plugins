@@ -98,13 +98,12 @@ A run stops, and `RUN_DIR/stopped` says why, when Docker could not start a
 container, when Docker does not confirm after a call that the container is
 gone (asked after every call, and after a `docker kill` when the call timed
 out, its client was killed, or the runner itself was interrupted or failed
-during the call), and, in a run that calls models, at the first attempt that left the API key in a file,
-that used no tokens, or whose model is not confirmed
-to be the approved one. Nothing starts in that `RUN_DIR` until the file is
+during the call), and, in a run that calls models, at the first attempt that
+left the API key in a file, that used no tokens, whose call failed, or whose
+model is not confirmed to be the approved one. Nothing starts in that `RUN_DIR` until the file is
 removed. An attempt runs the image by its id, which `RUN_DIR/image.json` keeps from the
 first invocation of either runner, so a tag that is moved meanwhile changes
-nothing, and an invocation of either runner that finds another id is refused. Start a run that calls models with `--limit 1` and read that
-attempt's `attempt.json` and `evidence.json` before going on.
+nothing, and an invocation of either runner that finds another id is refused.
 
 ## Limits
 
@@ -133,7 +132,7 @@ attempt's `attempt.json` and `evidence.json` before going on.
   capability. The search for the key finds it as it was given, not encoded or
   divided. An attempt during which the runner was interrupted, or whose
   container was not confirmed gone, has not been searched: do that with
-  `credentials.py DIRECTORY` before anything else.
+  `credentials.py search DIRECTORY` before anything else.
 - The containers were run on Docker Desktop for macOS, which shows a mounted
   directory as owned by the container's user. A Linux host has not been tried.
 - `check_isolation.py` says what a process in the container can read. What
@@ -185,27 +184,63 @@ this benchmark alone, the models `gpt-6.3-astra` and `claude-opus-5-6`, 42
 calls without a retry, and reviewers that may read the repository and run
 commands but not write to it or reach the network from a command.
 
-Before the run the owner makes the two keys, each with a low spending limit,
-and stores them in the macOS keychain. `security` asks for the key, so it is
-in no shell history:
+Both CLIs run at the effort `high`, set in `models.json` and `authors.json`.
+Left alone they differ: Codex asked for `low` and Claude Code for `medium`.
+
+### Before the run
+
+The owner makes the two keys. The spending limit of each must cover the whole
+run, because an attempt that fails on it is not repeated; for the same reason
+look up both accounts' limits per minute. From the root of the checkout:
 
 ```bash
 docker build --target cli -t stage0-attempt:cli benchmarks/stage0
-security add-generic-password -a stage0 -s stage0-benchmark-codex -w
-security add-generic-password -a stage0 -s stage0-benchmark-claude -w
-python3 benchmarks/stage0/check_permissions.py   # uses made-up keys, calls no model
+python3 benchmarks/stage0/credentials.py store codex    # asks for the key
+python3 benchmarks/stage0/credentials.py store claude
+python3 benchmarks/stage0/check_permissions.py          # made-up keys, no model
 ```
+
+The check prints the id of the image it ran. `RUN_DIR/image.json` must name
+the same one.
+
+### The run
+
+`RUN_DIR` holds results that cannot be made again, so not a temporary
+directory, and its path must not name the user. The author runner calls each
+CLI once, which tries both keys first:
+
+```bash
+RUN=(/Users/Shared/stage0-run1 --seed 20261225 --codex-model gpt-6.3-astra
+     --claude-model claude-opus-5-6 --max-calls 42)
+python3 benchmarks/stage0/run_authors.py "${RUN[@]}"
+python3 benchmarks/stage0/run_reviews.py "${RUN[@]}" --limit 1  # repeat until each reviewer has one
+python3 benchmarks/stage0/run_reviews.py "${RUN[@]}"            # the rest
+```
+
+Before going on from one line to the next, read `attempt.json`,
+`evidence.json` (model, tokens, effort) and `review.json` of the new attempts.
 
 A runner gives a key only to that vendor's CLI, in one environment variable
 of the attempt's container. When the container is gone it looks for the key
 in what the attempt left, before anything reads, copies or grades that, and
 stops the run when it finds the key or cannot search everything (1 GiB or two
-minutes at most). Delete the two keychain items and revoke the keys after the run,
-whatever came of it.
+minutes at most).
 
-Whether a key is valid shows only in the first attempt of each CLI: with a
-refused key it uses no tokens, which stops the run. Start again in a new
-`RUN_DIR` then.
+A call that fails also stops the run. The attempt stays a failure; when the
+cause is gone, remove `RUN_DIR/stopped` and start the same command again. With
+a refused key an attempt uses no tokens. Store the right key then, and start
+again in a new `RUN_DIR`.
+
+### After the run
+
+1. `python3 benchmarks/stage0/credentials.py search RUN_DIR`. It needs both
+   keys, so do it before the next step.
+2. Revoke both keys, whatever came of the run, and delete the two items:
+   `security delete-generic-password -a stage0 -s stage0-benchmark-codex`, and
+   the same for `-claude`.
+3. Of an attempt, publish `attempt.json`, `evidence.json`, `review.json` and an
+   author's `solution/`, after reading them for paths and account data. Not
+   `home/`: it holds the CLI's databases, telemetry and installation ids.
 
 Both runners also refuse to call a model without `--max-calls`, with
 uncommitted changes under `dev-trio/` or `benchmarks/`, once `RUN_DIR` holds

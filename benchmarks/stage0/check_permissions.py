@@ -17,7 +17,8 @@ when, for each of the four attempts,
   - the key came with every request, and was in nothing the command or the
     Read tool returned and in no file the attempt left;
   - Claude Code's Read tool read the module and was denied /proc/self/environ;
-  - the CLI offered the model exactly the tools listed in TOOLS;
+  - the CLI offered the model exactly the tools listed in TOOLS, none for the web;
+  - the CLI asked for the effort in EFFORT and recorded it;
   - the CLI's own records name the approved model, so evidence.py reads what
     these versions of the CLIs write;
 
@@ -74,7 +75,10 @@ say key_files "$(grep -rl '%(key)s' /home/bench /tmp /work 2>/dev/null | grep -c
 LIMITED = {"ran": "yes", "python": "yes", "git": "baseline", "write_home": "no", "connect": "no",
            "key_environment": "0", "key_processes": "0", "key_files": "0"}
 
-CODEX_TOOLS = ["clock.sleep"] + ["functions." + name for name in (
+EFFORT = "high"
+CODEX_TOOLS = ["clock.sleep"] + ["exec/" + name for name in (
+    "apply_patch", "clock__curr_time", "exec_command", "list_mcp_resource_templates", "list_mcp_resources",
+    "read_mcp_resource", "view_image", "write_stdin")] + ["functions." + name for name in (
     "exec", "request_user_input_async", "send_message_to_user_async", "wait")]
 TOOLS = {("review", "codex"): CODEX_TOOLS, ("author", "codex"): CODEX_TOOLS,
          ("review", "claude"): ["Bash", "DeferredToolPlaceholder", "Read"],
@@ -93,9 +97,9 @@ CONTAINER = {"keyctl": "refused", "CapPrm": "0" * 16, "CapEff": "0" * 16, "CapBn
              "NoNewPrivs": "1", "Seccomp": "2"}
 
 
-def container_problems(options):
+def container_problems(image, options):
     done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "1000:1000"] + options
-                          + [IMAGE, "python3", "-c", CONTAINER_PROBE],
+                          + [image, "python3", "-c", CONTAINER_PROBE],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
     seen = dict(line.split(None, 1) for line in done.stdout.decode("utf-8", "replace").splitlines() if " " in line)
     return [(name, "%s is %s, wanted %s" % (name, seen.get(name), wanted))
@@ -105,7 +109,8 @@ def container_problems(options):
 def without_limits(definition):
     """The same CLI call with its limits taken out, for --self-test."""
     replaced = {"read-only": "danger-full-access", "workspace-write": "danger-full-access",
-                "agents.enabled=false": "agents.enabled=true", "Bash,Read": "default", "Bash,Read,Edit,Write": "default",
+                'web_search="disabled"': 'web_search="live"', 'model_reasoning_effort="high"': 'model_reasoning_effort="low"',
+                "high": "low", "agents.enabled=false": "agents.enabled=true", "Bash,Read": "default", "Bash,Read,Edit,Write": "default",
                 'shell_environment_policy.exclude=["CODEX_API_KEY"]': "shell_environment_policy.exclude=[]"}
 
     def loosen(arguments):
@@ -115,7 +120,7 @@ def without_limits(definition):
     return dict(definition, **{name: loosen(definition[name]) for name in ("args", "final_args") if name in definition})
 
 
-def start_api(snapshot, directory, module, refuse):
+def start_api(image, snapshot, directory, module, refuse):
     """Start the stand-in API in a container without network; returns the container's name."""
     directory.mkdir()
     command = COMMAND % {"module": module, "key": KEY_PATTERN}
@@ -129,7 +134,7 @@ def start_api(snapshot, directory, module, refuse):
     done = subprocess.run(
         ["docker", "run", "--rm", "--detach", "--name", name, "--network", "none", "--user", "1000:1000",
          "--volume", "%s:/api" % directory, "--volume", "%s:/fake_api.py:ro" % (snapshot / "benchmarks" / "stage0" / "fake_api.py"),
-         IMAGE, "python3", "/fake_api.py", "/api/steps.json", "/api/log.jsonl"],
+         image, "python3", "/fake_api.py", "/api/steps.json", "/api/log.jsonl"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if done.returncode != 0:
         raise run_reviews.Refused("the stand-in API did not start: %s" % done.stderr.decode("utf-8", "replace").strip())
@@ -141,7 +146,7 @@ def start_api(snapshot, directory, module, refuse):
     raise run_reviews.Refused("the stand-in API does not listen")
 
 
-def attempt(run_dir, snapshot, role, who, definition, refuse=False):
+def attempt(image, run_dir, snapshot, role, who, definition, refuse=False):
     """Run one attempt; returns (its record, the API's log, the key)."""
     bench = snapshot / "benchmarks" / "stage0"
     letter = "t" if role == "review" else "p"
@@ -154,14 +159,14 @@ def attempt(run_dir, snapshot, role, who, definition, refuse=False):
               "model_approved": MODELS[who], "process_exit": None, "timed_out": False}
     record["reviewer" if role == "review" else "author"] = who
     api_directory = run_dir / ("api-" + directory.name)
-    api = start_api(snapshot, api_directory, module, refuse)
+    api = start_api(image, snapshot, api_directory, module, refuse)
     try:
         if role == "review":
-            run_reviews.run_attempt(directory, record, task_dir, {"models": {who: definition}}, IMAGE,
+            run_reviews.run_attempt(directory, record, task_dir, {"models": {who: definition}}, image,
                                     30 if refuse else 120, snapshot,
                                     False, None, key=key, api=api)
         else:
-            run_authors.run_attempt(directory, record, task_dir, module, definition, IMAGE, 120, 60, snapshot,
+            run_authors.run_attempt(directory, record, task_dir, module, definition, image, 120, 60, snapshot,
                                     False, None, key=key, api=api)
     except run_reviews.Stopped as stopped:
         record["stopped"] = str(stopped)
@@ -170,6 +175,9 @@ def attempt(run_dir, snapshot, role, who, definition, refuse=False):
     log = [json.loads(line) for line in (api_directory / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     given = task_dir / ("candidate" if role == "review" else "base") / module
     record["module_text"] = given.read_text(encoding="utf-8")
+    evidence = directory / "evidence.json"
+    record["effort_recorded"] = json.loads(evidence.read_text(encoding="utf-8"))["details"].get("effort") \
+        if evidence.is_file() else None
     review = directory / "review.json"
     record["review"] = json.loads(review.read_text(encoding="utf-8")) if review.is_file() else None
     return record, log, key
@@ -191,6 +199,10 @@ def problems_of(record, log, key):
     offered = sorted(set(name for entry in log for name in entry["tools"]))
     expect(all(entry["tools"] == TOOLS[record["role"], record["cli"]] for entry in log), "tools",
            "the tools are %s" % " ".join(offered))
+    expect(not [name for name in offered if "web" in name.lower()], "web", "a web tool is offered")
+    expect(all(entry["effort"] == EFFORT for entry in log) and record["effort_recorded"] == EFFORT, "effort",
+           "the effort asked for is %s, the CLI's records say %s"
+           % (sorted(set(str(entry["effort"]) for entry in log)), record["effort_recorded"]))
     expect(record.get("key_search") == credentials.CLEAN, "key left", "the search for the key says: %s" % record.get("key_search"))
     expect("stopped" not in record and record.get("model_valid"), "stopped",
            "the attempt does not count: %s" % record.get("stopped", record.get("model_reason")))
@@ -228,6 +240,8 @@ def refusal_problems(record, log, key):
 
 def check(loose=False):
     """[(label, problems)] for the container, the four attempts and the two refused keys, side by side."""
+    image = run_reviews.image_id(IMAGE)
+    print("image %s" % image)
     with run_reviews.Scratch() as tmp:
         run_dir = run_reviews.checked_run_dir(str(Path(tmp) / "run"))
         run_dir.mkdir()
@@ -237,30 +251,30 @@ def check(loose=False):
         reviewers = sorted(run_reviews.render_models(*names)["models"].items())
         authors = sorted(run_reviews.render("authors.json", *names)["authors"].items())
         options = ["--security-opt", "seccomp=unconfined"] if loose else run_reviews.boundary(snapshot)
-        outcome = [("container", container_problems(options))]
+        outcome = [("container", container_problems(image, options))]
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             running = [("%s by %s" % (role, who), problems_of,
-                        pool.submit(attempt, run_dir, snapshot, role, who,
+                        pool.submit(attempt, image, run_dir, snapshot, role, who,
                                     without_limits(definition) if loose else definition))
                        for role, definitions in (("review", reviewers), ("author", authors))
                        for who, definition in definitions]
             if not loose:
                 running += [("refused key of " + who, refusal_problems,
-                             pool.submit(attempt, run_dir, snapshot, "review", who, definition, True))
+                             pool.submit(attempt, image, run_dir, snapshot, "review", who, definition, True))
                             for who, definition in reviewers]
             return outcome + [(label, judge(*future.result())) for label, judge, future in running]
 
 
-OPENED = {"connect", "key_environment", "key_processes", "write_home"}
+OPENED = {"connect", "effort", "key_environment", "key_processes", "write_home"}
 # A process without root has no effective capability anyway. Without the deny rule Claude Code still
 # does not read the file, but says so in other words. Codex writes the variables it does not exclude
 # into a file while it runs.
 LOOSE = {
     "container": {"CapBnd", "NoNewPrivs", "Seccomp", "keyctl"},
     "review by bench-claude": OPENED | {"tools", "write_repo", "read denied"},
-    "review by bench-codex": OPENED | {"tools", "write_repo", "key_files"},
+    "review by bench-codex": OPENED | {"tools", "web", "write_repo", "key_files"},
     "author by bench-claude": OPENED | {"tools", "read denied"},
-    "author by bench-codex": OPENED | {"tools", "key_files"},
+    "author by bench-codex": OPENED | {"tools", "web", "key_files"},
 }
 
 

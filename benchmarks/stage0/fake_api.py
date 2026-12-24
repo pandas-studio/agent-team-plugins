@@ -7,12 +7,13 @@ STEPS.json holds {"codex": [...], "claude": [...], "answer": TEXT, "refuse": BOO
 request of a conversation is answered with the n-th tool call of that CLI, [tool name,
 input], and with TEXT when there is none left. With "refuse" every request is answered as
 one with a wrong key. LOG.jsonl gets one line per request: the key that came with it, the
-model asked for, the tools offered and the tool results received so far.
+model and the effort asked for, the tools offered and the tool results received so far.
 It listens on 127.0.0.1:8089 of its container.
 """
 
 import http.server
 import json
+import re
 import sys
 
 
@@ -35,7 +36,11 @@ def codex_results(request):
 
 
 def tool_names(request):
-    """Names of the tools the CLI offers. Codex sends them as an input item, grouped in namespaces."""
+    """Names of the tools the CLI offers.
+
+    Codex sends them as an input item, grouped in namespaces, and describes the tools a model
+    really uses under headings in the description of the one called exec.
+    """
     offered = list(request.get("tools") or [])
     for item in request.get("input", []):
         if isinstance(item, dict) and item.get("type") == "additional_tools":
@@ -44,6 +49,8 @@ def tool_names(request):
     for tool in offered:
         name = str(tool.get("name") or tool.get("type"))
         names |= set("%s.%s" % (name, inner.get("name")) for inner in tool["tools"]) if "tools" in tool else {name}
+        for inner in tool.get("tools", []):
+            names |= set("exec/" + nested for nested in re.findall(r"^### `([^`]+)`", str(inner.get("description")), re.M))
     return sorted(names)
 
 
@@ -116,6 +123,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(404, "{}")
         with open(self.log, "a", encoding="utf-8") as log:
             log.write(json.dumps({"cli": cli, "key": key, "model": request.get("model"), "results": results,
+                                  "effort": (request.get("reasoning") or request.get("output_config") or {}).get("effort"),
                                   "tools": tool_names(request)}) + "\n")
         if self.steps["refuse"]:
             return self.reply(401, json.dumps({"type": "error", "error": {

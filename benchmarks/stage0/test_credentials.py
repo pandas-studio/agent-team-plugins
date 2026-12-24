@@ -53,6 +53,29 @@ class Read(unittest.TestCase):
             self.assertIn("other vendor", str(caught.exception))
             self.assertNotIn(key, str(caught.exception))
 
+    def test_a_key_is_stored_through_stdin_and_read_back(self):
+        long = "sk-proj-" + "a1B2c3D4e5" * 16
+        for kept, status in ((long, 0), (long[:128], 2)):
+            calls = []
+
+            def security(command, **options):
+                calls.append((command, options.get("input", b"").decode()))
+                return subprocess.CompletedProcess(command, 0, stdout=kept.encode() + b"\n")
+            with mock.patch.object(credentials.subprocess, "run", security), \
+                    mock.patch.object(credentials.getpass, "getpass", return_value=long + "\n"), \
+                    contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
+                self.assertEqual(credentials.main(["store", "codex"]), status)
+            self.assertEqual(calls[0], (["security", "-i"], "add-generic-password -U -a stage0 -s stage0-benchmark-codex -w %s\n" % long))
+            self.assertNotIn(long[:20], said.getvalue() + " ".join(" ".join(command) for command, _ in calls))
+
+    def test_what_is_no_key_is_not_stored(self):
+        for typed in ("", "short", "sk-ant-" + KEY, KEY + " x", KEY + "\nfind-generic-password"):
+            with mock.patch.object(credentials.subprocess, "run") as run, \
+                    mock.patch.object(credentials.getpass, "getpass", return_value=typed), \
+                    self.assertRaises(credentials.Missing, msg=typed):
+                credentials.store("codex")
+            run.assert_not_called()
+
     def test_no_security_program(self):
         with mock.patch.object(credentials.subprocess, "run", side_effect=FileNotFoundError("security")):
             with self.assertRaises(credentials.Missing):
@@ -129,16 +152,21 @@ class Search(unittest.TestCase):
 
     def test_by_hand(self):
         with mock.patch.object(credentials, "read", lambda cli: KEY + cli), contextlib.redirect_stdout(io.StringIO()) as said:
-            self.assertEqual(credentials.main([str(self.root)]), 0)
+            self.assertEqual(credentials.main(["search", str(self.root)]), 0)
             (self.root / (KEY + "codex")).write_text(KEY + "claude", encoding="utf-8")
-            self.assertEqual(credentials.main([str(self.root)]), 1)
+            self.assertEqual(credentials.main(["search", str(self.root)]), 1)
         self.assertEqual(said.getvalue(), "claude: not found\ncodex: not found\n"
                                           "claude: the key was found\ncodex: the key was found\n")
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(credentials.main([]), 2)
+            for wrong in ([], ["search"], ["search", "/nowhere"], ["store", "other"], [str(self.root)]):
+                self.assertEqual(credentials.main(wrong), 2, wrong)
 
 
 class Containers(unittest.TestCase):
+    def test_the_two_argument_lists_of_the_codex_reviewer_agree(self):
+        codex = run_reviews.render_models("m-codex", "m-claude")["models"]["bench-codex"]
+        self.assertEqual(codex["final_args"], codex["args"][:-1] + ["--output-last-message", "{final}", "-"])
+
     def commands(self, stub, api=None):
         """{(role, cli): (command, names of the environment)}"""
         place, made = Path("/run/a001"), {}
