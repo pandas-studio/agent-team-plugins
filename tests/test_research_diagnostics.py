@@ -747,6 +747,7 @@ class ResearchDiagnosticsTests(unittest.TestCase):
                 result = self.run_script("ask-researcher.sh", "question", DEV_TRIO_PM_HOST=host,
                                          **{override: "/missing/cli"})
                 self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("dev-trio: CLI not found: /missing/cli (model=agy)", result.stderr.splitlines())
                 self.assertIn("no run log created", result.stderr)
                 self.assertIn("--research", result.stderr)
                 self.assertIn(f"{override}=/missing/cli", result.stderr)

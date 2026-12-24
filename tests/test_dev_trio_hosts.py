@@ -2577,19 +2577,37 @@ exit 0
         # #514: a Claude PM used to go on to the dispatch and report only
         # "reviewer invocation failed"; the cause stayed in the transcript.
         missing = str(self.root / "no-such-cli")
+        receipt = self.root / "caller-receipt.json"
+        tmp = self.root / "tmp-514"
+        tmp.mkdir()
         for host in ("claude", "codex"):
             for env, hint in (({"CODEX_CLI": missing}, self.HINT_INSTALL),
                               ({"REVIEWER_CLI": missing}, self.HINT_OVERRIDE)):
                 with self.subTest(pm_host=host, env=sorted(env)):
                     self.reset_run_state()
+                    receipt.write_text("")  # a loop caller reserves an empty file
                     result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "codex", "q",
-                                          DEV_TRIO_PM_HOST=host, **env)
+                                          DEV_TRIO_PM_HOST=host, DEV_TRIO_REVIEW_RECEIPT=str(receipt),
+                                          TMPDIR=str(tmp), **env)
                     self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(receipt.read_text(), "")
+                    self.assertEqual(list(tmp.iterdir()), [])
                     self.assertEqual(result.stdout, "")
                     self.assertEqual(result.stderr.splitlines(),
                                      [f"dev-trio: CLI not found: {missing} (model=codex)", hint])
                     self.assertEqual(self.recorded(), [])
                     self.assertFalse((self.workspace / ".dev-trio").exists())
+
+    def test_a_readonly_status_variable_of_the_callers_does_not_change_the_cli_check(self):
+        for value in ("0", "2"):
+            for cli, code, starts in ((str(self.stub), 0, 1), (str(self.root / "no-such-cli"), 2, 0)):
+                with self.subTest(rc=value, starts=starts):
+                    self.reset_run_state()
+                    result = self.run_cli("ask-reviewer.sh", "--model", "codex", "q", DEV_TRIO_PM_HOST="claude",
+                                          CODEX_CLI=cli, BASH_ENV=self.bash_env("ro-rc", f"readonly rc={value}"))
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual(len(self.recorded()), starts)
+                    self.assertEqual(self.HINT_INSTALL in result.stderr, not starts, result.stderr)
 
     def test_a_command_that_cannot_be_resolved_gets_no_install_hint(self):
         # The registry's own refusal (rc 3) keeps its reason and adds nothing,
