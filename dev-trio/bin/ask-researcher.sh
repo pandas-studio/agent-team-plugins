@@ -51,6 +51,11 @@ set -euo pipefail
 # the script with rc 1, without -e the script goes on with the empty IFS).
 ( IFS=x ) 2>/dev/null || { echo "ask-researcher: IFS is readonly; refusing to run" >&2 || :; exit 2; }
 IFS=$' \t\n'
+# Print text as written (#498): a caller can turn xpg_echo on (BASH_ENV, or an
+# exported BASHOPTS on bash 4.1 and later), and echo, here and in the libraries,
+# would then act on a backslash in a path. A `\c` in the log directory's name cut
+# the closing `(log: …)` line, and a caller that reads it lost the answer.
+shopt -u xpg_echo
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
 # by the time the CLI is resolved this script has assigned variables of its own
