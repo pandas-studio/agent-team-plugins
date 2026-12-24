@@ -6,6 +6,7 @@ compared with the commit the branch started from. RunnerTests drive the four loo
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -183,23 +184,36 @@ class ValidateTests(RepoCase):
         self.check({"f": SECRET}, [SCAN], base={"HEAD": b"x\n"})
 
     def test_a_check_that_cannot_run_refuses(self):
-        real = subprocess.run(["bash", "-c", "command -v git"], check=True, capture_output=True, text=True).stdout.strip()
-        shims = {tool: self.shim(tool, "#!/bin/sh\ncat >/dev/null\nexit 1\n") for tool in ("awk", "tr", "wc")}
-        for command in ("symbolic-ref", "merge-base", "diff", "diff-tree"):
+        real = shutil.which("git", path=self.env["PATH"])
+        measure, scan = b"could not measure the diff", b"the secret scan could not run"
+        broken = {tool: (self.shim(tool, "#!/bin/sh\ncat >/dev/null\nexit 1\n"), reasons)
+                  for tool, reasons in {"awk": [scan], "tr": [measure, scan], "wc": [measure]}.items()}
+        for name, found, reasons in (("branch", "symbolic-ref", [b"worktree is on"]),
+                                     ("base", "merge-base", [b"no common commit"]),
+                                     ("check", "--check", [SPACE.encode()]),
+                                     ("diff", "diff", [SPACE.encode(), measure]),
+                                     ("scan", "diff-tree", [scan])):
             # The right output and then a failure: only the status tells.
-            shims[command] = self.shim("git", f'#!/bin/sh\nfor a; do [ "$a" != {command} ] || {{ "{real}" "$@"; exit 1; }}; '
-                                              f'done\nexec "{real}" "$@"\n')
+            broken[name] = (self.shim("git", f'#!/bin/sh\nfor a; do [ "$a" != {found} ] || {{ "{real}" "$@"; exit 1; }}; '
+                                             f'done\nexec "{real}" "$@"\n'), reasons)
         repo = self.repo()
         self.git(repo, "checkout", "-q", "-b", "it")
         self.commit(repo, {"f": b"ok\n"})
         for plugin in PLUGINS:
             self.assertEqual(self.validate(plugin, repo, "main").returncode, 0)
-            self.assertEqual(self.validate(plugin, repo, "no-such-base").returncode, 1)
-            for name, directory in shims.items():
+            for base, cap, reason in (("no-such-base", 100, b"no common commit"), ("main", "x", b"cap=x"),
+                                      ("main", "9" * 30, b"cap=999")):
+                r = self.validate(plugin, repo, base, cap)
+                self.assertEqual((r.returncode, r.stderr.count(b"validate FAIL")), (1, 1), r.stderr)
+                self.assertIn(reason, r.stderr)
+            for name, (directory, reasons) in broken.items():
                 with self.subTest(plugin=plugin, broken=name):
                     r = self.validate(plugin, repo, "main", PATH=f"{directory}{os.pathsep}{self.env['PATH']}")
                     self.assertEqual(r.returncode, 1, r.stderr)
-                    self.assertIn(b"validate FAIL", r.stderr)
+                    failures = re.findall(rb"validate FAIL: (.*)", r.stderr)
+                    self.assertEqual(len(failures), len(reasons), r.stderr)
+                    for reason, failure in zip(reasons, failures):
+                        self.assertIn(reason, failure)
 
 
 class RunnerTests(RepoCase):
@@ -226,7 +240,7 @@ printf '## Verdict\\nVerdict: STRENGTHEN\\n' > "$dir/round-2-crit.md"
 debate_receipt_write "$DEBATE_RECEIPT" "$dir" 2 2 round-2-crit.md
 """
 
-    def loop(self, driver, fixture, hook=None):
+    def loop(self, driver, fixture, hook=None, args=()):
         repo = self.repo({"BACKLOG.md": b"- [ ] \xc2\xa75.1 task\n", "PROMPT.md": b"prompt\n",
                           "spec.md": "# Spec\n## §5 Test criteria\n### §5.1 task\n".encode()})
         if hook:
@@ -252,11 +266,11 @@ debate_receipt_write "$DEBATE_RECEIPT" "$dir" 2 2 round-2-crit.md
             "RALPH_TRIO_WORKSPACE": str(state), "SPEC_TRIO_WORKSPACE": str(state), "DEBATE_LOG_DIR": str(state / "debate"),
             "DEBATE_LIB": str(debate / "lib"), "FIXTURE": str(data)}
         backlog = ["--backlog", "BACKLOG.md"]
-        args = {"ralph-solo": ["--prompt", "PROMPT.md", "--test-cmd", "true"],
+        needed = {"ralph-solo": ["--prompt", "PROMPT.md", "--test-cmd", "true"],
                 "ralph-trio": [*backlog, "--no-research"], "ralph-debate": backlog,
                 "spec-trio": [*backlog, "--spec", "spec.md", "--no-research", "--test-cmd", "true"]}[driver]
         plugin = "spec-trio" if driver == "spec-trio" else "ralph-trio"
-        r = process_group.run([ROOT / plugin / "bin" / f"{driver}.sh", *args, "--max-iter", "1", "--worktree"],
+        r = process_group.run([ROOT / plugin / "bin" / f"{driver}.sh", *needed, "--max-iter", "1", "--worktree", *args],
                               cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         logs = b"".join(p.read_bytes() for p in state.rglob("*.log") if p.is_file())
         return r, logs, self.git(repo, "rev-parse", "HEAD") != head
@@ -280,6 +294,14 @@ debate_receipt_write "$DEBATE_RECEIPT" "$dir" 2 2 round-2-crit.md
         r, logs, merged = self.loop("ralph-solo", b"ok\n", hook)
         self.assertFalse(merged, r.stderr[-2000:])
         self.assertIn(b"    generated:1: api_key\n", logs)
+
+    def test_a_cap_that_is_no_number_stops_before_any_work(self):
+        for driver in ("ralph-solo", "ralph-trio", "ralph-debate", "spec-trio"):
+            for cap in ("x", "", "-1"):
+                with self.subTest(driver=driver, cap=cap):
+                    r, logs, merged = self.loop(driver, b"ok\n", args=["--max-diff-lines", cap])
+                    self.assertEqual((r.returncode, merged, logs), (2, False, b""), r.stderr[-2000:])
+                    self.assertIn(b"invalid --max-diff-lines", r.stderr)
 
 
 if __name__ == "__main__":

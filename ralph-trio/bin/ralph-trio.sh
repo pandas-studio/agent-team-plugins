@@ -179,6 +179,7 @@ if [ "$DRY_RUN" != 1 ]; then
 fi
 
 [ -z "$MAX_ITER" ]    && { echo "--max-iter is required" >&2; exit 2; }
+case "$MAX_DIFF_LINES" in ''|*[!0-9]*) echo "invalid --max-diff-lines '$MAX_DIFF_LINES' (expected a number of lines)" >&2; exit 2 ;; esac
 [ -z "$BACKLOG_FILE" ] && { echo "--backlog is required" >&2; exit 2; }
 [ -f "$BACKLOG_FILE" ] || { echo "BACKLOG not found: $BACKLOG_FILE" >&2; exit 2; }
 BACKLOG_FILE="$(cd "$(dirname "$BACKLOG_FILE")" && pwd)/$(basename "$BACKLOG_FILE")"

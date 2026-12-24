@@ -364,7 +364,7 @@ pre_merge_validate() {
   if ! n_lines=$(set -o pipefail; "${diff[@]}" "$from" HEAD -- 2>/dev/null | wc -l | tr -d ' '); then
     ralph_log "  validate FAIL: could not measure the diff"
     fail=1
-  elif [ "$n_lines" -gt "$max_lines" ]; then
+  elif ! [ "$n_lines" -le "$max_lines" ]; then   # a cap that is no number refuses too
     ralph_log "  validate FAIL: diff is $n_lines lines (cap=$max_lines). Likely runaway iter; refusing merge."
     fail=1
   fi

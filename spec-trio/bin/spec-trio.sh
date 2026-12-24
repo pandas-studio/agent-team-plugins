@@ -212,6 +212,7 @@ SPEC_SOURCE="$SPEC_FILE"
 SPEC_TARGET=$(spec_resolve_target "$SPEC_SOURCE") || exit 1
 
 [ -z "$MAX_ITER" ]    && { echo "--max-iter is required" >&2; exit 2; }
+case "$MAX_DIFF_LINES" in ''|*[!0-9]*) echo "invalid --max-diff-lines '$MAX_DIFF_LINES' (expected a number of lines)" >&2; exit 2 ;; esac
 [ -z "$BACKLOG_FILE" ] && { echo "--backlog is required" >&2; exit 2; }
 [ -f "$BACKLOG_FILE" ] || { echo "BACKLOG not found: $BACKLOG_FILE" >&2; exit 2; }
 BACKLOG_FILE="$(cd -P "$(dirname "$BACKLOG_FILE")" && pwd -P)/$(basename "$BACKLOG_FILE")"
