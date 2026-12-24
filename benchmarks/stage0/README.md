@@ -98,8 +98,8 @@ A run stops, and `RUN_DIR/stopped` says why, when Docker could not start a
 container, when Docker does not confirm after a call that the container is
 gone (asked after every call, and after a `docker kill` when the call timed
 out, its client was killed, or the runner itself was interrupted or failed
-during the call), and, in a run that calls models, at the first attempt that left the API key in a file
-or whose model is not confirmed
+during the call), and, in a run that calls models, at the first attempt that left the API key in a file,
+that used no tokens, or whose model is not confirmed
 to be the approved one. Nothing starts in that `RUN_DIR` until the file is
 removed. An attempt runs the image by its id, which `RUN_DIR/image.json` keeps from the
 first invocation of either runner, so a tag that is moved meanwhile changes
@@ -120,16 +120,18 @@ attempt's `attempt.json` and `evidence.json` before going on.
   stand-in API: a reviewer's command can read and run the code, cannot write
   to the repository or the home directory, opens no connection and sees no
   key; an author's command can also write to the repository. Web search and
-  Claude Code's subagents are off. Three differences are left. Codex refuses
+  subagents are off for both. Three differences are left. Codex refuses
   commands of the form `rm -f`, Claude Code does not. Claude Code's commands
   can write to a temporary directory, a Codex reviewer's cannot. Claude Code
   has a Read tool, and an author's also Edit and Write, beside the shell.
 - **What holds the key back.** The CLI has the key and the network; only its
   sandbox keeps them from a command. To let that sandbox start, the container
-  runs with `seccomp.json`, which refuses fewer system calls than Docker's
-  default, and with an unmasked `/proc`, but without any capability. The
-  search for the key finds it as it was given, not encoded or divided. It
-  does not run when the runner itself was interrupted during an attempt.
+  runs with `seccomp.json`, which is Docker's default profile plus the calls
+  that build a namespace, and with an unmasked `/proc`, but without any
+  capability. The search for the key finds it as it was given, not encoded or
+  divided. An attempt during which the runner was interrupted, or whose
+  container was not confirmed gone, has not been searched: do that with
+  `credentials.py DIRECTORY` before anything else.
 - The containers were run on Docker Desktop for macOS, which shows a mounted
   directory as owned by the container's user. A Linux host has not been tried.
 - `check_isolation.py` says what a process in the container can read. What
@@ -171,7 +173,8 @@ attempt's `attempt.json` and `evidence.json` before going on.
   mount table. The runner refuses a `RUN_DIR` whose path would name the user
   or the machine there.
 - The repository an author's container wrote to is read as plain files. Git
-  is never run on it, and a reviewed copy is not read again after its review.
+  is never run on it. A reviewed copy is read again only by the search for the
+  API key.
 
 ## Calling models
 
@@ -185,19 +188,21 @@ and stores them in the macOS keychain. `security` asks for the key, so it is
 in no shell history:
 
 ```bash
+docker build --target cli -t stage0-attempt:cli benchmarks/stage0
 security add-generic-password -a stage0 -s stage0-benchmark-codex -w
 security add-generic-password -a stage0 -s stage0-benchmark-claude -w
 python3 benchmarks/stage0/check_permissions.py   # uses made-up keys, calls no model
 ```
 
 A runner gives a key only to that vendor's CLI, in one environment variable
-of the attempt's container. After each attempt it looks for the key in every
-file the attempt left, and stops the run when it finds it there or cannot
-read a file. Delete the two keychain items and revoke the keys after the run,
+of the attempt's container. When the container is gone it looks for the key
+in what the attempt left, before anything reads, copies or grades that, and
+stops the run when it finds the key or cannot search everything (1 GiB and
+200,000 files at most). Delete the two keychain items and revoke the keys after the run,
 whatever came of it.
 
-Whether a key is valid shows only in the first attempt: a refused key makes
-an attempt without a model, which stops the run. Start again in a new
+Whether a key is valid shows only in the first attempt of each CLI: with a
+refused key it uses no tokens, which stops the run. Start again in a new
 `RUN_DIR` then.
 
 Both runners also refuse to call a model without `--max-calls`, with

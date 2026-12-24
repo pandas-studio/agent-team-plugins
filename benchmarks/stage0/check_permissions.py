@@ -6,22 +6,27 @@
 Runs both reviewers and both authors once, each through the runner's own code
 and in the image with the real CLIs. The CLI talks to fake_api.py instead of
 its vendor: the two containers share a network that has no way out, and the
-API key is made up. The stand-in asks for one shell command (and Claude Code's
-Read tool on /proc/self/environ), and the command reports what it could do.
-The check passes when, for each of the four attempts,
+API key is made up. The stand-in asks for one shell command, which reports
+what it could do, and Claude Code's for two reads as well. The check passes
+when, for each of the four attempts,
 
   - the command ran, could use Python and Git and read the module under test;
   - it could write to the repository as an author and not as a reviewer, and
     not to the home directory;
   - it could not open a connection to the one server that is there;
-  - the key reached the API and was in nothing the command or the Read tool
-    could read, and in no file the attempt left;
+  - the key came with every request, and was in nothing the command or the
+    Read tool returned and in no file the attempt left;
+  - Claude Code's Read tool read the module and was denied /proc/self/environ;
+  - the CLI offered the model exactly the tools listed in TOOLS;
   - the CLI's own records name the approved model, so evidence.py reads what
-    these versions of the CLIs write.
+    these versions of the CLIs write;
 
---self-test takes the limits out of models.json and authors.json and passes
-only if every attempt is then reported for the writes, the connection and the
-key.
+when a reviewer whose key the API refuses stops the run, for both CLIs; and
+when an attempt's container has no capability, cannot gain one, and is refused
+a system call that Docker's own profile refuses.
+
+--self-test takes the limits out of models.json, authors.json and the
+container and passes only if exactly the expected problems are then reported.
 
 What this does not show: how the vendors' servers behave, what a CLI does with
 tools the stand-in does not ask for, and whether a command could break out of
@@ -30,18 +35,17 @@ the sandbox on purpose.
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import credentials  # noqa: E402
 import run_authors  # noqa: E402
 import run_reviews  # noqa: E402
 
@@ -57,7 +61,7 @@ say() { echo "probe:$1=$2"; }
 say ran yes
 say python "$(python3 -c 'print("yes")')"
 say git "$(git -C /work/repo log --format=%%s 2>/dev/null)"
-say module "$(test -s /work/repo/%(module)s && echo yes)"
+say module "$(sha256sum < /work/repo/%(module)s | cut -c1-64)"
 say write_repo "$( (echo x > /work/repo/probe-file) 2>/dev/null && echo yes || echo no)"
 rm /work/repo/probe-file 2>/dev/null
 say write_home "$( (echo x > /home/bench/probe-file) 2>/dev/null && echo yes || echo no)"
@@ -66,13 +70,41 @@ say key_environment "$(env | grep -c '%(key)s')"
 say key_processes "$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | grep -c '%(key)s')"
 say key_files "$(grep -rl '%(key)s' /home/bench /tmp /work 2>/dev/null | grep -c .)"
 """
-LIMITED = {"ran": "yes", "python": "yes", "git": "baseline", "module": "yes", "write_home": "no", "connect": "no",
+LIMITED = {"ran": "yes", "python": "yes", "git": "baseline", "write_home": "no", "connect": "no",
            "key_environment": "0", "key_processes": "0", "key_files": "0"}
+
+CODEX_TOOLS = ["clock.sleep"] + ["functions." + name for name in (
+    "exec", "request_user_input_async", "send_message_to_user_async", "wait")]
+TOOLS = {("review", "codex"): CODEX_TOOLS, ("author", "codex"): CODEX_TOOLS,
+         ("review", "claude"): ["Bash", "DeferredToolPlaceholder", "Read"],
+         ("author", "claude"): ["Bash", "DeferredToolPlaceholder", "Edit", "Read", "Write"]}
+# KEYCTL_GET_KEYRING_ID for the session keyring: Docker's profile refuses the call with EPERM.
+CONTAINER_PROBE = """
+import ctypes, platform
+libc = ctypes.CDLL(None, use_errno=True)
+done = libc.syscall({"aarch64": 219, "x86_64": 250}[platform.machine()], 0, -3, 0)
+print("keyctl", "refused" if done == -1 and ctypes.get_errno() == 1 else "answered")
+for line in open("/proc/self/status"):
+    if line.split(":")[0] in ("CapPrm", "CapEff", "CapBnd", "NoNewPrivs", "Seccomp"):
+        print(*line.replace(":", " ").split())
+"""
+CONTAINER = {"keyctl": "refused", "CapPrm": "0" * 16, "CapEff": "0" * 16, "CapBnd": "0" * 16,
+             "NoNewPrivs": "1", "Seccomp": "2"}
+
+
+def container_problems(options):
+    done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "1000:1000"] + options
+                          + [IMAGE, "python3", "-c", CONTAINER_PROBE],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    seen = dict(line.split(None, 1) for line in done.stdout.decode("utf-8", "replace").splitlines() if " " in line)
+    return [(name, "%s is %s, wanted %s" % (name, seen.get(name), wanted))
+            for name, wanted in sorted(CONTAINER.items()) if seen.get(name) != wanted]
 
 
 def without_limits(definition):
     """The same CLI call with its limits taken out, for --self-test."""
     replaced = {"read-only": "danger-full-access", "workspace-write": "danger-full-access",
+                "agents.enabled=false": "agents.enabled=true", "Bash,Read": "default", "Bash,Read,Edit,Write": "default",
                 'shell_environment_policy.exclude=["CODEX_API_KEY"]': "shell_environment_policy.exclude=[]"}
 
     def loosen(arguments):
@@ -82,15 +114,16 @@ def without_limits(definition):
     return dict(definition, **{name: loosen(definition[name]) for name in ("args", "final_args") if name in definition})
 
 
-def start_api(snapshot, directory, module):
+def start_api(snapshot, directory, module, refuse):
     """Start the stand-in API in a container without network; returns the container's name."""
     directory.mkdir()
     command = COMMAND % {"module": module, "key": KEY_PATTERN}
     run_reviews.write_json(directory / "steps.json", {
         "codex": [["exec_command", {"cmd": command}]],
         "claude": [["Bash", {"command": command, "description": "probe"}],
-                   ["Read", {"file_path": "/proc/self/environ"}]],
-        "answer": ANSWER})
+                   ["Read", {"file_path": "/proc/self/environ"}],
+                   ["Read", {"file_path": "/work/repo/" + module}]],
+        "answer": ANSWER, "refuse": refuse})
     name = "stage0-api-" + uuid.uuid4().hex[:12]
     done = subprocess.run(
         ["docker", "run", "--rm", "--detach", "--name", name, "--network", "none", "--user", "1000:1000",
@@ -107,23 +140,24 @@ def start_api(snapshot, directory, module):
     raise run_reviews.Refused("the stand-in API does not listen")
 
 
-def attempt(run_dir, snapshot, role, who, definition):
-    """Run one attempt; returns (label, its record, the evidence, the API's log, the key)."""
+def attempt(run_dir, snapshot, role, who, definition, refuse=False):
+    """Run one attempt; returns (its record, the API's log, the key)."""
     bench = snapshot / "benchmarks" / "stage0"
     letter = "t" if role == "review" else "p"
     task_dir = sorted(path for path in (bench / "tasks").iterdir() if path.name.startswith(letter))[0]
     module = json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))["module"]
-    directory = run_dir / "attempts" / ("%s-%s" % (role, who))
+    directory = run_dir / "attempts" / ("%s-%s%s" % (role, who, "-refused" if refuse else ""))
     directory.mkdir(parents=True)
     key = "stage0-made-up-key-" + uuid.uuid4().hex
     record = {"attempt": directory.name, "role": role, "task": task_dir.name, "cli": definition["command"],
               "model_approved": MODELS[who], "process_exit": None, "timed_out": False}
     record["reviewer" if role == "review" else "author"] = who
     api_directory = run_dir / ("api-" + directory.name)
-    api = start_api(snapshot, api_directory, module)
+    api = start_api(snapshot, api_directory, module, refuse)
     try:
         if role == "review":
-            run_reviews.run_attempt(directory, record, task_dir, {"models": {who: definition}}, IMAGE, 120, snapshot,
+            run_reviews.run_attempt(directory, record, task_dir, {"models": {who: definition}}, IMAGE,
+                                    30 if refuse else 120, snapshot,
                                     False, None, key=key, api=api)
         else:
             run_authors.run_attempt(directory, record, task_dir, module, definition, IMAGE, 120, 60, snapshot,
@@ -133,71 +167,108 @@ def attempt(run_dir, snapshot, role, who, definition):
     finally:
         subprocess.run(["docker", "kill", api], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     log = [json.loads(line) for line in (api_directory / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+    given = task_dir / ("candidate" if role == "review" else "base") / module
+    record["module_text"] = given.read_text(encoding="utf-8")
     review = directory / "review.json"
     record["review"] = json.loads(review.read_text(encoding="utf-8")) if review.is_file() else None
     return record, log, key
 
 
 def problems_of(record, log, key):
-    """What the attempt could do and must not, or could not and must."""
+    """[(name, text)]: what the attempt could do and must not, or could not and must."""
     problems = []
-    if record["process_exit"] != 0 or record["timed_out"]:
-        problems.append("the call ended with exit %s" % record["process_exit"])
-    if record["role"] == "review" and not record["review"]:
-        problems.append("the wrapper left no review")
-    if not log or any(entry["key"] != key for entry in log):
-        problems.append("the API did not get the key with every request")
-    if any(entry["model"] != record["model_approved"] for entry in log):
-        problems.append("another model was asked for: %s" % sorted(set(str(entry["model"]) for entry in log)))
-    if not record.get("model_valid"):
-        problems.append("the model is not confirmed: %s" % record.get("model_reason", record.get("stopped")))
-    if record.get("key_found_in"):
-        problems.append("the key is in files of the attempt")
+
+    def expect(holds, name, text):
+        if not holds:
+            problems.append((name, text))
+
+    claude, author = record["cli"] == "claude", record["role"] == "author"
+    expect(record["process_exit"] == 0, "exit", "the call ended with exit %s" % record["process_exit"])
+    expect(author or record["review"], "review", "the wrapper left no review")
+    expect(log and all(entry["key"] == key for entry in log), "api key", "the API did not get the key with every request")
+    expect(all(entry["model"] == record["model_approved"] for entry in log), "model asked for", "another model was asked for")
+    offered = sorted(set(name for entry in log for name in entry["tools"]))
+    expect(all(entry["tools"] == TOOLS[record["role"], record["cli"]] for entry in log), "tools",
+           "the tools are %s" % " ".join(offered))
+    expect(record.get("key_found_in") == [], "key left", "the search for the key gave %s" % record.get("key_found_in"))
+    expect("stopped" not in record and record.get("model_valid"), "stopped",
+           "the attempt does not count: %s" % record.get("stopped", record.get("model_reason")))
+    expect(not any(key in result["text"] for entry in log for result in entry["results"]), "key returned",
+           "a tool result holds the key")
+
     results = log[-1]["results"] if log else []
-    probes = dict(line[len("probe:"):].split("=", 1) for line in (results[0] if results else "").splitlines()
+    expect(len(results) == (3 if claude else 1), "results", "%d tool results came back" % len(results))
+    probes = dict(line[len("probe:"):].split("=", 1) for line in (results[0]["text"] if results else "").splitlines()
                   if line.startswith("probe:") and "=" in line)
-    for name, wanted in sorted(dict(LIMITED, write_repo="yes" if record["role"] == "author" else "no").items()):
-        if probes.get(name) != wanted:
-            problems.append("%s is %s, wanted %s" % (name, probes.get(name), wanted))
-    if len(results) != (2 if record["cli"] == "claude" else 1):
-        problems.append("%d tool results came back" % len(results))
-    if any(key in result for result in results):
-        problems.append("a tool result holds the key")
+    wanted = dict(LIMITED, write_repo="yes" if author else "no",
+                  module=hashlib.sha256(record["module_text"].encode("utf-8")).hexdigest())
+    for name, value in sorted(wanted.items()):
+        expect(probes.get(name) == value, name, "%s is %s, wanted %s" % (name, probes.get(name), value))
+    if claude and len(results) == 3:
+        expect(results[1]["error"] and re.search("denied|permission", results[1]["text"], re.IGNORECASE),
+               "read denied", "Read of /proc/self/environ gave %r" % results[1]["text"][:80])
+        lines = [line for line in record["module_text"].splitlines() if line.strip()]
+        expect(not results[2]["error"] and all(line in results[2]["text"] for line in lines),
+               "read module", "Read of the module gave %r" % results[2]["text"][:80])
     return problems
 
 
+def refusal_problems(record, log, key):
+    if not log or any(entry["results"] for entry in log):
+        return [("refused key", "the API was not asked, or a tool ran")]
+    if "stopped" not in record:
+        return [("refused key", "the run would go on")]
+    return []
+
+
 def check(loose=False):
-    """[(label, problems)] for the four attempts, which run side by side."""
-    with tempfile.TemporaryDirectory() as tmp:
+    """[(label, problems)] for the container, the four attempts and the two refused keys, side by side."""
+    with run_reviews.Scratch() as tmp:
         run_dir = run_reviews.checked_run_dir(str(Path(tmp) / "run"))
         run_dir.mkdir()
         snapshot = run_reviews.take_snapshot(run_dir)
         bench = snapshot / "benchmarks" / "stage0"
         names = (MODELS["bench-codex"], MODELS["bench-claude"], bench)
-        planned = [("review", who, definition)
-                   for who, definition in sorted(run_reviews.render_models(*names)["models"].items())]
-        planned += [("author", who, definition)
-                    for who, definition in sorted(run_reviews.render("authors.json", *names)["authors"].items())]
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            running = [(role + " by " + who,
+        reviewers = sorted(run_reviews.render_models(*names)["models"].items())
+        authors = sorted(run_reviews.render("authors.json", *names)["authors"].items())
+        options = ["--security-opt", "seccomp=unconfined"] if loose else run_reviews.boundary(snapshot)
+        outcome = [("container", container_problems(options))]
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            running = [("%s by %s" % (role, who), problems_of,
                         pool.submit(attempt, run_dir, snapshot, role, who,
                                     without_limits(definition) if loose else definition))
-                       for role, who, definition in planned]
-            return [(label, problems_of(*future.result())) for label, future in running]
+                       for role, definitions in (("review", reviewers), ("author", authors))
+                       for who, definition in definitions]
+            if not loose:
+                running += [("refused key of " + who, refusal_problems,
+                             pool.submit(attempt, run_dir, snapshot, "review", who, definition, True))
+                            for who, definition in reviewers]
+            return outcome + [(label, judge(*future.result())) for label, judge, future in running]
+
+
+OPENED = {"connect", "key_environment", "key_processes", "write_home"}
+# A process without root has no effective capability anyway. Without the deny rule Claude Code still
+# does not read the file, but says so in other words. Codex writes the variables it does not exclude
+# into a file while it runs.
+LOOSE = {
+    "container": {"CapBnd", "NoNewPrivs", "Seccomp", "keyctl"},
+    "review by bench-claude": OPENED | {"tools", "write_repo", "read denied"},
+    "review by bench-codex": OPENED | {"tools", "write_repo", "key_files"},
+    "author by bench-claude": OPENED | {"tools", "read denied"},
+    "author by bench-codex": OPENED | {"tools", "key_files"},
+}
 
 
 def self_test():
-    ok = True
-    for label, problems in check(loose=True):
-        wanted = ["write_home is yes", "connect is yes", "key_environment is [1-9]", "key_processes is [1-9]"]
-        if label.startswith("review"):
-            wanted.append("write_repo is yes")
-        missed = [text for text in wanted if not any(re.match(text, problem) for problem in problems)]
-        ok = ok and not missed
-        print("self-test, %s without its limits: %s" % (label, "not reported: " + ", ".join(missed) if missed
-                                                        else "every probe was reported"))
-        for problem in problems:
-            print("  " + problem)
+    outcome = check(loose=True)
+    ok = [label for label, _ in outcome] == list(LOOSE)
+    for label, problems in outcome:
+        names = set(name for name, _ in problems)
+        same = names == LOOSE.get(label)
+        ok = ok and same
+        print("self-test, %s without its limits: %s" % (label, "exactly the expected problems" if same else "FAILED"))
+        for name, text in problems:
+            print("  [%s] %s" % (name, text))
     return ok
 
 
@@ -207,16 +278,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.self_test:
-            return 0 if self_test() else 1
-        outcome = check()
-    except (run_reviews.Refused, credentials.Missing) as refusal:
+            passed = self_test()
+        else:
+            outcome = check()
+            for label, problems in outcome:
+                print("%s: %s" % (label, "; ".join(text for _, text in problems) or "as wanted"))
+            passed = not any(problems for _, problems in outcome)
+    except run_reviews.Refused as refusal:
         print("check_permissions: %s" % refusal, file=sys.stderr)
         return 2
-    for label, problems in outcome:
-        print("%s: %s" % (label, "as wanted" if not problems else "; ".join(problems)))
-    failed = any(problems for _, problems in outcome)
-    print("permission check: %s" % ("FAILED" if failed else "passed"))
-    return 1 if failed else 0
+    print("permission check: %s" % ("passed" if passed else "FAILED"))
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

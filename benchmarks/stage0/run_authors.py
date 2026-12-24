@@ -151,12 +151,12 @@ def run_attempt(directory, record, task_dir, module, definition, image, timeout,
             open(directory / "stderr.txt", "wb") as err:
         run_reviews.observe(command, name, timeout, record, directory, stdin, out, err,
                             run_reviews.client_environment(record["cli"], key))
+    run_reviews.stop_when_key_left(directory, record, key)
 
     run_reviews.write_json(directory / "evidence.json",
                            evidence.collect("stub" if stub else record["cli"], directory / "home"))
     record["changed"] = changed_entries(directory / "repo", task_dir / "base")
     record["outcome"], record["outcome_reason"] = judge(directory, record, task_dir, module, grade_timeout)
-    run_reviews.look_for_key(directory, record, key)
     record["collected"] = run_reviews.now()
     run_reviews.write_json(directory / "attempt.json", record)
     run_reviews.judge_model(directory, record, stub)

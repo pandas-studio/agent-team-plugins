@@ -71,7 +71,7 @@ NEEDS = "needs Docker, the image stage0-attempt:base and the withheld task files
 class WholeRun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
+        cls.tmp = run_reviews.Scratch()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.run_dir = Path(cls.tmp.name) / "run"
         cls.behaviours = Path(cls.tmp.name) / "behaviours.json"
@@ -244,7 +244,7 @@ class WholeRun(unittest.TestCase):
 class Budget(unittest.TestCase):
     def test_reviews_and_authors_share_one_limit(self):
         import run_authors
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             stub = Path(tmp) / "stub.json"
             stub.write_text(json.dumps([{"review": review("SHIP")}]), encoding="utf-8")
             common = [str(Path(tmp) / "run"), "--seed", "7", "--codex-model", CODEX_MODEL,
@@ -261,7 +261,7 @@ class Budget(unittest.TestCase):
 
     def test_limit_stops_one_invocation_of_the_review_runner(self):
         import run_authors
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             stub = Path(tmp) / "stub.json"
             stub.write_text(json.dumps([{"review": review("SHIP")}]), encoding="utf-8")
             common = [str(Path(tmp) / "run"), "--seed", "7", "--codex-model", CODEX_MODEL,
@@ -307,17 +307,17 @@ class Refusals(unittest.TestCase):
         target = home / "stage0-run-that-must-not-be-made"
         self.assertEqual(run_reviews.main([str(target)] + self.COMMON + ["--max-calls", "1"]), 2)
         self.assertFalse(target.exists())
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             self.assertEqual(run_reviews.checked_run_dir(str(Path(tmp) / "run")), (Path(tmp) / "run").resolve())
 
     def test_model_calls_need_a_limit(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             self.assertEqual(run_reviews.main([str(Path(tmp) / "run")] + self.COMMON), 2)
             self.assertFalse((Path(tmp) / "run").exists())
 
     def test_a_stub_file_that_is_not_a_list_of_objects(self):
         for text in ("[null]", "[]", "{}", "[1]", "[{}, null]", "not json"):
-            with tempfile.TemporaryDirectory() as tmp:
+            with run_reviews.Scratch() as tmp:
                 stub = Path(tmp) / "stub.json"
                 stub.write_text(text, encoding="utf-8")
                 status = run_reviews.main([str(Path(tmp) / "run")] + self.COMMON + ["--stub", str(stub)])
@@ -339,7 +339,7 @@ class Refusals(unittest.TestCase):
             self.assertIn("no item stage0-benchmark-" + cli, str(caught.exception))
         head, _ = run_reviews.checkout_state()
         for runner in (run_reviews, run_authors):
-            with tempfile.TemporaryDirectory() as tmp:
+            with run_reviews.Scratch() as tmp:
                 run_dir = Path(tmp) / "run"
                 said = io.StringIO()
                 with mock.patch.object(run_reviews, "checkout_state", return_value=(head, False)), \
@@ -357,15 +357,16 @@ class Refusals(unittest.TestCase):
             ("stub, no evidence", True, 0, None, None),
             ("stub, docker could not run", True, 125, {"model_observed": "m"}, "Docker could not run"),
             ("stub, command not found", True, 127, {"model_observed": "m"}, "Docker could not run"),
-            ("models, model confirmed", False, 0, {"model_observed": "m"}, None),
-            ("models, confirmed but the review failed", False, 3, {"model_observed": "m"}, None),
+            ("models, model confirmed", False, 0, {"model_observed": "m", "usage": {"input_tokens": 1}}, None),
+            ("models, confirmed but the review failed", False, 3, {"model_observed": "m", "usage": {"input_tokens": 1}}, None),
+            ("models, a refused key", False, 1, {"model_observed": "m", "usage": None}, "used no tokens"),
             ("models, another model", False, 0, {"model_observed": "other"}, "model mismatch"),
             ("models, no evidence", False, 0, None, "model not verified"),
             ("models, timed out without evidence", False, None, None, "model not verified"),
             ("models, docker could not run", False, 126, {"model_observed": "m"}, "Docker could not run"),
         ]
         for name, stub, exit_status, proof, reason in rows:
-            with tempfile.TemporaryDirectory() as tmp:
+            with run_reviews.Scratch() as tmp:
                 directory = Path(tmp)
                 if proof is not None:
                     (directory / "evidence.json").write_text(json.dumps(proof), encoding="utf-8")
@@ -378,14 +379,14 @@ class Refusals(unittest.TestCase):
                         run_reviews.judge_model(directory, record, stub)
                     self.assertIn(reason, str(caught.exception), name)
                 kept = json.loads((directory / "attempt.json").read_text(encoding="utf-8"))
-                self.assertIs(kept["model_valid"], proof == {"model_observed": "m"}, name)
+                self.assertIs(kept["model_valid"], (proof or {}).get("model_observed") == "m", name)
                 # an attempt that stops the run gets its `done` from locked(), after the reason
                 self.assertEqual((directory / "done").is_file(), reason is None, name)
 
     def test_an_attempt_without_done_starts_nothing_in_either_runner(self):
         import run_authors
         for runner in (run_reviews, run_authors):
-            with tempfile.TemporaryDirectory() as tmp:
+            with run_reviews.Scratch() as tmp:
                 run_dir = Path(tmp) / "run"
                 for name, finished in (("a001", True), ("a002", False), ("w001", False)):
                     (run_dir / "attempts" / name).mkdir(parents=True)
@@ -402,7 +403,7 @@ class Refusals(unittest.TestCase):
                 self.assertEqual(sorted(path.name for path in run_dir.iterdir()), ["attempts", "lock"], runner.__name__)
 
     def test_one_image_id_for_both_runners(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             run_dir = Path(tmp)
             with mock.patch.object(run_reviews, "image_id", return_value="sha256:aaa"):
                 self.assertEqual(run_reviews.run_image(run_dir, "stage0-attempt:base"), "sha256:aaa")
@@ -447,7 +448,7 @@ class Refusals(unittest.TestCase):
                 if command[:2] == ["docker", "ps"]:
                     return subprocess.CompletedProcess(command, 0, stdout=listed)
                 return subprocess.CompletedProcess(command, 0)
-            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run_reviews.subprocess, "run", fake), \
+            with run_reviews.Scratch() as tmp, mock.patch.object(run_reviews.subprocess, "run", fake), \
                     mock.patch.object(run_reviews.time, "sleep", lambda seconds: None):
                 record = {"attempt": "a001", "process_exit": None, "timed_out": False}
                 arguments = (["docker", "run", "x"], "stage0-x", 1, record, Path(tmp), None, None, None)
@@ -495,7 +496,7 @@ class Refusals(unittest.TestCase):
             def failing_write(path, value):
                 raise OSError(28, "No space left on device")
             with contextlib.ExitStack() as stack:
-                tmp = stack.enter_context(tempfile.TemporaryDirectory())
+                tmp = stack.enter_context(run_reviews.Scratch())
                 stack.enter_context(mock.patch.object(run_reviews.subprocess, "run", fake))
                 stack.enter_context(mock.patch.object(run_reviews.time, "sleep", lambda seconds: None))
                 if "write" in what:
@@ -544,7 +545,7 @@ class Refusals(unittest.TestCase):
 
             def failing_write(path, value):
                 raise OSError(28, "No space left on device")
-            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run_reviews.subprocess, "run", fake), \
+            with run_reviews.Scratch() as tmp, mock.patch.object(run_reviews.subprocess, "run", fake), \
                     mock.patch.object(run_reviews.time, "sleep", wait), \
                     mock.patch.object(run_reviews, "write_json", failing_write):
                 record = {"attempt": "a001", "process_exit": None, "timed_out": False}
@@ -565,7 +566,7 @@ class Refusals(unittest.TestCase):
                 self.assertEqual(["docker", "ps"] in calls, at_kill is not KeyboardInterrupt, name)
 
     def test_a_stop_reason_that_cannot_be_encoded_is_still_written(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             run_dir = Path(tmp)
 
             def body():
@@ -580,7 +581,7 @@ class Refusals(unittest.TestCase):
         import run_authors
         # the second value: a limit of two attempts ends the 40 reviews early (2) and is all the authors need (0)
         for runner, first, limited in ((run_reviews, "a001", 2), (run_authors, "w001", 0)):
-            with tempfile.TemporaryDirectory() as tmp:
+            with run_reviews.Scratch() as tmp:
                 run_dir = Path(tmp) / "run"
                 stub = Path(tmp) / "stub.json"
                 stub.write_text(json.dumps([{"review": review("SHIP")}]), encoding="utf-8")
@@ -614,7 +615,7 @@ class Refusals(unittest.TestCase):
                 self.assertTrue((attempts[1] / "done").is_file(), runner.__name__)
 
     def test_a_stopped_run_dir_starts_nothing_until_the_file_is_removed(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             run_dir = Path(tmp) / "run"
             run_dir.mkdir()
             (run_dir / "stopped").write_text("a007 cannot be counted.\n", encoding="utf-8")
@@ -628,7 +629,7 @@ class Refusals(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in run_dir.iterdir()), ["lock", "stopped"])
 
     def test_a_stop_is_written_down_and_the_lock_released(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             run_dir = Path(tmp)
 
             def body():
@@ -661,7 +662,7 @@ class Refusals(unittest.TestCase):
 
     @unittest.skipUnless(docker_ready(), NEEDS)
     def test_docker_failing_to_start_a_container_stops_the_run_after_one_attempt(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             run_dir = Path(tmp) / "with:colon" / "run"
             stub = Path(tmp) / "stub.json"
             stub.write_text(json.dumps([{"review": review("SHIP")}]), encoding="utf-8")
@@ -676,7 +677,7 @@ class Refusals(unittest.TestCase):
     def test_withheld_files_that_do_not_check_stop_a_run(self):
         import shutil
         for change in ("changed", "extra", "missing", "absent"):
-            with tempfile.TemporaryDirectory() as tmp:
+            with run_reviews.Scratch() as tmp:
                 held = Path(tmp) / "withheld"
                 if change != "absent":
                     if withheld.verify():
@@ -701,7 +702,7 @@ class Refusals(unittest.TestCase):
 
     def test_uncommitted_changes_stop_a_run_that_calls_models(self):
         head, _ = run_reviews.checkout_state()
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             said = io.StringIO()
             with mock.patch.object(run_reviews, "checkout_state", return_value=(head, True)), \
                     contextlib.redirect_stderr(said):

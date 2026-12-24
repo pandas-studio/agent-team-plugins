@@ -48,7 +48,6 @@ import hashlib
 import json
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -180,7 +179,7 @@ def check(leak_kind=None):
     """(lines to print, problems, the attempts in order as (label, directory name), the planted hidden test)."""
     problems, lines, attempts = [], [], []
     head, _ = run_reviews.checkout_state()
-    with tempfile.TemporaryDirectory() as tmp:
+    with run_reviews.Scratch() as tmp:
         run_dir = run_reviews.checked_run_dir(str(Path(tmp) / "run"))
         (run_dir / "attempts").mkdir(parents=True)
         snapshot = run_reviews.take_snapshot(run_dir)

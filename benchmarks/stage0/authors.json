@@ -10,6 +10,8 @@
         "-c",
         "features.memories=false",
         "-c",
+        "agents.enabled=false",
+        "-c",
         "web_search=\"disabled\"",
         "-c",
         "shell_environment_policy.exclude=[\"CODEX_API_KEY\"]",

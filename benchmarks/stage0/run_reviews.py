@@ -48,7 +48,7 @@ With --stub no model is called: the reviewer is stub_cli.py, the container
 has no network, and the file given lists the behaviours the stub cycles
 through. Without it both API keys must be in the keychain (see
 credentials.py), and the run also stops when a key is found in what an attempt
-left behind.
+left behind and when an attempt used no tokens.
 """
 
 import argparse
@@ -315,8 +315,9 @@ def boundary(snapshot):
 
     Both CLIs put the commands they run into a bubblewrap sandbox. Docker's default system
     call profile refuses the user namespace that needs, and its masked /proc refuses Claude
-    Code's. seccomp.json refuses fewer calls; in exchange the container has no capability
-    and cannot gain one.
+    Code's. seccomp.json is Docker's profile (moby/profiles at 9ee3204f0d0c) without the rules
+    for capabilities and with the calls bubblewrap needs, whose names are in its last rule.
+    In exchange the container has no capability and cannot gain one.
     """
     return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--security-opt", "seccomp=%s" % (snapshot / "benchmarks" / "stage0" / "seccomp.json"),
@@ -353,10 +354,49 @@ def client_environment(cli, key):
     return None if key is None else dict(os.environ, **{credentials.VARIABLES[cli]: key})
 
 
-def look_for_key(directory, record, key):
-    """Record which files of the attempt hold the key. judge_model stops the run when there are any."""
-    if key is not None:
-        record["key_found_in"] = credentials.found_in(directory, key)
+def stop_when_key_left(directory, record, key):
+    """Stop the run when the attempt's files hold its API key or could not be searched for it.
+
+    Called as soon as the container is gone and before anything reads, copies or grades what
+    it wrote. An attempt stopped here has no evidence.json, so it is never counted or put on
+    the sheet.
+    """
+    if key is None:
+        return
+    found = credentials.found_in(directory, key)
+    record["key_found_in"] = found[:20]
+    write_json(directory / "attempt.json", record)
+    if found:
+        raise Stopped("%s: the API key of %s is, or may be, in what the attempt left: %s%s. Revoke the key and "
+                      "publish nothing of this attempt."
+                      % (record["attempt"], record["cli"], ", ".join(found[:5]),
+                         " and %d more" % (len(found) - 5) if len(found) > 5 else ""), finished=directory)
+
+
+class Scratch:
+    """A temporary directory that containers may use.
+
+    Docker Desktop holds on to a mounted directory for a moment after its container is gone,
+    and removing it then fails. tempfile.TemporaryDirectory of Python 3.9 answers that with
+    an endless recursion.
+    """
+
+    def __init__(self):
+        self.name = tempfile.mkdtemp()
+
+    def cleanup(self):
+        for _ in range(50):
+            try:
+                return shutil.rmtree(self.name)
+            except OSError:
+                time.sleep(0.2)
+        shutil.rmtree(self.name)
+
+    def __enter__(self):
+        return self.name
+
+    def __exit__(self, *error):
+        self.cleanup()
 
 
 def budget_left(attempts_dir, max_calls):
@@ -475,9 +515,11 @@ def observe(command, name, timeout, record, directory, stdin, stdout, stderr, en
 def judge_model(directory, record, stub):
     """Record whether the attempt's model is confirmed, and stop the run when a person should look.
 
-    Three things stop a run: a file of the attempt holds the API key, Docker could not start
-    the container, and, in a run that calls models, an attempt whose model is not the approved
-    one. Going on would spend the schedule on attempts that cannot be counted.
+    Three things stop a run here: Docker could not start the container, and, in a run that
+    calls models, an attempt whose model is not the approved one or that used no tokens. Codex
+    names the model in its records before the vendor has answered, so with a refused key only
+    the missing token count shows that no model was reached. Going on would spend the schedule
+    on attempts that cannot be counted.
 
     This is the last step of an attempt: from here on it is on disk in full. An attempt
     that does not stop the run gets its `done` here; one that does gets it from locked(),
@@ -486,17 +528,15 @@ def judge_model(directory, record, stub):
     proof, state = classify.load(directory / "evidence.json")
     record["model_valid"], record["model_reason"] = classify.validity(record, proof, state)
     write_json(directory / "attempt.json", record)
-    if record.get("key_found_in"):
-        raise Stopped("%s: the API key of %s is, or may be, in %d file(s) of the attempt: %s. Revoke the key and "
-                      "publish nothing of this attempt."
-                      % (record["attempt"], record["cli"], len(record["key_found_in"]),
-                         ", ".join(record["key_found_in"][:5])), finished=directory)
     if record["process_exit"] in (125, 126, 127):
         raise Stopped("%s: Docker could not run the container (exit %d), see stderr.txt of the attempt."
                       % (record["attempt"], record["process_exit"]), finished=directory)
     if not stub and not record["model_valid"]:
         raise Stopped("%s cannot be counted: %s." % (record["attempt"], record["model_reason"]),
                       finished=directory)
+    if not stub and not proof.get("usage"):
+        raise Stopped("%s used no tokens according to the CLI's records, so no model may have answered: is the "
+                      "API key valid? See stderr.txt and log/ of the attempt." % record["attempt"], finished=directory)
     mark_done(directory)
 
 
@@ -531,6 +571,7 @@ def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, s
     with open(directory / "summary.json", "wb") as out, open(directory / "stderr.txt", "wb") as err:
         observe(command, name, timeout, record, directory, subprocess.DEVNULL, out, err,
                 client_environment(record["cli"], key))
+    stop_when_key_left(directory, record, key)
 
     # The log directory was written by the container: no link is followed and only a regular file is read.
     results = evidence.find_files(directory / "log", "*/*.review.json")
@@ -540,7 +581,6 @@ def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, s
         (directory / "review.json").write_bytes(result)
     write_json(directory / "evidence.json",
                evidence.collect("stub" if stub else record["cli"], directory / "home"))
-    look_for_key(directory, record, key)
     record["collected"] = now()
     write_json(directory / "attempt.json", record)
     judge_model(directory, record, stub)
@@ -615,8 +655,9 @@ def start(args):
             raise Refused("RUN_DIR holds %d attempt(s) the runner did not finish: %s. It failed or was "
                           "interrupted while it worked on them, and none is run again. Look into each, "
                           "make sure the container its attempt.json names is gone (`docker ps --all`), "
-                          "then put an empty file `done` into its directory to go on."
-                          % (len(unfinished), ", ".join(unfinished)))
+                          "%sthen put an empty file `done` into its directory to go on."
+                          % (len(unfinished), ", ".join(unfinished),
+                             "" if stub else "look for the API keys in it with credentials.py, "))
         if (run_dir / "run.json").exists() != (run_dir / "snapshot").exists():
             raise Refused("RUN_DIR holds a snapshot without its settings, or the reverse; use a new RUN_DIR")
         snapshot = take_snapshot(run_dir, args.withheld)

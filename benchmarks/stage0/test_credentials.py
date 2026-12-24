@@ -3,6 +3,8 @@
 Run: python3 -m unittest benchmarks/stage0/test_credentials.py
 """
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -14,6 +16,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import classify  # noqa: E402
 import credentials  # noqa: E402
 import run_authors  # noqa: E402
 import run_reviews  # noqa: E402
@@ -30,7 +33,7 @@ class Read(unittest.TestCase):
     def test_a_key_is_read_from_its_item(self):
         key, run = self.ask(KEY.encode() + b"\n")
         self.assertEqual(key, KEY)
-        self.assertEqual(run.call_args[0][0], ["security", "find-generic-password", "-s", "stage0-benchmark-codex", "-w"])
+        self.assertEqual(run.call_args[0][0], ["security", "find-generic-password", "-a", "stage0", "-s", "stage0-benchmark-codex", "-w"])
 
     def test_what_is_no_key_is_refused_without_being_shown(self):
         for output, status in ((b"", 44), (b"\n", 0), (b"short-secret\n", 0), (KEY.encode() + b" and more\n", 0),
@@ -90,6 +93,41 @@ class FoundIn(unittest.TestCase):
                          ["directory (could not be read)", "file (could not be read)"])
 
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_the_key_is_never_part_of_what_is_reported(self):
+        inside = self.root / ("d-" + KEY) / "inside"
+        inside.mkdir(parents=True)
+        (inside / "file").write_text(KEY, encoding="utf-8")
+        locked = self.root / ("locked-" + KEY)
+        locked.mkdir(mode=0)
+        self.addCleanup(locked.chmod, 0o700)
+        (self.root / ("unreadable-" + KEY)).write_text("x", encoding="utf-8")
+        (self.root / ("unreadable-" + KEY)).chmod(0)
+        found = credentials.found_in(self.root, KEY)
+        self.assertNotIn(KEY, "\n".join(found))
+        self.assertIn("d-<the key>/inside/file", found)
+        self.assertIn("locked-<the key> (could not be read)", found)
+        self.assertEqual(credentials.found_in(locked, KEY), [". (could not be read)"])
+
+    def test_the_search_is_bounded_and_says_so(self):
+        with open(str(self.root / "a-sparse"), "wb") as handle:
+            handle.truncate(credentials.MOST_BYTES + 1)
+        (self.root / "b").write_text(KEY, encoding="utf-8")
+        self.assertEqual(credentials.found_in(self.root, KEY), ["a-sparse (and what follows: too large to search)"])
+        (self.root / "a-sparse").unlink()
+        with mock.patch.object(credentials, "MOST_ENTRIES", 0):
+            self.assertEqual(credentials.found_in(self.root, KEY), ["b (and what follows: too many files to search)"])
+
+    def test_by_hand(self):
+        with mock.patch.object(credentials, "read", lambda cli: KEY + cli), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(credentials.main([str(self.root)]), 0)
+            (self.root / "f").write_text(KEY + "claude", encoding="utf-8")
+            self.assertEqual(credentials.main([str(self.root)]), 1)
+        self.assertEqual(said.getvalue(), "claude: not found\ncodex: not found\nclaude: f\ncodex: not found\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(credentials.main([]), 2)
+
+
 class Containers(unittest.TestCase):
     def commands(self, stub, api=None):
         """{(role, cli): (command, names of the environment)}"""
@@ -130,20 +168,48 @@ class Containers(unittest.TestCase):
         self.assertEqual(given["CODEX_API_KEY"], KEY)
         self.assertNotEqual(os.environ.get("CODEX_API_KEY"), KEY)
 
-    def test_a_found_key_stops_the_run_before_anything_else(self):
+    def test_a_left_key_stops_both_runners_before_anything_else_reads_the_attempt(self):
+        """The call is replaced by one that leaves the key in the module and in a file name."""
         with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            (directory / "log").write_text(KEY, encoding="utf-8")
-            (directory / "evidence.json").write_text(json.dumps({"model_observed": "m"}), encoding="utf-8")
-            record = {"attempt": "a001", "cli": "codex", "model_approved": "m", "process_exit": 127, "timed_out": False}
-            run_reviews.look_for_key(directory, record, KEY)
-            with self.assertRaises(run_reviews.Stopped) as caught:
-                run_reviews.judge_model(directory, record, False)
-            self.assertIn("API key of codex", str(caught.exception))
-            self.assertEqual(caught.exception.finished, directory)
-            kept = (directory / "attempt.json").read_text(encoding="utf-8")
-            self.assertEqual(json.loads(kept)["key_found_in"], ["log"])
-            self.assertNotIn(KEY, kept + str(caught.exception))
+            snapshot, task = Path(tmp) / "snapshot", Path(tmp) / "task"
+            bench = snapshot / "benchmarks" / "stage0"
+            bench.mkdir(parents=True)
+            (bench / "author_prompt.md").write_text("write it", encoding="utf-8")
+            for part, text in (("base", "x = 1\n"), ("candidate", "x = 2\n")):
+                (task / part).mkdir(parents=True)
+                (task / part / "m.py").write_text(text, encoding="utf-8")
+            (task / "task.md").write_text("task", encoding="utf-8")
+            models = run_reviews.render_models("m-codex", "m-claude")
+            author = run_reviews.render("authors.json", "m-codex", "m-claude")["authors"]["bench-codex"]
+
+            def observed(command, name, timeout, record, directory, stdin, stdout, stderr, env=None):
+                self.assertEqual(env["CODEX_API_KEY"], KEY)
+                record["process_exit"] = 0
+                (directory / "repo" / "m.py").write_text("x = %r\n" % KEY, encoding="utf-8")
+                (directory / "repo" / KEY).write_text("", encoding="utf-8")
+            for role in ("review", "author"):
+                directory = Path(tmp) / role
+                directory.mkdir()
+                record = {"attempt": role, "cli": "codex", "reviewer": "bench-codex", "model_approved": "m-codex",
+                          "process_exit": None, "timed_out": False}
+                with mock.patch.object(run_reviews, "observe", observed), \
+                        mock.patch.object(run_authors.validate_tasks, "grade") as grade, \
+                        self.assertRaises(run_reviews.Stopped, msg=role) as caught:
+                    if role == "review":
+                        run_reviews.run_attempt(directory, record, task, models, "image", 1, snapshot, False, None, key=KEY)
+                    else:
+                        run_authors.run_attempt(directory, record, task, "m.py", author, "image", 1, 1, snapshot,
+                                                False, None, key=KEY)
+                self.assertIn("API key of codex", str(caught.exception), role)
+                self.assertEqual(caught.exception.finished, directory, role)
+                grade.assert_not_called()
+                self.assertFalse((directory / "solution").exists(), role)
+                self.assertFalse((directory / "evidence.json").exists(), role)
+                kept = (directory / "attempt.json").read_text(encoding="utf-8")
+                self.assertEqual(sorted(json.loads(kept)["key_found_in"]), ["repo/<the key>", "repo/m.py"], role)
+                self.assertNotIn(KEY, kept + str(caught.exception), role)
+                proof, state = classify.load(directory / "evidence.json")
+                self.assertFalse(classify.validity(record, proof, state)[0], role)
 
 
 if __name__ == "__main__":

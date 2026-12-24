@@ -3,10 +3,11 @@
 
     fake_api.py STEPS.json LOG.jsonl
 
-STEPS.json holds {"codex": [...], "claude": [...], "answer": TEXT}. The n-th request of a
-conversation is answered with the n-th tool call of that CLI, [tool name, input], and with
-TEXT when there is none left. LOG.jsonl gets one line per request: the key that came with
-it, the model asked for, the tools offered and the tool results received so far.
+STEPS.json holds {"codex": [...], "claude": [...], "answer": TEXT, "refuse": BOOL}. The n-th
+request of a conversation is answered with the n-th tool call of that CLI, [tool name,
+input], and with TEXT when there is none left. With "refuse" every request is answered as
+one with a wrong key. LOG.jsonl gets one line per request: the key that came with it, the
+model asked for, the tools offered and the tool results received so far.
 It listens on 127.0.0.1:8089 of its container.
 """
 
@@ -23,14 +24,27 @@ def text_of(value):
 
 
 def claude_results(request):
-    return [text_of(part.get("content", "")) for message in request.get("messages", [])
-            if isinstance(message.get("content"), list)
+    return [{"text": text_of(part.get("content", "")), "error": bool(part.get("is_error"))}
+            for message in request.get("messages", []) if isinstance(message.get("content"), list)
             for part in message["content"] if part.get("type") == "tool_result"]
 
 
 def codex_results(request):
-    return [text_of(item.get("output", "")) for item in request.get("input", [])
+    return [{"text": text_of(item.get("output", "")), "error": None} for item in request.get("input", [])
             if item.get("type") == "function_call_output"]
+
+
+def tool_names(request):
+    """Names of the tools the CLI offers. Codex sends them as an input item, grouped in namespaces."""
+    offered = list(request.get("tools") or [])
+    for item in request.get("input", []):
+        if isinstance(item, dict) and item.get("type") == "additional_tools":
+            offered += item.get("tools", [])
+    names = set()
+    for tool in offered:
+        name = str(tool.get("name") or tool.get("type"))
+        names |= set("%s.%s" % (name, inner.get("name")) for inner in tool["tools"]) if "tools" in tool else {name}
+    return sorted(names)
 
 
 def claude_events(model, step, number, answer):
@@ -102,8 +116,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(404, "{}")
         with open(self.log, "a", encoding="utf-8") as log:
             log.write(json.dumps({"cli": cli, "key": key, "model": request.get("model"), "results": results,
-                                  "tools": sorted(str(tool.get("name") or tool.get("type"))
-                                                  for tool in request.get("tools", []))}) + "\n")
+                                  "tools": tool_names(request)}) + "\n")
+        if self.steps["refuse"]:
+            return self.reply(401, json.dumps({"type": "error", "error": {
+                "type": "authentication_error", "code": "invalid_api_key", "message": "invalid API key"}}))
         steps, number = self.steps[cli], len(results)
         step = steps[number] if number < len(steps) else None
         self.reply(200, "".join("event: %s\ndata: %s\n\n" % (name, json.dumps(dict(data, type=name)))
