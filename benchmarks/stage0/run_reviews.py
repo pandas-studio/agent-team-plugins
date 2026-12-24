@@ -375,14 +375,22 @@ def container_gone(name):
 
 
 def container_removed(name, kill):
-    """True only when Docker says the container is gone; kill: end it first. Never raises for Docker's sake."""
+    """None when Docker says the container is gone, else why that is not known. kill: end it first.
+
+    It never raises. A kill that fails or hangs is no answer either way, so Docker is asked
+    all the same. An interrupt while asking is "not known" like any other failure: the
+    caller then stops the run with the container's name instead of leaving without a word.
+    """
     try:
         if kill:
-            subprocess.run(["docker", "kill", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=60)
-        return container_gone(name)
-    except (subprocess.TimeoutExpired, OSError):
-        return False
+            try:
+                subprocess.run(["docker", "kill", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=60)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        return None if container_gone(name) else "Docker still lists it"
+    except (subprocess.TimeoutExpired, OSError, KeyboardInterrupt) as error:
+        return "asking Docker ended with %s" % type(error).__name__
 
 
 def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
@@ -410,10 +418,11 @@ def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
         ended = "the runner failed: %s" % type(failure).__name__
     abandoned = failure is not None or record["timed_out"] or record["process_exit"] is None \
         or record["process_exit"] < 0
-    if not container_removed(name, kill=abandoned):
-        raise Stopped("the container %s of %s could not be confirmed gone after its call ended (%s). "
+    unknown = container_removed(name, kill=abandoned)
+    if unknown is not None:
+        raise Stopped("the container %s of %s could not be confirmed gone after its call ended (%s): %s. "
                       "Look for it with `docker ps --all` before anything else."
-                      % (name, record["attempt"], ended)) from failure
+                      % (name, record["attempt"], ended, unknown)) from failure
     if failure is not None:
         raise failure
 

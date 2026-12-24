@@ -78,27 +78,31 @@ def find_files(root, pattern, unreadable=None):
     return sorted(found)
 
 
-def _lines(path, broken):
-    """The JSON objects of a file of lines. broken: a list that gets the path once for a file
-    that cannot be read or holds a line that is no JSON object: such a line may be a record."""
+def _records(path, broken):
+    """The JSON objects of a file of lines, read strictly.
+
+    The file is bytes cut at LF and nowhere else: a JSON text may hold U+2028 or U+0085,
+    which are line ends only to str.splitlines. Each line that is not blank must be valid
+    UTF-8 and one JSON object. broken: a set that gets the path of a file that cannot be
+    read or has a line that is neither; such a line may be a record that is not seen.
+    """
     data = read_regular(path)
     if data is None:
-        broken.append(str(path))
-        return
-    whole = True
-    for line in data.decode("utf-8", "replace").splitlines():
+        broken.add(str(path))
+        return []
+    records = []
+    for line in data.split(b"\n"):
         if not line.strip():
             continue
         try:
-            value = json.loads(line)
-        except (ValueError, RecursionError):
+            value = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):  # a byte that is not UTF-8 is a ValueError too
             value = None
         if isinstance(value, dict):
-            yield value
+            records.append(value)
         else:
-            whole = False
-    if not whole:
-        broken.append(str(path))
+            broken.add(str(path))
+    return records
 
 
 def _model(value):
@@ -110,6 +114,20 @@ def _model(value):
     except UnicodeEncodeError:
         return None
     return value
+
+
+def _declared(holder, path, broken):
+    """The model that holder names under "model", or None when it names none.
+
+    A value there that cannot be a model's name is not passed over: the record says that a
+    model ran and not which, so its file goes into broken.
+    """
+    if "model" not in holder:
+        return None
+    name = _model(holder["model"])
+    if name is None:
+        broken.add(str(path))
+    return name
 
 
 def _unexpected(home, base, expected, unreadable):
@@ -131,7 +149,7 @@ def _unexpected(home, base, expected, unreadable):
 
 def _doubt(details, broken, unexpected):
     """Why the records cannot vouch for one model, or None. The counts go into details."""
-    details["records_with_a_broken_line"] = len(broken)
+    details["records_with_a_broken_line"] = len(broken)  # or with a model entry that names none
     details["unexpected_entries"] = unexpected[:5]
     if broken:
         return "%d records cannot be read in full" % len(broken)
@@ -155,9 +173,9 @@ def _result(models, usage, details, source, sessions=1, complete=True):
 def collect_codex(home):
     """Codex writes one rollout file per session under .codex/sessions.
 
-    A rollout with a line that is no JSON object, and a link or another .jsonl file under
-    .codex/sessions, leave the attempt without an observed model: each could be a record
-    that is not read.
+    A rollout with a line that is no JSON object or a turn context whose "model" cannot be
+    a model's name, and a link or another .jsonl file under .codex/sessions, leave the
+    attempt without an observed model: each could be a record that is not read.
     """
     unreadable = []
     files = find_files(home, ".codex/sessions/*/*/*/rollout-*.jsonl", unreadable)
@@ -165,15 +183,16 @@ def collect_codex(home):
         return _result([], None, {}, _hidden(unreadable), complete=False)
     if not files:
         return _result([], None, {}, "no rollout file under .codex/sessions")
-    models, details, usage, broken = set(), {"sessions": len(files)}, None, []
+    models, details, usage, broken = set(), {"sessions": len(files)}, None, set()
     for path in files:
-        for record in _lines(path, broken):
+        for record in _records(path, broken):
             payload = record.get("payload")
             if not isinstance(payload, dict):
                 continue
             if record.get("type") == "turn_context":
-                if _model(payload.get("model")) is not None:
-                    models.add(payload["model"])
+                name = _declared(payload, path, broken)
+                if name is not None:
+                    models.add(name)
                 for key in ("sandbox_policy", "approval_policy", "effort"):
                     if key in payload:
                         details[key] = payload[key]
@@ -200,8 +219,9 @@ def collect_claude(home):
     whose subagent ran a second model has no single observed model. Each transcript has to
     name its model itself: one that cannot be read, or names no model, may hide another
     model, so the attempt then has no observed model either. The same holds for a transcript
-    with a line that is no JSON object, and for a link or a .jsonl file under .claude/projects
-    that is not one of these transcripts: each could be a record that is not read. The value "<synthetic>" marks
+    with a line that is no JSON object or an assistant message whose "model" cannot be a
+    model's name, and for a link or a .jsonl file under .claude/projects that is not one of
+    these transcripts: each could be a record that is not read. The value "<synthetic>" marks
     a message the CLI made up itself and is not a model.
     """
     unreadable = []
@@ -213,15 +233,16 @@ def collect_claude(home):
     if not files:
         return _result([], None, {}, "no transcript under .claude/projects")
     models, details, per_message = set(), {"sessions": len(files), "subagent_transcripts": len(subagents)}, {}
-    unnamed, broken = 0, []
+    unnamed, broken = 0, set()
     for path in files + subagents:
         named = set()
-        for record in _lines(path, broken):
+        for record in _records(path, broken):
             message = record.get("message")
             if record.get("type") != "assistant" or not isinstance(message, dict):
                 continue
-            if _model(message.get("model")) is not None and message["model"] != "<synthetic>":
-                named.add(message["model"])
+            name = _declared(message, path, broken)
+            if name is not None and name != "<synthetic>":
+                named.add(name)
             if "version" in record:
                 details["cli_version"] = record["version"]
             if isinstance(message.get("usage"), dict):

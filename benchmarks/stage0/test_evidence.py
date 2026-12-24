@@ -360,6 +360,75 @@ class Untrusted(Home):
         self.assertEqual(got["details"]["unexpected_entries"], [])
 
 
+class Strict(Home):
+    """One reader for both CLIs: bytes cut at LF, each line valid UTF-8 and one JSON object."""
+
+    def records(self, kind):
+        if kind == "codex":
+            return self.home / ".codex" / "sessions" / "2026" / "12" / "24" / "rollout-a.jsonl", "model-a"
+        return self.home / ".claude" / "projects" / "-work-repo" / "one.jsonl", "model-b"
+
+    def good(self, kind, text="plain"):
+        if kind == "codex":
+            return [json.dumps(record, ensure_ascii=False) for record in codex_session()
+                    + [{"type": "response_item", "payload": {"type": "message", "text": text}}]]
+        record = claude_line("m1", input_tokens=1)
+        record["message"]["content"] = text
+        return [json.dumps(record, ensure_ascii=False)]
+
+    def other(self, kind, model="model-small"):
+        if kind == "codex":
+            return json.dumps({"type": "turn_context", "payload": {"model": model}})
+        return json.dumps(claude_line("m2", model=model, input_tokens=1))
+
+    def collect(self, kind, data):
+        path, _ = self.records(kind)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return evidence.collect(kind, self.home)
+
+    def test_what_a_json_text_may_hold_is_not_a_line_end(self):
+        for kind in ("codex", "claude"):
+            approved = self.records(kind)[1]
+            for name, text, end in (("U+2028", "a\u2028b", "\n"), ("U+2029", "a\u2029b", "\n"), ("U+0085", "a\x85b", "\n"),
+                                    ("form feed and vertical tab", "a\x0c\x0bb", "\n"), ("CR LF line ends", "plain", "\r\n"),
+                                    ("no final line end", "plain", "")):
+                lines = self.good(kind, text)
+                data = "\n".join(lines).replace("\n", end or "\n") + end
+                got = self.collect(kind, data.encode("utf-8"))
+                self.assertEqual(got["model_observed"], approved, (kind, name))
+                self.assertEqual(got["details"]["records_with_a_broken_line"], 0, (kind, name))
+
+    def test_a_record_that_is_damaged_leaves_no_model(self):
+        for kind in ("codex", "claude"):
+            approved = self.records(kind)[1]
+            whole = ("\n".join(self.good(kind)) + "\n").encode("utf-8")
+            self.assertEqual(self.collect(kind, whole)["model_observed"], approved, kind)
+            hidden = self.other(kind).encode("utf-8")
+            marker = b'"turn_context"' if kind == "codex" else b'"assistant"'
+            rows = [
+                ("a byte that is not UTF-8 in the record's type", hidden.replace(marker, marker[:5] + b"\xff" + marker[5:])),
+                ("a byte that is not UTF-8 in a text", hidden.replace(b"model-small", b"model-\xffsmall")),
+                ("cut short", hidden[:-4]),
+                ("two objects on one line", hidden + b" " + hidden),
+            ]
+            for name, line in rows:
+                got = self.collect(kind, whole + line + b"\n")
+                self.assertIsNone(got["model_observed"], (kind, name))
+                self.assertEqual(got["details"]["records_with_a_broken_line"], 1, (kind, name))
+
+    def test_a_model_entry_that_names_no_model_leaves_no_model(self):
+        for kind in ("codex", "claude"):
+            approved = self.records(kind)[1]
+            whole = "\n".join(self.good(kind)) + "\n"
+            for name, value in (("cannot be written as UTF-8", "\ud800"), ("blank", "  "), ("empty", ""),
+                                ("a number", 7), ("null", None), ("a list", [approved])):
+                got = self.collect(kind, (whole + self.other(kind, value) + "\n").encode("utf-8"))
+                self.assertIsNone(got["model_observed"], (kind, name))
+                self.assertEqual(got["models"], [approved], (kind, name))
+                self.assertEqual(got["details"]["records_with_a_broken_line"], 1, (kind, name))
+
+
 class Other(Home):
     def test_a_stub_record_nested_too_deep(self):
         path = self.home / ".stage0-stub" / "session.json"

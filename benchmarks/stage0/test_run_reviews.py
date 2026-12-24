@@ -504,6 +504,56 @@ class Refusals(unittest.TestCase):
                 if "nodocker" not in what:
                     self.assertIn(["docker", "ps"], calls, name)
 
+    def test_an_interrupt_or_a_failed_kill_while_the_container_is_ended(self):
+        # what happens at `docker kill`, at `docker ps`, in the wait between two of them; what observe raises
+        rows = [
+            ("interrupt at the kill", KeyboardInterrupt, None, None, "asking Docker ended with KeyboardInterrupt"),
+            ("interrupt at the listing", None, KeyboardInterrupt, None, "asking Docker ended with KeyboardInterrupt"),
+            ("interrupt in the wait", None, b"0123abcd\n", KeyboardInterrupt, "asking Docker ended with KeyboardInterrupt"),
+            ("the kill fails, then gone", OSError, b"", None, None),
+            ("the kill hangs, then gone", subprocess.TimeoutExpired(["docker", "kill"], 60), b"", None, None),
+            ("the kill fails, still listed", OSError, b"0123abcd\n", None, "Docker still lists it"),
+        ]
+        for name, at_kill, at_listing, in_wait, reason in rows:
+            calls = []
+
+            def fake(command, **options):
+                calls.append(command[:2])
+                if command[:2] == ["docker", "run"]:
+                    raise subprocess.TimeoutExpired(command, 1)
+                step = at_kill if command[:2] == ["docker", "kill"] else at_listing
+                if isinstance(step, bytes):
+                    return subprocess.CompletedProcess(command, 0, stdout=step)
+                if step is not None:
+                    raise step if isinstance(step, BaseException) else step()
+                return subprocess.CompletedProcess(command, 0)
+
+            def wait(seconds):
+                if in_wait is not None:
+                    raise in_wait()
+
+            def failing_write(path, value):
+                raise OSError(28, "No space left on device")
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run_reviews.subprocess, "run", fake), \
+                    mock.patch.object(run_reviews.time, "sleep", wait), \
+                    mock.patch.object(run_reviews, "write_json", failing_write):
+                record = {"attempt": "a001", "process_exit": None, "timed_out": False}
+                arguments = (["docker", "run", "x"], "stage0-x", 1, record, Path(tmp), None, None, None)
+                if reason is None:
+                    # gone: what failed before, the write of the record, is what comes out
+                    with self.assertRaises(OSError, msg=name) as caught:
+                        run_reviews.observe(*arguments)
+                    self.assertNotIsInstance(caught.exception, run_reviews.Stopped, name)
+                else:
+                    with self.assertRaises(run_reviews.Stopped, msg=name) as caught:
+                        run_reviews.observe(*arguments)
+                    self.assertIn("stage0-x", str(caught.exception), name)
+                    self.assertIn(reason, str(caught.exception), name)
+                    self.assertIn("the runner failed: OSError", str(caught.exception), name)
+                    self.assertIsInstance(caught.exception.__cause__, OSError, name)
+                self.assertEqual(calls[:2], [["docker", "run"], ["docker", "kill"]], name)
+                self.assertEqual(["docker", "ps"] in calls, at_kill is not KeyboardInterrupt, name)
+
     def test_a_stop_reason_that_cannot_be_encoded_is_still_written(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp)

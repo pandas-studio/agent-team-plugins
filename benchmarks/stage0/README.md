@@ -134,8 +134,9 @@ attempt's `attempt.json` and `evidence.json` before going on.
   model makes it more than one, and a session or subagent transcript that
   cannot be read or names no model, or a directory of the home that cannot be
   listed, makes the attempt one without a model: either could hide another
-  model. So does a record with a line that is no JSON object (a call that is
-  killed while it writes one leaves such a line), and a link or a `.jsonl`
+  model. So does a record with a line that is not valid UTF-8 and one JSON object
+  (a call that is killed while it writes one leaves such a line) or with a
+  `model` entry that cannot be a model's name, and a link or a `.jsonl`
   file under `.claude/projects` or `.codex/sessions` that is not one of the
   records read. Whether the CLIs write such files in ordinary use is not
   known; the first real attempt will show it in `evidence.json`.
