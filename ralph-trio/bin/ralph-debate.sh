@@ -221,7 +221,9 @@ if [ "$DRY_RUN" = "1" ]; then
   # See ralph-trio.sh for the rationale — grep -c rc=1 + "0" stdout +
   # `|| echo 0` produced a non-numeric "0\n0" that broke the cap on
   # empty / fully-checked BACKLOG and reintroduced the infinite loop.
-  DRY_RUN_BACKLOG_COUNT=$(grep -E '^[[:space:]]*-[[:space:]]*\[[ ]\][[:space:]]+' "$BACKLOG_FILE" 2>/dev/null | wc -l | tr -d ' ')
+  # LC_ALL=C: under a UTF-8 locale GNU grep leaves out a matching line that holds
+  # a byte that is not UTF-8 (#480).
+  DRY_RUN_BACKLOG_COUNT=$(LC_ALL=C grep -E '^[[:space:]]*-[[:space:]]*\[[ ]\][[:space:]]+' "$BACKLOG_FILE" 2>/dev/null | wc -l | tr -d ' ')
   case "$DRY_RUN_BACKLOG_COUNT" in *[!0-9]*|"") DRY_RUN_BACKLOG_COUNT=0 ;; esac
 else
   DRY_RUN_BACKLOG_COUNT=0

@@ -71,7 +71,9 @@ debate_run_answer() (
         # an internal capture path. A dangling symlink is malformed, not absent.
         rc=6
       else
-        grep -q '[^[:space:]]' "$final" 2>/dev/null
+        # LC_ALL=C: bytes that are not UTF-8 are an answer too (#480). Only ASCII
+        # whitespace is whitespace.
+        LC_ALL=C grep -q '[^[:space:]]' "$final" 2>/dev/null
         case "$?" in
           0) cat "$final" 2>/dev/null || rc=6 ;;
           1) rc=5 ;;

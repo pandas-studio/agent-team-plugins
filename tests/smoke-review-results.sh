@@ -1017,13 +1017,13 @@ interrupt_review() {
   set +m
   interrupted_log="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
 }
-# ralph-meta.sh's own extraction, verbatim from `:248` and `:256`: the log path
-# out of this wrapper's stderr, then the response body out of that log. An
-# interrupted run does not replay its transcript to stdout; it names its
-# artifacts, and this is the consumer that makes that enough.
-meta_log_path() {
-  awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /log: /) { sub(/^[[:space:]]*log:[[:space:]]*/, "", $i); print $i; exit } } }' "$1"
-}
+# ralph-meta.sh's own reader, loaded from the script: both artifact paths out of
+# this wrapper's stderr. The response body then comes out of the log, by a copy of
+# its awk. An interrupted run does not replay its transcript to stdout; it names
+# its artifacts, and this is the consumer that makes that enough.
+META_READER=$(sed -n '/^read_artifact_paths() {$/,/^}$/p' "$ROOT/ralph-trio/bin/ralph-meta.sh")
+check "ralph-meta's artifact reader is found" test -n "$META_READER"
+eval "$META_READER"
 meta_response_body() {
   awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$1" 2>/dev/null
 }
@@ -1050,10 +1050,12 @@ for interrupt_signal in TERM INT HUP; do
     grep -q "^(log: .*, rc=$expected_rc)$" "$TMP/interrupted.err"
   check "an interrupted run's stdout carries no transcript ($interrupt_signal)" \
     test ! -s "$TMP/interrupted.out"
-  META_LOG_PATH=$(meta_log_path "$TMP/interrupted.err")
+  read_artifact_paths "$TMP/interrupted.err"
   check "a caller can extract the log path ($interrupt_signal)" \
-    test "$META_LOG_PATH" = "$interrupted_log"
-  meta_response_body "$META_LOG_PATH" > "$TMP/interrupted.body"
+    test "$DEV_CODEX_LOG" = "$interrupted_log"
+  check "a caller can extract the final path ($interrupt_signal)" \
+    test "$DEV_CODEX_FINAL" = "${interrupted_log%.log}.final.md"
+  meta_response_body "$DEV_CODEX_LOG" > "$TMP/interrupted.body"
   check "a caller recovers the partial transcript ($interrupt_signal)" \
     grep -q 'SHIP — interrupted' "$TMP/interrupted.body"
 done
