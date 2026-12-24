@@ -159,7 +159,9 @@ class WholeRun(unittest.TestCase):
                                      "STAGE0_STUB_RECORD"]), attempt)
             for key in ("started", "finished", "collected", "checkout", "image", "cli_version", "model_approved"):
                 self.assertTrue(record.get(key), (attempt, key))
+            self.assertRegex(record["container"], r"^stage0-[0-9a-f]{12}$", attempt)
             self.assertIs(record["model_valid"], BEHAVIOURS[(record["order"] - 1) % len(BEHAVIOURS)][2], attempt)
+        self.assertEqual(len(set(record["container"] for record in self.records.values())), len(self.records))
         settings = json.loads((self.run_dir / "reviews.json").read_text(encoding="utf-8"))
         self.assertTrue(settings["image_id"].startswith("sha256:"))
         self.assertFalse((self.run_dir / "stopped").exists())
@@ -455,6 +457,63 @@ class Refusals(unittest.TestCase):
                 self.assertEqual(calls[len(wanted):], [asked] * (20 if reason else 1), name)
                 kept = json.loads((Path(tmp) / "attempt.json").read_text(encoding="utf-8"))
                 self.assertEqual((kept["process_exit"], kept["timed_out"]), (exit_status, exit_status is None), name)
+
+    def test_a_container_is_not_left_behind_when_the_runner_fails_during_its_call(self):
+        # what fails, what `docker ps` then lists, what observe raises
+        rows = [
+            ("interrupted, gone", "interrupt", b"", KeyboardInterrupt, None),
+            ("interrupted, still listed", "interrupt", b"0123abcd\n", run_reviews.Stopped, "the runner failed: KeyboardInterrupt"),
+            ("the record cannot be written, gone", "write", b"", OSError, None),
+            ("the record cannot be written, still listed", "write", b"0123abcd\n", run_reviews.Stopped, "the runner failed: OSError"),
+            ("timed out and the record cannot be written, gone", "timeout+write", b"", OSError, None),
+            ("interrupted and Docker is missing", "interrupt+nodocker", b"", run_reviews.Stopped, "the runner failed: KeyboardInterrupt"),
+        ]
+        for name, what, listed, raised, reason in rows:
+            calls = []
+
+            def fake(command, **options):
+                calls.append(command[:2])
+                if command[:2] == ["docker", "run"]:
+                    if "interrupt" in what:
+                        raise KeyboardInterrupt()
+                    if "timeout" in what:
+                        raise subprocess.TimeoutExpired(command, 1)
+                    return subprocess.CompletedProcess(command, 0)
+                if "nodocker" in what:
+                    raise FileNotFoundError("docker")
+                if command[:2] == ["docker", "ps"]:
+                    return subprocess.CompletedProcess(command, 0, stdout=listed)
+                return subprocess.CompletedProcess(command, 0)
+
+            def failing_write(path, value):
+                raise OSError(28, "No space left on device")
+            with contextlib.ExitStack() as stack:
+                tmp = stack.enter_context(tempfile.TemporaryDirectory())
+                stack.enter_context(mock.patch.object(run_reviews.subprocess, "run", fake))
+                stack.enter_context(mock.patch.object(run_reviews.time, "sleep", lambda seconds: None))
+                if "write" in what:
+                    stack.enter_context(mock.patch.object(run_reviews, "write_json", failing_write))
+                record = {"attempt": "a001", "process_exit": None, "timed_out": False}
+                with self.assertRaises(raised, msg=name) as caught:
+                    run_reviews.observe(["docker", "run", "x"], "stage0-x", 1, record, Path(tmp), None, None, None)
+                if reason is not None:
+                    self.assertIn("stage0-x", str(caught.exception), name)
+                    self.assertIn(reason, str(caught.exception), name)
+                    self.assertIsNone(caught.exception.finished, name)
+                self.assertEqual(calls[:2], [["docker", "run"], ["docker", "kill"]], name)
+                if "nodocker" not in what:
+                    self.assertIn(["docker", "ps"], calls, name)
+
+    def test_a_stop_reason_that_cannot_be_encoded_is_still_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+
+            def body():
+                raise run_reviews.Stopped("a001 cannot be counted: observed \ud800.")
+            with self.assertRaises(run_reviews.Stopped):
+                run_reviews.locked(run_dir, run_reviews.lock_run(run_dir), body)
+            self.assertEqual((run_dir / "stopped").read_text(encoding="utf-8"),
+                             "a001 cannot be counted: observed \\ud800.\n")
 
     @unittest.skipUnless(docker_ready(), NEEDS)
     def test_an_attempt_that_fails_with_an_error_is_not_passed_over(self):

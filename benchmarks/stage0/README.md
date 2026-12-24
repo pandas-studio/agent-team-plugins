@@ -86,13 +86,16 @@ failure. The runner puts the file `done` into the directory once everything
 about the attempt is on disk. A directory without it is an attempt the runner
 did not get to the end of, because of an error, a signal or a power cut, and
 both runners refuse to start in that `RUN_DIR` until a person has looked into
-it and put an empty `done` there. An attempt that stops the run gets its
+it and put an empty `done` there. `attempt.json` names the attempt's container
+(`container`): a runner that was killed outright could not end it, so look
+for it with `docker ps --all` first. An attempt that stops the run gets its
 `done` only after `RUN_DIR/stopped` is written.
 
 A run stops, and `RUN_DIR/stopped` says why, when Docker could not start a
 container, when Docker does not confirm after a call that the container is
 gone (asked after every call, and after a `docker kill` when the call timed
-out or its client was killed), and, in a run that calls models, at the first attempt whose model is not confirmed
+out, its client was killed, or the runner itself was interrupted or failed
+during the call), and, in a run that calls models, at the first attempt whose model is not confirmed
 to be the approved one. Nothing starts in that `RUN_DIR` until the file is
 removed. An attempt runs the image by its id, which `RUN_DIR/image.json` keeps from the
 first invocation of either runner, so a tag that is moved meanwhile changes
@@ -131,7 +134,14 @@ attempt's `attempt.json` and `evidence.json` before going on.
   model makes it more than one, and a session or subagent transcript that
   cannot be read or names no model, or a directory of the home that cannot be
   listed, makes the attempt one without a model: either could hide another
-  model.
+  model. So does a record with a line that is no JSON object (a call that is
+  killed while it writes one leaves such a line), and a link or a `.jsonl`
+  file under `.claude/projects` or `.codex/sessions` that is not one of the
+  records read. Whether the CLIs write such files in ordinary use is not
+  known; the first real attempt will show it in `evidence.json`.
+- The records are written inside the container. A confirmed model means that
+  the CLI's own records name it, not that nothing else could have written
+  them.
 - An author's call that exits with an error or times out is `no-solution`
   whatever it left in the module. The hidden tests run on Python 3.13 and the
   attempt containers hold Python 3.11.

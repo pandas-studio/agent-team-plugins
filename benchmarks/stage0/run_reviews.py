@@ -26,7 +26,8 @@ again, whatever became of it. The file `done` is put into the directory when
 everything about the attempt is on disk. A directory without it belongs to an
 attempt the runner did not finish, whatever the cause (an error, a signal, a
 power cut), and RUN_DIR starts nothing until a person has looked into it and
-put the file there.
+put the file there. attempt.json names the attempt's container, so that the
+person can see whether it is still running.
 
 RUN_DIR keeps the run's settings and its schedule from the first invocation.
 A later invocation with another seed, model, checkout, time limit or stub
@@ -373,29 +374,48 @@ def container_gone(name):
     return False
 
 
-def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
-    """Run the container and put what happened to it on disk before anything else is done."""
+def container_removed(name, kill):
+    """True only when Docker says the container is gone; kill: end it first. Never raises for Docker's sake."""
     try:
-        done = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr, timeout=timeout)
-        record["process_exit"] = done.returncode
-    except subprocess.TimeoutExpired:
-        record["timed_out"] = True
-    record["finished"] = now()
-    write_json(directory / "attempt.json", record)
-    # A client that timed out or was killed by a signal says nothing about its container.
-    # Whatever the client said, nothing is read and no other attempt starts until Docker
-    # itself reports the container gone.
-    try:
-        if record["timed_out"] or record["process_exit"] < 0:
+        if kill:
             subprocess.run(["docker", "kill", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=60)
-        gone = container_gone(name)
-    except subprocess.TimeoutExpired:
-        gone = False
-    if not gone:
-        raise Stopped("the container %s of %s could not be confirmed gone after its call ended (%s)."
-                      % (name, record["attempt"],
-                         "timed out" if record["timed_out"] else "exit %s" % record["process_exit"]))
+        return container_gone(name)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
+    """Run the container and put what happened to it on disk before anything else is done.
+
+    However this function is left (the call ended, timed out, was interrupted, or its
+    record could not be written), the container is not left behind unasked: nothing is
+    read and no other attempt starts until Docker itself reports it gone. A client that
+    timed out, was ended by a signal or was abandoned says nothing about its container,
+    so that one is killed first.
+    """
+    failure = None
+    try:
+        try:
+            done = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr, timeout=timeout)
+            record["process_exit"] = done.returncode
+        except subprocess.TimeoutExpired:
+            record["timed_out"] = True
+        record["finished"] = now()
+        write_json(directory / "attempt.json", record)
+    except BaseException as error:  # also an interrupt: the container must not outlive it unseen
+        failure = error
+    ended = "timed out" if record["timed_out"] else "exit %s" % record["process_exit"]
+    if failure is not None:
+        ended = "the runner failed: %s" % type(failure).__name__
+    abandoned = failure is not None or record["timed_out"] or record["process_exit"] is None \
+        or record["process_exit"] < 0
+    if not container_removed(name, kill=abandoned):
+        raise Stopped("the container %s of %s could not be confirmed gone after its call ended (%s). "
+                      "Look for it with `docker ps --all` before anything else."
+                      % (name, record["attempt"], ended)) from failure
+    if failure is not None:
+        raise failure
 
 
 def judge_model(directory, record, stub):
@@ -441,7 +461,7 @@ def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, s
 
     name = "stage0-" + uuid.uuid4().hex[:12]
     command, environment, mounts = container_command(name, image, directory, snapshot, stub)
-    record.update({"environment": environment, "mounts": mounts, "started": now()})
+    record.update({"environment": environment, "mounts": mounts, "container": name, "started": now()})
     write_json(directory / "attempt.json", record)
 
     with open(directory / "summary.json", "wb") as out, open(directory / "stderr.txt", "wb") as err:
@@ -528,6 +548,7 @@ def start(args):
         if unfinished:
             raise Refused("RUN_DIR holds %d attempt(s) the runner did not finish: %s. It failed or was "
                           "interrupted while it worked on them, and none is run again. Look into each, "
+                          "make sure the container its attempt.json names is gone (`docker ps --all`), "
                           "then put an empty file `done` into its directory to go on."
                           % (len(unfinished), ", ".join(unfinished)))
         if (run_dir / "run.json").exists() != (run_dir / "snapshot").exists():
@@ -555,7 +576,8 @@ def locked(run_dir, lock, body):
     try:
         return body()
     except Stopped as stopped:
-        (run_dir / "stopped").write_text("%s\n" % stopped, encoding="utf-8")
+        # The reason may quote what a container wrote; it is written whatever it holds.
+        (run_dir / "stopped").write_text("%s\n" % stopped, encoding="utf-8", errors="backslashreplace")
         if stopped.finished is not None:
             mark_done(stopped.finished)
         raise

@@ -78,17 +78,66 @@ def find_files(root, pattern, unreadable=None):
     return sorted(found)
 
 
-def _lines(path):
+def _lines(path, broken):
+    """The JSON objects of a file of lines. broken: a list that gets the path once for a file
+    that cannot be read or holds a line that is no JSON object: such a line may be a record."""
     data = read_regular(path)
     if data is None:
+        broken.append(str(path))
         return
+    whole = True
     for line in data.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
         try:
             value = json.loads(line)
-        except ValueError:
-            continue
+        except (ValueError, RecursionError):
+            value = None
         if isinstance(value, dict):
             yield value
+        else:
+            whole = False
+    if not whole:
+        broken.append(str(path))
+
+
+def _model(value):
+    """value when it can be a model's name: text that is not blank and can be written as UTF-8."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
+def _unexpected(home, base, expected, unreadable):
+    """What lies under home/base and could hold a record that is not read: a link, and a
+    .jsonl file that is not one of expected. Paths are relative to home."""
+    found = []
+
+    def failed(error):
+        unreadable.append(str(getattr(error, "filename", None) or base))
+    known = set(str(path) for path in expected)
+    for directory, names, files in os.walk(os.path.join(str(home), base), onerror=failed, followlinks=False):
+        for name in names + files:
+            path = os.path.join(directory, name)
+            if os.path.islink(path) or (name in files and name.endswith(".jsonl") and path not in known):
+                found.append(os.path.relpath(path, str(home)))
+        names[:] = [name for name in names if not os.path.islink(os.path.join(directory, name))]
+    return sorted(found)
+
+
+def _doubt(details, broken, unexpected):
+    """Why the records cannot vouch for one model, or None. The counts go into details."""
+    details["records_with_a_broken_line"] = len(broken)
+    details["unexpected_entries"] = unexpected[:5]
+    if broken:
+        return "%d records cannot be read in full" % len(broken)
+    if unexpected:
+        return "%d entries beside the records could hold another: %s" % (len(unexpected), ", ".join(unexpected[:5]))
+    return None
 
 
 def _hidden(unreadable):
@@ -104,21 +153,26 @@ def _result(models, usage, details, source, sessions=1, complete=True):
 
 
 def collect_codex(home):
-    """Codex writes one rollout file per session under .codex/sessions."""
+    """Codex writes one rollout file per session under .codex/sessions.
+
+    A rollout with a line that is no JSON object, and a link or another .jsonl file under
+    .codex/sessions, leave the attempt without an observed model: each could be a record
+    that is not read.
+    """
     unreadable = []
     files = find_files(home, ".codex/sessions/*/*/*/rollout-*.jsonl", unreadable)
     if unreadable:
         return _result([], None, {}, _hidden(unreadable), complete=False)
     if not files:
         return _result([], None, {}, "no rollout file under .codex/sessions")
-    models, details, usage = set(), {"sessions": len(files)}, None
+    models, details, usage, broken = set(), {"sessions": len(files)}, None, []
     for path in files:
-        for record in _lines(path):
+        for record in _lines(path, broken):
             payload = record.get("payload")
             if not isinstance(payload, dict):
                 continue
             if record.get("type") == "turn_context":
-                if isinstance(payload.get("model"), str) and payload["model"].strip():
+                if _model(payload.get("model")) is not None:
                     models.add(payload["model"])
                 for key in ("sandbox_policy", "approval_policy", "effort"):
                     if key in payload:
@@ -129,8 +183,13 @@ def collect_codex(home):
                 info = payload.get("info")
                 if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):
                     usage = info["total_token_usage"]
+    doubt = _doubt(details, broken, _unexpected(home, ".codex/sessions", files, unreadable))
+    if unreadable:
+        return _result(models, None, details, _hidden(unreadable), complete=False)
     if len(files) != 1:
         return _result(models, None, details, "%d rollout files, expected one" % len(files), len(files))
+    if doubt:
+        return _result(models, usage, details, doubt, complete=False)
     return _result(models, usage, details, ".codex/sessions rollout")
 
 
@@ -140,7 +199,9 @@ def collect_claude(home):
     A subagent may run another model than the session, so its transcript counts: an attempt
     whose subagent ran a second model has no single observed model. Each transcript has to
     name its model itself: one that cannot be read, or names no model, may hide another
-    model, so the attempt then has no observed model either. The value "<synthetic>" marks
+    model, so the attempt then has no observed model either. The same holds for a transcript
+    with a line that is no JSON object, and for a link or a .jsonl file under .claude/projects
+    that is not one of these transcripts: each could be a record that is not read. The value "<synthetic>" marks
     a message the CLI made up itself and is not a model.
     """
     unreadable = []
@@ -152,15 +213,14 @@ def collect_claude(home):
     if not files:
         return _result([], None, {}, "no transcript under .claude/projects")
     models, details, per_message = set(), {"sessions": len(files), "subagent_transcripts": len(subagents)}, {}
-    unnamed = 0
+    unnamed, broken = 0, []
     for path in files + subagents:
         named = set()
-        for record in _lines(path):
+        for record in _lines(path, broken):
             message = record.get("message")
             if record.get("type") != "assistant" or not isinstance(message, dict):
                 continue
-            if isinstance(message.get("model"), str) and message["model"].strip() \
-                    and message["model"] != "<synthetic>":
+            if _model(message.get("model")) is not None and message["model"] != "<synthetic>":
                 named.add(message["model"])
             if "version" in record:
                 details["cli_version"] = record["version"]
@@ -177,8 +237,13 @@ def collect_claude(home):
             for key, value in counts.items():
                 if isinstance(value, int) and not isinstance(value, bool):
                     usage[key] = usage.get(key, 0) + value
+    doubt = _doubt(details, broken, _unexpected(home, ".claude/projects", files + subagents, unreadable))
+    if unreadable:
+        return _result(models, None, details, _hidden(unreadable), complete=False)
     if len(files) != 1:
         return _result(models, None, details, "%d transcripts, expected one" % len(files), len(files))
+    if doubt:
+        return _result(models, usage, details, doubt, complete=False)
     if unnamed:
         return _result(models, usage, details, "%d of %d transcripts name no model" % (unnamed, len(files + subagents)),
                        complete=False)
@@ -189,12 +254,12 @@ def collect_stub(home):
     files = find_files(home, ".stage0-stub/session.json")
     try:
         record = json.loads(read_regular(files[0]).decode("utf-8"))
-    except (IndexError, AttributeError, ValueError):
+    except (IndexError, AttributeError, ValueError, RecursionError):
         return _result([], None, {}, "no record at .stage0-stub/session.json")
     if not isinstance(record, dict):
         return _result([], None, {}, "the record at .stage0-stub/session.json is not an object")
     model = record.get("model")
-    return _result([model] if isinstance(model, str) else [], record.get("usage"), {},
+    return _result([model] if _model(model) is not None else [], record.get("usage"), {},
                    ".stage0-stub/session.json")
 
 

@@ -47,7 +47,7 @@ def load(path):
         return None, "malformed"
     try:
         value = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, "malformed"
     if not isinstance(value, dict):
         return None, "malformed"

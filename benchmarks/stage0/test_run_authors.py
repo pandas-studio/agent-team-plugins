@@ -78,6 +78,7 @@ class Authors(unittest.TestCase):
             self.assertEqual(call["cwd"], "/work/repo")
             self.assertEqual(record["environment"], ["HOME", "STAGE0_STUB_BEHAVIOUR", "STAGE0_STUB_RECORD"])
             self.assertEqual(record["mounts"], ["/work/repo", "/home/bench", "/work/stub", "/work/stub-record"])
+            self.assertRegex(record["container"], r"^stage0-[0-9a-f]{12}$")
             self.assertEqual(record["changed"], ["changed " + MODULE])
             self.assertEqual(sorted(path.name for path in (directory / "repo").iterdir()), [".git", MODULE])
             self.assertEqual((directory / "solution" / MODULE).read_text(encoding="utf-8"), REFERENCE)

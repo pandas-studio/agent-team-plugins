@@ -137,7 +137,7 @@ def run_attempt(directory, record, task_dir, module, definition, image, timeout,
 
     name = "stage0-" + uuid.uuid4().hex[:12]
     command, environment, mounts = container_command(name, image, directory, definition, stub)
-    record.update({"environment": environment, "mounts": mounts, "argv": definition["args"],
+    record.update({"environment": environment, "mounts": mounts, "container": name, "argv": definition["args"],
                    "started": run_reviews.now()})
     run_reviews.write_json(directory / "attempt.json", record)
 

@@ -9,6 +9,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import classify  # noqa: E402
 
+
+class Load(unittest.TestCase):
+    def test_a_file_nested_too_deep_is_malformed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            path.write_text("[" * 100000, encoding="utf-8")
+            self.assertEqual(classify.load(path), (None, "malformed"))
+
 MODEL = "model-a"
 
 

@@ -5,6 +5,7 @@ Run: python3 -m unittest benchmarks/stage0/test_evidence.py
 
 import json
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -99,11 +100,20 @@ class Codex(Home):
         self.assertIsNone(got["model_observed"])
         self.assertIn("could not be read", got["source"])
 
-    def test_broken_lines_are_skipped(self):
+    def test_a_line_that_is_no_record_leaves_no_model(self):
         path = self.rollout()
         write_lines(path, codex_session())
-        path.write_text("not json\n[1, 2]\n" + path.read_text(encoding="utf-8") + "{\"type\": \n", encoding="utf-8")
+        whole = path.read_text(encoding="utf-8")
+        path.write_text(whole + "\n  \n", encoding="utf-8")
         self.assertEqual(evidence.collect("codex", self.home)["model_observed"], "model-a")
+        hidden = json.dumps({"type": "turn_context", "payload": {"model": "model-small"}})
+        for name, extra in (("not JSON", "not json\n"), ("a list", "[1, 2]\n"), ("cut short", hidden[:-4] + "\n"),
+                            ("nested too deep", "[" * 100000 + "\n")):
+            path.write_text(whole + extra, encoding="utf-8")
+            got = evidence.collect("codex", self.home)
+            self.assertIsNone(got["model_observed"], name)
+            self.assertEqual(got["models"], ["model-a"], name)
+            self.assertEqual(got["details"]["records_with_a_broken_line"], 1, name)
 
 
 class Claude(Home):
@@ -207,6 +217,23 @@ class Claude(Home):
         self.assertIsNone(got["model_observed"])
         self.assertIn("could not be read", got["source"])
 
+    def test_a_line_that_is_no_record_leaves_no_model(self):
+        path = self.transcript()
+        hidden = json.dumps(claude_line("m2", model="model-small", input_tokens=1))
+        for name, extra in (("cut short", hidden[:-4] + "\n"), ("nested too deep", "[" * 100000 + "\n")):
+            write_lines(path, [claude_line("m1", input_tokens=1)])
+            self.assertEqual(evidence.collect("claude", self.home)["model_observed"], "model-b", name)
+            path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
+            got = evidence.collect("claude", self.home)
+            self.assertIsNone(got["model_observed"], name)
+            self.assertEqual(got["details"]["records_with_a_broken_line"], 1, name)
+
+    def test_a_model_name_that_cannot_be_written_is_not_a_model(self):
+        write_lines(self.transcript(), [claude_line("m1", model="\ud800", input_tokens=1)])
+        got = evidence.collect("claude", self.home)
+        self.assertIsNone(got["model_observed"])
+        self.assertEqual(got["models"], [])
+
     def test_an_empty_model_name_is_not_a_model(self):
         write_lines(self.transcript(), [claude_line("m1", model="", input_tokens=1), claude_line("m2", model="  ")])
         got = evidence.collect("claude", self.home)
@@ -290,10 +317,56 @@ class Untrusted(Home):
         write_lines(self.home / ".codex" / "sessions" / "a" / "b" / "c" / "other.jsonl", codex_session())
         self.assertEqual(evidence.collect("codex", self.home)["models"], [])
         write_lines(self.home / ".codex" / "sessions" / "a" / "b" / "c" / "rollout-1.jsonl", codex_session())
-        self.assertEqual(evidence.collect("codex", self.home)["model_observed"], "model-a")
+        got = evidence.collect("codex", self.home)
+        self.assertEqual(got["models"], ["model-a"])
+        self.assertIsNone(got["model_observed"])
+        self.assertEqual(got["details"]["unexpected_entries"],
+                         [".codex/sessions/a/b/c/d/rollout-1.jsonl", ".codex/sessions/a/b/c/other.jsonl",
+                          ".codex/sessions/rollout-1.jsonl"])
+
+    def test_an_entry_that_could_hold_another_record_leaves_no_model(self):
+        other = [claude_line("x1", model="model-small", input_tokens=1)]
+        projects = self.home / ".claude" / "projects"
+        elsewhere = self.home / "elsewhere"
+        write_lines(elsewhere / "two.jsonl", other)
+        rows = [
+            ("a transcript below subagents/", lambda: write_lines(projects / "-work-repo" / "one" / "subagents" / "deep" / "x.jsonl", other)),
+            ("a transcript beside subagents/", lambda: write_lines(projects / "-work-repo" / "one" / "other" / "x.jsonl", other)),
+            ("a transcript at the top", lambda: write_lines(projects / "x.jsonl", other)),
+            ("a project that is a link", lambda: os.symlink(str(elsewhere), str(projects / "q"))),
+            ("a link to a file, under another name", lambda: os.symlink(str(elsewhere / "two.jsonl"), str(projects / "-work-repo" / "notes"))),
+        ]
+        for name, make in rows:
+            with self.subTest(name):
+                shutil.rmtree(str(projects), ignore_errors=True)
+                write_lines(projects / "-work-repo" / "one.jsonl", [claude_line("m1", input_tokens=1)])
+                self.assertEqual(evidence.collect("claude", self.home)["model_observed"], "model-b")
+                make()
+                got = evidence.collect("claude", self.home)
+                self.assertIsNone(got["model_observed"])
+                self.assertEqual(len(got["details"]["unexpected_entries"]), 1)
+                self.assertIn("could hold another", got["source"])
+
+    def test_other_files_beside_the_records_change_nothing(self):
+        projects = self.home / ".claude" / "projects"
+        write_lines(projects / "-work-repo" / "one.jsonl", [claude_line("m1", input_tokens=1)])
+        write_lines(projects / "-work-repo" / "one" / "subagents" / "agent-1.jsonl", [claude_line("s1", input_tokens=1)])
+        (projects / "-work-repo" / "one" / "tool-results").mkdir()
+        (projects / "-work-repo" / "one" / "tool-results" / "out.txt").write_text("x", encoding="utf-8")
+        (self.home / ".claude" / "debug").mkdir()
+        os.symlink("nowhere", str(self.home / ".claude" / "debug" / "latest"))
+        got = evidence.collect("claude", self.home)
+        self.assertEqual(got["model_observed"], "model-b")
+        self.assertEqual(got["details"]["unexpected_entries"], [])
 
 
 class Other(Home):
+    def test_a_stub_record_nested_too_deep(self):
+        path = self.home / ".stage0-stub" / "session.json"
+        path.parent.mkdir()
+        path.write_text("[" * 100000, encoding="utf-8")
+        self.assertIsNone(evidence.collect("stub", self.home)["model_observed"])
+
     def test_stub(self):
         write_lines(self.home / ".stage0-stub" / "session.json", [{"model": "m", "usage": {"input_characters": 3}}])
         got = evidence.collect("stub", self.home)
