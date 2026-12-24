@@ -164,6 +164,7 @@ if [ "$DRY_RUN" != 1 ]; then
 fi
 
 [ -z "$MAX_ITER" ] && { echo "--max-iter is required" >&2; usage; exit 2; }
+case "$MAX_DIFF_LINES" in ''|*[!0-9]*) echo "invalid --max-diff-lines '$MAX_DIFF_LINES' (expected a number of lines)" >&2; exit 2 ;; esac
 [ "$MAX_ITER" -lt 0 ] && { echo "--max-iter must be >= 0" >&2; exit 2; }
 
 # Resolve PROMPT.md
@@ -261,7 +262,10 @@ while :; do
   WT=""
   WORK_DIR="$ORIGINAL_DIR"
   if [ "$USE_WORKTREE" = "1" ]; then
-    if ! WT=$(with_worktree "$ITER" "$BASE_BRANCH"); then
+    # Read here, before the worktree exists: inside it, HEAD is its own tip, and a
+    # post-checkout hook may already have committed.
+    if ! BASE_COMMIT=$(git -C "$ORIGINAL_DIR" rev-parse --verify "$BASE_BRANCH^{commit}") \
+      || ! WT=$(with_worktree "$ITER" "$BASE_COMMIT"); then
       ralph_log "could not create the iter $ITER worktree. Stopping."
       echo "=== STOP (worktree-failed) completed=$COMPLETED ===" >> "$SUMMARY_LOG"
       WORKTREE_FAILED=1
@@ -361,7 +365,7 @@ $FP_EXCERPT
 
     # Pre-merge sandbox validation (only if tests passed and validation enabled)
     if [ "$PASSED" = "1" ] && [ "$NO_VALIDATE" = "0" ]; then
-      if ! pre_merge_validate "$WT" "$BASE_BRANCH" "$(worktree_branch "$WT" "$ITER")" "$MAX_DIFF_LINES" 2>>"$ITER_LOG"; then
+      if ! pre_merge_validate "$WT" "$BASE_COMMIT" "$(worktree_branch "$WT" "$ITER")" "$MAX_DIFF_LINES" 2>>"$ITER_LOG"; then
         ralph_log "  pre_merge_validate FAILED — discarding instead of merging"
         printf '  validate: BLOCKED (see %s)\n' "$ITER_LOG" >> "$SUMMARY_LOG"
         printf '## iter %d · %s · WORKTREE-VALIDATE-BLOCK\nIter log: %s\n\n' "$ITER" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ITER_LOG" >> "$FIX_PLAN_FILE"

@@ -179,6 +179,7 @@ if [ "$DRY_RUN" != 1 ]; then
 fi
 
 [ -z "$MAX_ITER" ]    && { echo "--max-iter is required" >&2; exit 2; }
+case "$MAX_DIFF_LINES" in ''|*[!0-9]*) echo "invalid --max-diff-lines '$MAX_DIFF_LINES' (expected a number of lines)" >&2; exit 2 ;; esac
 [ -z "$BACKLOG_FILE" ] && { echo "--backlog is required" >&2; exit 2; }
 [ -f "$BACKLOG_FILE" ] || { echo "BACKLOG not found: $BACKLOG_FILE" >&2; exit 2; }
 BACKLOG_FILE="$(cd "$(dirname "$BACKLOG_FILE")" && pwd)/$(basename "$BACKLOG_FILE")"
@@ -426,7 +427,10 @@ while :; do
   WT=""
   WORK_DIR="$ORIGINAL_DIR"
   if [ "$USE_WORKTREE" = "1" ]; then
-    if ! WT=$(with_worktree "$ITER" "$BASE_BRANCH"); then
+    # Read here, before the worktree exists: inside it, HEAD is its own tip, and a
+    # post-checkout hook may already have committed.
+    if ! BASE_COMMIT=$(git -C "$ORIGINAL_DIR" rev-parse --verify "$BASE_BRANCH^{commit}") \
+      || ! WT=$(with_worktree "$ITER" "$BASE_COMMIT"); then
       ralph_log "could not create the iter $ITER worktree. Stopping."
       # pop_top_task already marked the task done; put it back.
       [ "$DRY_RUN" = "1" ] || append_to_backlog "$BACKLOG_FILE" "$TASK"
@@ -899,7 +903,7 @@ $RESEARCH"
     fi
     if [ "$PASSED" = "1" ] && [ "$NO_VALIDATE" = "0" ]; then
       VAL_LOG="$LOG_DIR/ralph-trio-$TS-iter-$ITER-validate.log"
-      if ! pre_merge_validate "$WT" "$BASE_BRANCH" "$(worktree_branch "$WT" "$ITER")" "$MAX_DIFF_LINES" 2>"$VAL_LOG"; then
+      if ! pre_merge_validate "$WT" "$BASE_COMMIT" "$(worktree_branch "$WT" "$ITER")" "$MAX_DIFF_LINES" 2>"$VAL_LOG"; then
         ralph_log "  pre_merge_validate FAILED — discarding instead of merging"
         printf '  validate: BLOCKED (see %s)\n' "$VAL_LOG" >> "$SUMMARY_LOG"
         printf '## iter %d · %s · WORKTREE-VALIDATE-BLOCK\nTask: %s\nValidate log: %s\n\n' \
