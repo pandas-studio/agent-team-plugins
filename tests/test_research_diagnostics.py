@@ -2,6 +2,7 @@
 
 import importlib.util
 import io
+import itertools
 import json
 import os
 import shlex
@@ -740,9 +741,11 @@ class ResearchDiagnosticsTests(unittest.TestCase):
         self.assertIn("a CLI diagnostic", Path(run["log_path"]).read_text())
 
     def test_startup_failure_has_setup_help_without_claiming_a_run_log(self):
-        for override in ("RESEARCHER_CLI", "AGY_CLI"):
-            with self.subTest(override=override):
-                result = self.run_script("ask-researcher.sh", "question", **{override: "/missing/cli"})
+        # Both PM hosts look for the executable before a log is created (#514).
+        for host, override in itertools.product(("claude", "codex"), ("RESEARCHER_CLI", "AGY_CLI")):
+            with self.subTest(pm_host=host, override=override):
+                result = self.run_script("ask-researcher.sh", "question", DEV_TRIO_PM_HOST=host,
+                                         **{override: "/missing/cli"})
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("no run log created", result.stderr)
                 self.assertIn("--research", result.stderr)

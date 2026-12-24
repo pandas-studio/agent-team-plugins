@@ -2566,6 +2566,55 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call[:2] for call in self.recorded()], [["exec", "resume"]])
 
+    HINT_INSTALL = ("[ask-reviewer] install that CLI and log in to it, or correct the variable that names "
+                    "it. A plain review can also go to another reviewer with --model <id> "
+                    "(agent-team-models list shows the ids). dev-trio-doctor.sh checks the setup without "
+                    "calling a model.")
+    HINT_OVERRIDE = ("[ask-reviewer] REVIEWER_CLI names that executable for every reviewer model: correct "
+                     "it or unset it. dev-trio-doctor.sh checks the setup without calling a model.")
+
+    def test_a_missing_reviewer_cli_is_named_before_anything_is_written(self):
+        # #514: a Claude PM used to go on to the dispatch and report only
+        # "reviewer invocation failed"; the cause stayed in the transcript.
+        missing = str(self.root / "no-such-cli")
+        for host in ("claude", "codex"):
+            for env, hint in (({"CODEX_CLI": missing}, self.HINT_INSTALL),
+                              ({"REVIEWER_CLI": missing}, self.HINT_OVERRIDE)):
+                with self.subTest(pm_host=host, env=sorted(env)):
+                    self.reset_run_state()
+                    result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "codex", "q",
+                                          DEV_TRIO_PM_HOST=host, **env)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr.splitlines(),
+                                     [f"dev-trio: CLI not found: {missing} (model=codex)", hint])
+                    self.assertEqual(self.recorded(), [])
+                    self.assertFalse((self.workspace / ".dev-trio").exists())
+
+    def test_a_command_that_cannot_be_resolved_gets_no_install_hint(self):
+        # The registry's own refusal (rc 3) keeps its reason and adds nothing,
+        # on both hosts, before a log or a result exists.
+        config = json.dumps({"models": {"m514": {"env_command": "M514_CLI", "prompt_via": "stdin", "args": []}},
+                             "roles": {}})
+        for host in ("claude", "codex"):
+            with self.subTest(pm_host=host):
+                self.reset_run_state(config)
+                result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "m514", "q",
+                                      DEV_TRIO_PM_HOST=host)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("[ask-reviewer]", result.stderr)
+                self.assertNotEqual(result.stderr, "")
+                self.assertEqual(self.recorded(), [])
+                self.assertFalse((self.workspace / ".dev-trio").exists())
+
+    def test_a_claude_pm_still_probes_no_login(self):
+        self.reset_run_state()
+        result = self.run_cli("ask-reviewer.sh", "--model", "claude", "q", DEV_TRIO_PM_HOST="claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(["auth", "status", "--json"], self.recorded())
+        self.assertEqual(len(self.recorded()), 1)
+
     def test_resume_session_ignores_a_models_config_that_changes_while_it_runs(self):
         # The stub prints a well-formed review on stdout and writes no final.
         # While it runs, the models config gains a `codex` without final_args:
