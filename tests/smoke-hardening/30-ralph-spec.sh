@@ -359,6 +359,68 @@ META_BRIEF="$TMP/meta-ws/log/smoke/ralph-meta-20000101-000000.log"
 assert_ok grep -qx '# Ralph audit brief' "$META_BRIEF"
 assert_eq "$(grep -cx '### ralph-meta-20000101-000000.log' "$META_BRIEF" || :)" "0"
 
+# #476: the artifact paths may hold the characters the closing line is written
+# with. The review is found from a line with `result:` and from one without it
+# (an interrupted run), and from the log when the final is empty.
+META_ODD="$TMP/project (copy), b"
+mkdir -p "$META_ODD"
+printf '## Retry-with-context\n- from the final\n' > "$META_ODD/r.final.md"
+: > "$META_ODD/e.final.md"
+for stem in r e; do
+  printf 'brief\n=== RESPONSE ===\n## Retry-with-context\n- from the log\n=== END (rc=0) ===\n' > "$META_ODD/$stem.log"
+done
+cat > "$TMP/meta-bin/ask-reviewer.sh" <<'REVIEWER'
+#!/usr/bin/env bash
+printf '%s\n' "$META_LINE" >&2
+REVIEWER
+META_GOT=""
+for form in "r result" "r plain" "e result"; do
+  stem="$META_ODD/${form% *}" result=""
+  [ "${form#* }" = plain ] || result=", result: $stem.review.json"
+  : > "$TMP/meta-backlog-odd.md"
+  run_meta_rewrite "$TMP/meta-backlog-odd.md" "$TMP/meta-odd.err" \
+    META_LINE="(log: $stem.log, final: $stem.final.md$result, rc=0)"
+  audit=$(sed -n 's/^audit:    //p' "$TMP/meta-odd.err")
+  META_GOT="$META_GOT$form: rc=$META_RC backlog=$(sed -n 's/^- \[ \] //p' "$TMP/meta-backlog-odd.md") audit=$(sed -n 's/^- //p' "$audit")"$'\n'
+done
+assert_eq "$META_GOT" "r result: rc=0 backlog=from the final audit=from the final
+r plain: rc=0 backlog=from the final audit=from the final
+e result: rc=0 backlog=from the log audit=from the log
+"
+# The reader itself: the exact paths or none, never a shortened one, which could
+# name an unrelated file.
+META_READER=$(sed -n '/^read_artifact_paths() {$/,/^}$/p' "$ROOT/ralph-trio/bin/ralph-meta.sh")
+assert_ok test -n "$META_READER"
+eval "$META_READER"
+assert_paths() { # <log> <final>: what the reader makes of $TMP/meta-line
+  DEV_CODEX_LOG=unset DEV_CODEX_FINAL=unset
+  read_artifact_paths "$TMP/meta-line"
+  assert_eq "$DEV_CODEX_LOG|$DEV_CODEX_FINAL" "$1|$2"
+}
+for dir in "/w/project (copy), b" "/w/a,b)(c" "/w/x, rc=1)" '/w/*[a]?\c' "/w/ lead" $'/w/bad\xff(x)' \
+  "/w/report (copy), result: x" "/w/report (copy), final: decoy, result: x"; do
+  stem="$dir/r-1"
+  for result in ", result: $stem.review.json" ""; do
+    # An earlier line of the same form is not the closing one, and the closing
+    # one may lack its newline.
+    printf '(log: /old.log, final: /old.final.md, rc=0)\nnoise\n(log: %s.log, final: %s.final.md%s, rc=143)' \
+      "$stem" "$stem" "$result" > "$TMP/meta-line"
+    assert_paths "$stem.log" "$stem.final.md"
+  done
+done
+# Known limit: this directory is refused, not misread.
+stem="/w/a.log, final: b/r-1"
+for result in ", result: $stem.review.json" ""; do
+  printf '(log: %s.log, final: %s.final.md%s, rc=0)\n' "$stem" "$stem" "$result" > "$TMP/meta-line"
+  assert_paths "" ""
+done
+printf 'no closing line\n' > "$TMP/meta-line"
+assert_paths "" ""
+printf '(log: /w/A.log, final: /w/a.final.md, rc=0)\n' > "$TMP/meta-line"
+shopt -s nocasematch
+assert_paths "" ""
+shopt -u nocasematch
+
 # A reviewer that fails without an answer: an empty review is not "no items".
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/meta-bin/ask-reviewer.sh"
 : > "$TMP/meta-backlog-noanswer.md"
