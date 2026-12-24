@@ -135,6 +135,7 @@ attempt's `attempt.json` and `evidence.json` before going on.
   cannot be read or names no model, or a directory of the home that cannot be
   listed, makes the attempt one without a model: either could hide another
   model. So does a record with a line that is not valid UTF-8 and one JSON object
+  without a repeated key, `NaN` or an infinity
   (a call that is killed while it writes one leaves such a line) or with a
   `model` entry that cannot be a model's name, and a link or a `.jsonl`
   file under `.claude/projects` or `.codex/sessions` that is not one of the

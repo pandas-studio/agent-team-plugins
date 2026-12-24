@@ -78,31 +78,49 @@ def find_files(root, pattern, unreadable=None):
     return sorted(found)
 
 
+def _reject_constant(name):
+    raise ValueError(name)
+
+
+def _no_key_twice(pairs):
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("a key is given twice")
+    return dict(pairs)
+
+
+def strict_json(data):
+    """One JSON value from bytes; ValueError or RecursionError for anything else.
+
+    json.loads alone would take NaN and the infinities, which are not JSON, and would keep
+    the last of two equal keys, so that a second "model" could replace the first unseen.
+    """
+    return json.loads(data.decode("utf-8"), object_pairs_hook=_no_key_twice, parse_constant=_reject_constant)
+
+
 def _records(path, broken):
     """The JSON objects of a file of lines, read strictly.
 
     The file is bytes cut at LF and nowhere else: a JSON text may hold U+2028 or U+0085,
     which are line ends only to str.splitlines. Each line that is not blank must be valid
-    UTF-8 and one JSON object. broken: a set that gets the path of a file that cannot be
+    UTF-8 and one JSON object, without NaN or an infinity and without a key given twice. broken: a set that gets the path of a file that cannot be
     read or has a line that is neither; such a line may be a record that is not seen.
     """
     data = read_regular(path)
     if data is None:
         broken.add(str(path))
-        return []
-    records = []
+        return
     for line in data.split(b"\n"):
         if not line.strip():
             continue
         try:
-            value = json.loads(line.decode("utf-8"))
+            value = strict_json(line)
         except (ValueError, RecursionError):  # a byte that is not UTF-8 is a ValueError too
             value = None
         if isinstance(value, dict):
-            records.append(value)
+            yield value  # one at a time: a file of many small records is not held as objects
         else:
             broken.add(str(path))
-    return records
 
 
 def _model(value):
@@ -274,8 +292,8 @@ def collect_claude(home):
 def collect_stub(home):
     files = find_files(home, ".stage0-stub/session.json")
     try:
-        record = json.loads(read_regular(files[0]).decode("utf-8"))
-    except (IndexError, AttributeError, ValueError, RecursionError):
+        record = strict_json(read_regular(files[0]))
+    except (IndexError, AttributeError, TypeError, ValueError, RecursionError):
         return _result([], None, {}, "no record at .stage0-stub/session.json")
     if not isinstance(record, dict):
         return _result([], None, {}, "the record at .stage0-stub/session.json is not an object")

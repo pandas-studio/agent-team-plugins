@@ -411,11 +411,44 @@ class Strict(Home):
                 ("a byte that is not UTF-8 in a text", hidden.replace(b"model-small", b"model-\xffsmall")),
                 ("cut short", hidden[:-4]),
                 ("two objects on one line", hidden + b" " + hidden),
+                ("NaN", b'{"value": NaN}'),
+                ("an infinity", b'{"value": -Infinity}'),
             ]
             for name, line in rows:
                 got = self.collect(kind, whole + line + b"\n")
                 self.assertIsNone(got["model_observed"], (kind, name))
                 self.assertEqual(got["details"]["records_with_a_broken_line"], 1, (kind, name))
+
+    def test_a_key_given_twice_leaves_no_model(self):
+        # json.loads keeps the last of two equal keys: the approved model would replace the other unseen
+        rows = {
+            "codex": [("model", '{"type":"turn_context","payload":{"model":"model-small","model":"model-a"}}'),
+                      ("payload", '{"type":"turn_context","payload":{"model":"model-small"},"payload":{}}'),
+                      ("type", '{"type":"turn_context","type":"other","payload":{"model":"model-small"}}')],
+            "claude": [("model", '{"type":"assistant","message":{"model":"model-small","model":"model-b"}}'),
+                       ("model, the first null", '{"type":"assistant","message":{"model":null,"model":"model-b"}}'),
+                       ("message", '{"type":"assistant","message":{"model":"model-small"},"message":{}}'),
+                       ("type", '{"type":"assistant","type":"user","message":{"model":"model-small"}}')],
+        }
+        for kind in ("codex", "claude"):
+            approved = self.records(kind)[1]
+            whole = "\n".join(self.good(kind)) + "\n"
+            for name, line in rows[kind]:
+                got = self.collect(kind, (whole + line + "\n").encode("utf-8"))
+                self.assertIsNone(got["model_observed"], (kind, name))
+                self.assertEqual(got["models"], [approved], (kind, name))
+                self.assertEqual(got["details"]["records_with_a_broken_line"], 1, (kind, name))
+
+    def test_the_records_of_a_file_are_read_one_at_a_time(self):
+        path, _ = self.records("claude")
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(claude_line("m1", input_tokens=1)) + "\nnot json\n", encoding="utf-8")
+        broken = set()
+        records = evidence._records(path, broken)
+        self.assertEqual(next(records)["message"]["id"], "m1")
+        self.assertEqual(broken, set())
+        self.assertEqual(list(records), [])
+        self.assertEqual(broken, {str(path)})
 
     def test_a_model_entry_that_names_no_model_leaves_no_model(self):
         for kind in ("codex", "claude"):
@@ -430,11 +463,15 @@ class Strict(Home):
 
 
 class Other(Home):
-    def test_a_stub_record_nested_too_deep(self):
+    def test_a_stub_record_that_is_not_strict_json(self):
         path = self.home / ".stage0-stub" / "session.json"
         path.parent.mkdir()
-        path.write_text("[" * 100000, encoding="utf-8")
-        self.assertIsNone(evidence.collect("stub", self.home)["model_observed"])
+        for name, text in (("nested too deep", "[" * 100000), ("a key twice", '{"model": "other", "model": "m"}'),
+                           ("NaN", '{"model": "m", "usage": NaN}'), ("not UTF-8", '{"model": "m\udcff"}')):
+            path.write_bytes(text.encode("utf-8", "surrogateescape"))
+            self.assertIsNone(evidence.collect("stub", self.home)["model_observed"], name)
+        path.write_text('{"model": "m"}', encoding="utf-8")
+        self.assertEqual(evidence.collect("stub", self.home)["model_observed"], "m")
 
     def test_stub(self):
         write_lines(self.home / ".stage0-stub" / "session.json", [{"model": "m", "usage": {"input_characters": 3}}])

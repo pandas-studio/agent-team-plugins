@@ -512,7 +512,8 @@ class Refusals(unittest.TestCase):
             ("interrupt in the wait", None, b"0123abcd\n", KeyboardInterrupt, "asking Docker ended with KeyboardInterrupt"),
             ("the kill fails, then gone", OSError, b"", None, None),
             ("the kill hangs, then gone", subprocess.TimeoutExpired(["docker", "kill"], 60), b"", None, None),
-            ("the kill fails, still listed", OSError, b"0123abcd\n", None, "Docker still lists it"),
+            ("the kill fails, still listed", OSError, b"0123abcd\n", None, "Docker did not report it gone"),
+            ("the listing itself fails every time", None, 1, None, "Docker did not report it gone"),
         ]
         for name, at_kill, at_listing, in_wait, reason in rows:
             calls = []
@@ -524,6 +525,8 @@ class Refusals(unittest.TestCase):
                 step = at_kill if command[:2] == ["docker", "kill"] else at_listing
                 if isinstance(step, bytes):
                     return subprocess.CompletedProcess(command, 0, stdout=step)
+                if isinstance(step, int):
+                    return subprocess.CompletedProcess(command, step, stdout=b"")
                 if step is not None:
                     raise step if isinstance(step, BaseException) else step()
                 return subprocess.CompletedProcess(command, 0)

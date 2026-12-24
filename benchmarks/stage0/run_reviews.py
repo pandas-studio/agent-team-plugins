@@ -388,7 +388,8 @@ def container_removed(name, kill):
                                stderr=subprocess.DEVNULL, timeout=60)
             except (subprocess.TimeoutExpired, OSError):
                 pass
-        return None if container_gone(name) else "Docker still lists it"
+        # Not gone covers both a listing that still shows it and a listing that failed.
+        return None if container_gone(name) else "Docker did not report it gone"
     except (subprocess.TimeoutExpired, OSError, KeyboardInterrupt) as error:
         return "asking Docker ended with %s" % type(error).__name__
 
