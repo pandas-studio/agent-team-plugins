@@ -1,8 +1,11 @@
+import errno
+import os
 from pathlib import Path
 
 import pytest
 
-from agent_team_graph.artifacts import ArtifactStore
+from agent_team_graph import artifacts
+from agent_team_graph.artifacts import ArtifactStore, create_ignored_directory
 from agent_team_graph.graph import _normalize_allowed, _outside_scope
 
 
@@ -245,3 +248,67 @@ def test_successful_publication_still_reports_cleanup_failure(tmp_path, monkeypa
     finally:
         os.close(fd)
     assert (tmp_path / "answer").read_bytes() == b"complete"
+
+
+def _ignored(directory):
+    return (directory / ".gitignore").read_bytes() == b"*\n"
+
+
+def _names(directory):
+    return sorted(entry.name for entry in directory.iterdir())
+
+
+def test_ignored_directory_is_created_once_with_its_parents(tmp_path):
+    target = tmp_path / "new" / "parents" / "state"
+    assert create_ignored_directory(target) is True
+    assert _ignored(target)
+    assert _names(target.parent) == ["state"] and _names(tmp_path / "new") == ["parents"]
+    (target / ".gitignore").write_text("kept\n")
+    assert create_ignored_directory(target) is False
+    assert (target / ".gitignore").read_text() == "kept\n"
+
+
+@pytest.mark.parametrize("kind", ["empty", "source", "link", "dangling-link", "file"])
+def test_an_existing_path_never_gets_an_ignore_rule(tmp_path, kind):
+    target, other = tmp_path / "state", tmp_path / "other"
+    if kind in ("empty", "source"):
+        target.mkdir()
+    if kind == "source":
+        (target / "main.py").write_text("x = 1\n")
+    if kind == "link":
+        other.mkdir()
+    if kind in ("link", "dangling-link"):
+        target.symlink_to(other)
+    if kind == "file":
+        target.write_text("a file\n")
+
+    def tree():
+        return {str(p): os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+                for p in tmp_path.rglob("*")}
+
+    before = tree()
+    assert create_ignored_directory(target) is False
+    assert tree() == before
+
+
+def test_a_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError(errno.ENOSPC, "injected")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts, "_publish", fail)
+        with pytest.raises(OSError, match="injected"):
+            create_ignored_directory(tmp_path / "state")
+    assert _names(tmp_path) == []
+    assert create_ignored_directory(tmp_path / "state") is True
+
+
+def test_a_failed_creation_keeps_what_another_run_put_there(tmp_path, monkeypatch):
+    def fail(*args):
+        (tmp_path / "state" / "locks").mkdir()
+        raise OSError(errno.ENOSPC, "injected")
+
+    monkeypatch.setattr(artifacts, "_publish", fail)
+    with pytest.raises(OSError, match="injected"):
+        create_ignored_directory(tmp_path / "state")
+    assert _names(tmp_path / "state") == ["locks"]
