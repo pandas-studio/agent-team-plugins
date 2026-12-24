@@ -278,29 +278,52 @@ ralph_log "calling ask-reviewer.sh ..."
 # the focus argument it grew with the run past Linux's 128 KiB argument cap (#102).
 FOCUS="Audit ralph run since $SINCE for team $TEAM. Read the brief in <remote_context>. Inspect the actual commits via git show, then categorize each into shipped / revert / retry-with-context per the format in the brief."
 
+# read_artifact_paths <stderr file>: set DEV_CODEX_LOG and DEV_CODEX_FINAL from
+# the last `(log: <stem>.log, final: <stem>.final.md, result: <stem>.review.json,
+# rc=<n>)` line, or leave both empty. An interrupted run's line has no `result:`.
+# A path may hold any character the line is written with, so the line is rebuilt
+# from the stem and compared whole: a path cut short could name another file.
+# Known limit: a directory with `.log, final: ` in its name is refused.
+read_artifact_paths() {
+  local LC_ALL=C line paths="" stem
+  DEV_CODEX_LOG="" DEV_CODEX_FINAL=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '(log: '*', rc='*')') paths="$line" ;; esac
+  done < "$1"
+  paths="${paths#(log: }"
+  paths="${paths%, rc=*}"
+  stem="${paths%%.log, final: *}"
+  [ "$paths" = "$stem.log, final: $stem.final.md" ] \
+    || [ "$paths" = "$stem.log, final: $stem.final.md, result: $stem.review.json" ] \
+    || return 0
+  DEV_CODEX_LOG="$stem.log" DEV_CODEX_FINAL="$stem.final.md"
+}
+
 CODEX_OUT="$LOG_DIR/ralph-meta-$TS-codex.log"
 # ask-reviewer.sh writes the authoritative final review verbatim to a
 # reviewer-<ts>.final.md (via `--output-last-message`) and the full streamed
 # transcript — bracketed by `=== RESPONSE ===` / `=== END (rc=N) ===` markers —
 # to reviewer-<ts>.log, both under the dev-trio plugin's workspace log dir (e.g.
 # $PWD/.dev-trio/log/<team>/). Neither lands on stdout, so we capture ask-reviewer's
-# stderr and scrape the `(log: <path>, final: <path>, rc=<n>)` line it prints
-# there. Prefer the .final.md (clean, and empty when codex died before emitting
-# its review — which is exactly when the streamed transcript degrades into the
-# echoed role prompt); fall back to the === RESPONSE === section of the log.
+# stderr and read the paths from the closing line it prints there
+# (read_artifact_paths). Prefer the .final.md (clean, and empty when codex died
+# before emitting its review — which is exactly when the streamed transcript
+# degrades into the echoed role prompt); fall back to the === RESPONSE ===
+# section of the log.
 CODEX_STDERR=$(mktemp -t ralph-meta-stderr.XXXXXX)
 ( AGENT_TEAM="$TEAM" "$ASK_REVIEWER" --with-context "$META_LOG" "$FOCUS" </dev/null 2>"$CODEX_STDERR" ) | tee "$CODEX_OUT" >/dev/null || true
 cat "$CODEX_STDERR" >> "$CODEX_OUT"
-DEV_CODEX_LOG=$(awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /log: /) { sub(/^[[:space:]]*log:[[:space:]]*/, "", $i); print $i; exit } } }' "$CODEX_STDERR")
-DEV_CODEX_FINAL=$(awk -F'[(),]' '/^\(log: / { for (i=1; i<=NF; i++) { if ($i ~ /final: /) { sub(/^[[:space:]]*final:[[:space:]]*/, "", $i); print $i; exit } } }' "$CODEX_STDERR")
+read_artifact_paths "$CODEX_STDERR"
 rm -f "$CODEX_STDERR"
 
 RESPONSE_BODY=""
 REVIEW_READ_FAILED=0
+# LC_ALL=C here and on the retry items below: text is read as bytes, so a byte
+# that is not UTF-8 cannot fail awk (#480).
 if [ -n "$DEV_CODEX_FINAL" ] && [ -s "$DEV_CODEX_FINAL" ]; then
   RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL") || REVIEW_READ_FAILED=1
 elif [ -n "$DEV_CODEX_LOG" ] && [ -f "$DEV_CODEX_LOG" ]; then
-  RESPONSE_BODY=$(awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
+  RESPONSE_BODY=$(LC_ALL=C awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
 fi
 
 {
@@ -343,7 +366,7 @@ if [ -n "$REWRITE_BACKLOG" ]; then
     # audit file may be truncated, and awk reads a path like `a=b/x` as an
     # assignment.
     if ! RETRIES=$(printf '%s\n' "$RESPONSE_BODY" \
-      | awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
+      | LC_ALL=C awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
       ralph_log "  failed to extract the retry items"
       BACKLOG_FAILED=1
     elif [ -z "$RETRIES" ]; then
