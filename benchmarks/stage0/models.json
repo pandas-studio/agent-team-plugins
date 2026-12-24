@@ -3,13 +3,54 @@
     "bench-codex": {
       "command": "codex",
       "prompt_via": "stdin",
-      "args": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-c", "features.memories=false", "-m", "@CODEX_MODEL@", "-"],
-      "final_args": ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-c", "features.memories=false", "-m", "@CODEX_MODEL@", "--output-last-message", "{final}", "-"]
+      "args": [
+        "exec",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "features.memories=false",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "shell_environment_policy.exclude=[\"CODEX_API_KEY\"]",
+        "-m",
+        "@CODEX_MODEL@",
+        "-"
+      ],
+      "final_args": [
+        "exec",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "features.memories=false",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "shell_environment_policy.exclude=[\"CODEX_API_KEY\"]",
+        "-m",
+        "@CODEX_MODEL@",
+        "--output-last-message",
+        "{final}",
+        "-"
+      ]
     },
     "bench-claude": {
       "command": "claude",
       "prompt_via": "stdin",
-      "args": ["-p", "--model", "@CLAUDE_MODEL@"]
+      "args": [
+        "-p",
+        "--strict-mcp-config",
+        "--tools",
+        "Bash,Read",
+        "--allowedTools",
+        "Bash",
+        "--settings",
+        "{\"permissions\": {\"deny\": [\"Read(//proc/**)\"]}, \"sandbox\": {\"enabled\": true, \"failIfUnavailable\": true, \"autoAllowBashIfSandboxed\": true, \"allowUnsandboxedCommands\": false, \"network\": {\"allowedDomains\": [], \"strictAllowlist\": true}, \"credentials\": {\"envVars\": [{\"name\": \"ANTHROPIC_API_KEY\", \"mode\": \"deny\"}]}, \"filesystem\": {\"denyWrite\": [\"/work\"]}}}",
+        "--model",
+        "@CLAUDE_MODEL@"
+      ]
     }
   }
 }

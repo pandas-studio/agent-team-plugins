@@ -46,9 +46,9 @@ path of what is mounted into it.
 
 With --stub no model is called: the reviewer is stub_cli.py, the container
 has no network, and the file given lists the behaviours the stub cycles
-through. Without it the two CLIs must be logged in inside the container. How
-credentials get there is not decided yet, so such a run stops before its
-first attempt.
+through. Without it both API keys must be in the keychain (see
+credentials.py), and the run also stops when a key is found in what an attempt
+left behind.
 """
 
 import argparse
@@ -70,13 +70,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import classify  # noqa: E402
+import credentials  # noqa: E402
 import evidence  # noqa: E402
 import withheld  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent
 REVIEWERS = {"bench-codex": "codex", "bench-claude": "claude"}
-LOGIN_STATUS = {"codex": ["codex", "login", "status"], "claude": ["claude", "auth", "status"]}
 # What a container sees of these names says nothing about a benchmark.
 TEAM = "review"
 MODEL_ID = "reviewer-cli"
@@ -302,19 +302,61 @@ def cli_version(image, program):
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else None
 
 
-def require_login(image, clis):
-    """Refuse unless each CLI says it is logged in, in a container set up as an attempt's."""
-    for cli in sorted(set(clis)):
-        with tempfile.TemporaryDirectory() as home:
-            os.chmod(home, 0o755)
-            done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "1000:1000",
-                                   "--env", "HOME=/home/bench", "--volume", "%s:/home/bench" % home, image]
-                                  + LOGIN_STATUS[cli], stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if done.returncode != 0:
-            raise Refused("%s is not logged in inside the container, so no attempt was started. How "
-                          "credentials reach the container is the repository owner's decision and is "
-                          "not built yet." % cli)
+def read_keys(clis):
+    """{cli: API key}, or Refused before anything was started."""
+    try:
+        return {cli: credentials.read(cli) for cli in sorted(set(clis))}
+    except credentials.Missing as missing:
+        raise Refused("%s. No attempt was started." % missing)
+
+
+def boundary(snapshot):
+    """Docker options every attempt's container gets.
+
+    Both CLIs put the commands they run into a bubblewrap sandbox. Docker's default system
+    call profile refuses the user namespace that needs, and its masked /proc refuses Claude
+    Code's. seccomp.json refuses fewer calls; in exchange the container has no capability
+    and cannot gain one.
+    """
+    return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--security-opt", "seccomp=%s" % (snapshot / "benchmarks" / "stage0" / "seccomp.json"),
+            "--security-opt", "systempaths=unconfined"]
+
+
+# Where check_permissions.py's stand-in for both vendors' APIs listens.
+FAKE_API = "http://127.0.0.1:8089"
+
+
+def network_and_key(cli, stub, api):
+    """(docker options, environment) by which a CLI reaches its model.
+
+    api: the name of the container with the stand-in API, whose network the attempt then
+    shares; that one has no way out.
+    """
+    if stub:
+        return ["--network", "none"], {}
+    options = ["--env", credentials.VARIABLES[cli]]  # the name only; see credentials.py
+    if api is None:
+        return options, {}
+    return options + ["--network", "container:" + api], ({"ANTHROPIC_BASE_URL": FAKE_API} if cli == "claude" else {})
+
+
+def prepare_home(home, cli, api):
+    home.mkdir()
+    if api is not None and cli == "codex":
+        (home / ".codex").mkdir()
+        (home / ".codex" / "config.toml").write_text('openai_base_url = "%s/v1"\n' % FAKE_API, encoding="utf-8")
+
+
+def client_environment(cli, key):
+    """The environment of the docker client: this process's own, and the key when there is one."""
+    return None if key is None else dict(os.environ, **{credentials.VARIABLES[cli]: key})
+
+
+def look_for_key(directory, record, key):
+    """Record which files of the attempt hold the key. judge_model stops the run when there are any."""
+    if key is not None:
+        record["key_found_in"] = credentials.found_in(directory, key)
 
 
 def budget_left(attempts_dir, max_calls):
@@ -336,13 +378,14 @@ def review_mounts(directory, snapshot, stub):
     return mounts
 
 
-def container_command(name, image, directory, snapshot, stub):
+def container_command(name, image, directory, snapshot, stub, cli=None, api=None):
     mounts = review_mounts(directory, snapshot, stub)
     env = {"HOME": "/home/bench", "AGENT_TEAM": TEAM, "TMUX": "", "DEV_TRIO_PM_HOST": PM_HOST,
            "DEV_TRIO_LOG_DIR": "/work/log", "AGENT_TEAM_MODELS_CONFIG": "/work/cfg/models.json"}
-    command = ["docker", "run", "--rm", "--name", name, "--user", "1000:1000"]
+    options, reach = network_and_key(cli, stub, api)
+    env.update(reach)
+    command = ["docker", "run", "--rm", "--name", name, "--user", "1000:1000"] + boundary(snapshot) + options
     if stub:
-        command += ["--network", "none"]
         env.update({"REVIEWER_CLI": "/work/stub/cli", "STAGE0_STUB_BEHAVIOUR": "/work/stub/behaviour.json",
                     "STAGE0_STUB_RECORD": "/work/stub-record"})
     for key in sorted(env):
@@ -351,7 +394,8 @@ def container_command(name, image, directory, snapshot, stub):
         command += ["--volume", "%s:%s%s" % (source, target, mode)]
     command += ["--workdir", "/work/repo", image, "/opt/dev-trio/bin/ask-reviewer.sh", "--summary",
                 "-m", MODEL_ID, "--with-spec", "/work/cfg/task.md"]
-    return command, sorted(env), [target for _, target, _ in mounts]
+    names = sorted(env) if stub else sorted(list(env) + [credentials.VARIABLES[cli]])
+    return command, names, [target for _, target, _ in mounts]
 
 
 def add_stub(directory, behaviour, snapshot):
@@ -394,7 +438,7 @@ def container_removed(name, kill):
         return "asking Docker ended with %s" % type(error).__name__
 
 
-def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
+def observe(command, name, timeout, record, directory, stdin, stdout, stderr, env=None):
     """Run the container and put what happened to it on disk before anything else is done.
 
     However this function is left (the call ended, timed out, was interrupted, or its
@@ -406,7 +450,7 @@ def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
     failure = None
     try:
         try:
-            done = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr, timeout=timeout)
+            done = subprocess.run(command, stdin=stdin, stdout=stdout, stderr=stderr, timeout=timeout, env=env)
             record["process_exit"] = done.returncode
         except subprocess.TimeoutExpired:
             record["timed_out"] = True
@@ -431,9 +475,9 @@ def observe(command, name, timeout, record, directory, stdin, stdout, stderr):
 def judge_model(directory, record, stub):
     """Record whether the attempt's model is confirmed, and stop the run when a person should look.
 
-    Two things stop a run: Docker could not start the container, and, in a run that calls
-    models, an attempt whose model is not the approved one. Going on would spend the schedule
-    on attempts that cannot be counted.
+    Three things stop a run: a file of the attempt holds the API key, Docker could not start
+    the container, and, in a run that calls models, an attempt whose model is not the approved
+    one. Going on would spend the schedule on attempts that cannot be counted.
 
     This is the last step of an attempt: from here on it is on disk in full. An attempt
     that does not stop the run gets its `done` here; one that does gets it from locked(),
@@ -442,6 +486,11 @@ def judge_model(directory, record, stub):
     proof, state = classify.load(directory / "evidence.json")
     record["model_valid"], record["model_reason"] = classify.validity(record, proof, state)
     write_json(directory / "attempt.json", record)
+    if record.get("key_found_in"):
+        raise Stopped("%s: the API key of %s is, or may be, in %d file(s) of the attempt: %s. Revoke the key and "
+                      "publish nothing of this attempt."
+                      % (record["attempt"], record["cli"], len(record["key_found_in"]),
+                         ", ".join(record["key_found_in"][:5])), finished=directory)
     if record["process_exit"] in (125, 126, 127):
         raise Stopped("%s: Docker could not run the container (exit %d), see stderr.txt of the attempt."
                       % (record["attempt"], record["process_exit"]), finished=directory)
@@ -455,8 +504,13 @@ def mark_done(directory):
     (Path(directory) / "done").write_text("%s\n" % now(), encoding="utf-8")
 
 
-def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, stub, behaviour, leak=None):
-    """leak: a file to put beside the task description. Only check_isolation.py's self-test uses it."""
+def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, stub, behaviour, leak=None,
+                key=None, api=None):
+    """key: the API key of the attempt's CLI, None with the stub.
+
+    leak: a file to put beside the task description. Only check_isolation.py's self-test uses it.
+    api: see network_and_key. Only check_permissions.py uses it.
+    """
     (directory / "cfg").mkdir()
     shutil.copy(task_dir / "task.md", directory / "cfg" / "task.md")
     if leak is not None:
@@ -464,18 +518,19 @@ def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, s
     # Only this attempt's reviewer, under a name that tells the container nothing.
     write_json(directory / "cfg" / "models.json", {"models": {MODEL_ID: models["models"][record["reviewer"]]}})
     (directory / "log").mkdir()
-    (directory / "home").mkdir()
+    prepare_home(directory / "home", record["cli"], api)
     if stub:
         add_stub(directory, behaviour, snapshot)
     build_copy(task_dir, directory / "repo")
 
     name = "stage0-" + uuid.uuid4().hex[:12]
-    command, environment, mounts = container_command(name, image, directory, snapshot, stub)
+    command, environment, mounts = container_command(name, image, directory, snapshot, stub, record["cli"], api)
     record.update({"environment": environment, "mounts": mounts, "container": name, "started": now()})
     write_json(directory / "attempt.json", record)
 
     with open(directory / "summary.json", "wb") as out, open(directory / "stderr.txt", "wb") as err:
-        observe(command, name, timeout, record, directory, subprocess.DEVNULL, out, err)
+        observe(command, name, timeout, record, directory, subprocess.DEVNULL, out, err,
+                client_environment(record["cli"], key))
 
     # The log directory was written by the container: no link is followed and only a regular file is read.
     results = evidence.find_files(directory / "log", "*/*.review.json")
@@ -485,6 +540,7 @@ def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, s
         (directory / "review.json").write_bytes(result)
     write_json(directory / "evidence.json",
                evidence.collect("stub" if stub else record["cli"], directory / "home"))
+    look_for_key(directory, record, key)
     record["collected"] = now()
     write_json(directory / "attempt.json", record)
     judge_model(directory, record, stub)
@@ -613,8 +669,7 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
         "attempts": [{"attempt": "a%03d" % order, "task": task_dir.name, "reviewer": reviewer}
                      for order, (task_dir, _, reviewer) in enumerate(planned, start=1)]},
         "the review schedule or its settings")
-    if not stub:
-        require_login(resolved, REVIEWERS.values())
+    keys = {} if stub else read_keys(REVIEWERS.values())
 
     attempts_dir = run_dir / "attempts"
     launched = 0
@@ -636,7 +691,8 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
                   "process_exit": None, "timed_out": False}
         write_json(directory / "attempt.json", record)
         behaviour = behaviours[(order - 1) % len(behaviours)] if stub else None
-        run_attempt(directory, record, task_dir, models, resolved, args.timeout, snapshot, stub, behaviour)
+        run_attempt(directory, record, task_dir, models, resolved, args.timeout, snapshot, stub, behaviour,
+                    key=keys.get(cli))
         launched += 1
         print("%s %s %s: exit %s%s" % (attempt, reviewer, task_dir.name, record["process_exit"],
                                         ", timed out" if record["timed_out"] else ""))

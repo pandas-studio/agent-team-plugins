@@ -20,6 +20,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import classify  # noqa: E402
+import credentials  # noqa: E402
 import run_reviews  # noqa: E402
 import withheld  # noqa: E402
 
@@ -325,22 +326,28 @@ class Refusals(unittest.TestCase):
 
     @unittest.skipUnless(cli_image_ready() and not withheld.verify(),
                          "needs the image stage0-attempt:cli and the withheld task files")
-    def test_a_cli_that_is_not_logged_in_stops_both_runners(self):
+    def test_a_missing_key_stops_both_runners(self):
         import run_authors
+
+        def no_item(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 44, stdout=b"")
+
         for cli in ("codex", "claude"):
-            with self.assertRaises(run_reviews.Refused) as caught:
-                run_reviews.require_login("stage0-attempt:cli", [cli])
-            self.assertIn(cli + " is not logged in", str(caught.exception))
+            with self.assertRaises(run_reviews.Refused) as caught, \
+                    mock.patch.object(credentials.subprocess, "run", side_effect=no_item):
+                run_reviews.read_keys([cli])
+            self.assertIn("no item stage0-benchmark-" + cli, str(caught.exception))
         head, _ = run_reviews.checkout_state()
         for runner in (run_reviews, run_authors):
             with tempfile.TemporaryDirectory() as tmp:
                 run_dir = Path(tmp) / "run"
                 said = io.StringIO()
                 with mock.patch.object(run_reviews, "checkout_state", return_value=(head, False)), \
+                        mock.patch.object(credentials, "read", side_effect=credentials.Missing("no key here")), \
                         contextlib.redirect_stderr(said):
                     status = runner.main([str(run_dir)] + self.COMMON + ["--max-calls", "1"])
                 self.assertEqual(status, 2, runner.__name__)
-                self.assertIn("is not logged in inside the container", said.getvalue(), runner.__name__)
+                self.assertIn("no key here. No attempt was started", said.getvalue(), runner.__name__)
                 self.assertEqual(list((run_dir / "attempts").iterdir()), [], runner.__name__)
 
     def test_what_stops_a_run(self):
@@ -580,7 +587,7 @@ class Refusals(unittest.TestCase):
                 arguments = [str(run_dir)] + self.COMMON + ["--stub", str(stub)]
                 given = []
 
-                def failing(directory, record, task_dir, *rest):
+                def failing(directory, record, task_dir, *rest, **key):
                     given.append([value for value in rest if isinstance(value, str)])
                     raise TypeError("unhashable type: 'list'")
                 with mock.patch.object(runner, "run_attempt", failing):

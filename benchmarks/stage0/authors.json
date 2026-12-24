@@ -2,11 +2,38 @@
   "authors": {
     "bench-codex": {
       "command": "codex",
-      "args": ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "features.memories=false", "-m", "@CODEX_MODEL@", "-"]
+      "args": [
+        "exec",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "workspace-write",
+        "-c",
+        "features.memories=false",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "shell_environment_policy.exclude=[\"CODEX_API_KEY\"]",
+        "-m",
+        "@CODEX_MODEL@",
+        "-"
+      ]
     },
     "bench-claude": {
       "command": "claude",
-      "args": ["-p", "--permission-mode", "acceptEdits", "--model", "@CLAUDE_MODEL@"]
+      "args": [
+        "-p",
+        "--permission-mode",
+        "acceptEdits",
+        "--strict-mcp-config",
+        "--tools",
+        "Bash,Read,Edit,Write",
+        "--allowedTools",
+        "Bash",
+        "--settings",
+        "{\"permissions\": {\"deny\": [\"Read(//proc/**)\"]}, \"sandbox\": {\"enabled\": true, \"failIfUnavailable\": true, \"autoAllowBashIfSandboxed\": true, \"allowUnsandboxedCommands\": false, \"network\": {\"allowedDomains\": [], \"strictAllowlist\": true}, \"credentials\": {\"envVars\": [{\"name\": \"ANTHROPIC_API_KEY\", \"mode\": \"deny\"}]}}}",
+        "--model",
+        "@CLAUDE_MODEL@"
+      ]
     }
   }
 }
