@@ -187,9 +187,11 @@ class BystanderRepositoryTests(unittest.TestCase):
                  if not name.startswith("GIT_") and name != "BASH_ENV"}
         clean.update(ISOLATED)
         repo = self.root / "bystander"
+        # The seed commit must not leave a detached maintenance process changing
+        # the bystander's .git directory while we compare its snapshots (#499).
         for args in (["init", "-q", str(repo)],
                      ["-C", str(repo), "-c", "user.name=Original", "-c", "user.email=original@example.com",
-                      "commit", "-q", "--allow-empty", "-m", "original"]):
+                      "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "original"]):
             subprocess.run(["git", *args], check=True, capture_output=True, env=clean)
         self.git_dir = repo / ".git"
         # `git config` writes to the file GIT_CONFIG names, whatever GIT_DIR says.
@@ -209,6 +211,13 @@ class BystanderRepositoryTests(unittest.TestCase):
                          f"the bystander repository changed\n{result.stdout}{result.stderr}")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
+
+    def test_a_new_maintenance_lock_is_still_a_change(self):
+        lock = self.git_dir / "objects" / "maintenance.lock"
+        with self.assertRaisesRegex(AssertionError, r"maintenance\.lock"):
+            self.run_beside([sys.executable, "-c",
+                             "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+                             str(lock)])
 
     @unittest.skipUnless(shutil.which("jq"), "the fixtures need jq")
     def test_python_fixtures_leave_it_alone(self):
@@ -500,6 +509,33 @@ class DoctorGitIsolationTests(unittest.TestCase):
                         reported_dirs, failed_dirs,
                         f"{name}: expected failure lines for {failed_dirs}, got {reported_dirs}\n{result.stdout}",
                     )
+
+
+class BystanderRepositorySetupTests(unittest.TestCase):
+    def test_seed_commit_does_not_launch_automatic_maintenance(self):
+        # Inspect the real git commit rather than trying to catch a transient lock
+        # with a timed filesystem scan. Trace only this fixture's commit.
+        with tempfile.TemporaryDirectory(prefix="git maintenance trace ") as temporary:
+            trace = Path(temporary) / "trace.jsonl"
+            real_run = subprocess.run
+
+            def traced_run(argv, **kwargs):
+                if argv[0] == "git" and "commit" in argv:
+                    kwargs["env"] = dict(kwargs["env"], GIT_TRACE2_EVENT=str(trace))
+                return real_run(argv, **kwargs)
+
+            case = BystanderRepositoryTests()
+            self.addCleanup(case.doCleanups)
+            with mock.patch.object(subprocess, "run", side_effect=traced_run):
+                case.setUp()
+
+            events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(any(event.get("event") == "start" and
+                                "commit" in event.get("argv", []) for event in events))
+            self.assertEqual([event.get("argv") for event in events
+                              if event.get("event") == "child_start"
+                              and "maintenance" in event.get("argv", [])
+                              and "--auto" in event.get("argv", [])], [])
 
 
 if __name__ == "__main__":
