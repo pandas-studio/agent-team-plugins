@@ -53,6 +53,10 @@ class Write(unittest.TestCase):
              "stray.py is not a withheld part of a task"),
             ("a file outside the withheld parts", lambda: self.files(["t01-x/candidate/a.py"]),
              "t01-x/candidate/a.py is not a withheld part of a task"),
+            ("a file below meta.json", lambda: self.files(["t01-x/meta.json/extra.py"]),
+             "t01-x/meta.json/extra.py is not a withheld part of a task"),
+            ("a file where the hidden tests' directory belongs", lambda: self.files(["t01-x/hidden_tests"]),
+             "t01-x/hidden_tests is not a withheld part of a task"),
         ]
         for name, make, reason in rows:
             with self.subTest(name):
@@ -72,6 +76,8 @@ class Write(unittest.TestCase):
         self.assertEqual(sorted(withheld.manifest(self.manifest)),
                          ["t01-x/hidden_tests/test_a.py", "t01-x/meta.json", "t02-y/reference/a.py"])
         self.assertEqual(withheld.verify(held, self.manifest), [])
+        self.assertEqual([path.name for path in self.root.iterdir() if path.is_file()], ["withheld.sha256"])
+        self.assertEqual(self.manifest.stat().st_mode & 0o777, 0o644)
 
 
 if __name__ == "__main__":

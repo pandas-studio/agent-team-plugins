@@ -87,6 +87,18 @@ class Codex(Home):
         self.assertIsNone(got["model_observed"])
         self.assertIsNone(got["usage"])
 
+    @unittest.skipIf(os.geteuid() == 0, "root can list any directory")
+    def test_a_directory_that_cannot_be_listed(self):
+        day = self.home / ".codex" / "sessions" / "2026" / "12" / "24"
+        write_lines(day / "rollout-a.jsonl", codex_session())
+        other = self.home / ".codex" / "sessions" / "2026" / "12" / "25"
+        write_lines(other / "rollout-b.jsonl", codex_session(model="model-small"))
+        other.chmod(0)
+        self.addCleanup(other.chmod, 0o755)
+        got = evidence.collect("codex", self.home)
+        self.assertIsNone(got["model_observed"])
+        self.assertIn("could not be read", got["source"])
+
     def test_broken_lines_are_skipped(self):
         path = self.rollout()
         write_lines(path, codex_session())
@@ -181,6 +193,25 @@ class Claude(Home):
         os.symlink(str(self.home / "elsewhere.jsonl"), str(self.subagent()))
         got = evidence.collect("claude", self.home)
         self.assertIsNone(got["model_observed"])
+        self.assertEqual(got["details"]["transcripts_without_a_model"], 1)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can list any directory")
+    def test_a_directory_that_cannot_be_listed(self):
+        write_lines(self.transcript(), [claude_line("m1", input_tokens=1)])
+        hidden = self.subagent().parent
+        hidden.mkdir(parents=True)
+        write_lines(self.subagent(), [claude_line("s1", model="model-small", input_tokens=1)])
+        hidden.chmod(0)
+        self.addCleanup(hidden.chmod, 0o755)
+        got = evidence.collect("claude", self.home)
+        self.assertIsNone(got["model_observed"])
+        self.assertIn("could not be read", got["source"])
+
+    def test_an_empty_model_name_is_not_a_model(self):
+        write_lines(self.transcript(), [claude_line("m1", model="", input_tokens=1), claude_line("m2", model="  ")])
+        got = evidence.collect("claude", self.home)
+        self.assertIsNone(got["model_observed"])
+        self.assertEqual(got["models"], [])
         self.assertEqual(got["details"]["transcripts_without_a_model"], 1)
 
     def test_a_message_id_that_is_not_text(self):

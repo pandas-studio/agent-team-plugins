@@ -52,11 +52,19 @@ def read_regular(path, largest=LARGEST):
         os.close(descriptor)
 
 
-def find_files(root, pattern):
-    """Paths under root whose parts match pattern part by part; no link is followed on the way."""
+def find_files(root, pattern, unreadable=None):
+    """Paths under root whose parts match pattern part by part; no link is followed on the way.
+
+    unreadable: a list that gets the path of every directory that could not be listed. A
+    caller that must know it saw everything passes one.
+    """
     wanted = pattern.split("/")
     found = []
-    for directory, names, files in os.walk(str(root), followlinks=False):
+
+    def failed(error):
+        if unreadable is not None:
+            unreadable.append(str(getattr(error, "filename", None) or root))
+    for directory, names, files in os.walk(str(root), onerror=failed, followlinks=False):
         names[:] = [name for name in names if not os.path.islink(os.path.join(directory, name))]
         relative = Path(directory).relative_to(root).parts
         if len(relative) >= len(wanted):
@@ -83,6 +91,10 @@ def _lines(path):
             yield value
 
 
+def _hidden(unreadable):
+    return "%d directories under the home could not be read" % len(unreadable)
+
+
 def _result(models, usage, details, source, sessions=1, complete=True):
     """The model counts as observed only when one session names exactly one, in every record of it."""
     models = sorted(models)
@@ -93,7 +105,10 @@ def _result(models, usage, details, source, sessions=1, complete=True):
 
 def collect_codex(home):
     """Codex writes one rollout file per session under .codex/sessions."""
-    files = find_files(home, ".codex/sessions/*/*/*/rollout-*.jsonl")
+    unreadable = []
+    files = find_files(home, ".codex/sessions/*/*/*/rollout-*.jsonl", unreadable)
+    if unreadable:
+        return _result([], None, {}, _hidden(unreadable), complete=False)
     if not files:
         return _result([], None, {}, "no rollout file under .codex/sessions")
     models, details, usage = set(), {"sessions": len(files)}, None
@@ -103,7 +118,7 @@ def collect_codex(home):
             if not isinstance(payload, dict):
                 continue
             if record.get("type") == "turn_context":
-                if isinstance(payload.get("model"), str):
+                if isinstance(payload.get("model"), str) and payload["model"].strip():
                     models.add(payload["model"])
                 for key in ("sandbox_policy", "approval_policy", "effort"):
                     if key in payload:
@@ -128,8 +143,12 @@ def collect_claude(home):
     model, so the attempt then has no observed model either. The value "<synthetic>" marks
     a message the CLI made up itself and is not a model.
     """
-    files = find_files(home, ".claude/projects/*/*.jsonl")
-    subagents = find_files(home, ".claude/projects/*/*/subagents/*.jsonl")
+    unreadable = []
+    files = find_files(home, ".claude/projects/*/*.jsonl", unreadable)
+    subagents = find_files(home, ".claude/projects/*/*/subagents/*.jsonl", unreadable)
+    if unreadable:
+        # A directory that cannot be listed may hold a transcript of another model.
+        return _result([], None, {}, _hidden(unreadable), complete=False)
     if not files:
         return _result([], None, {}, "no transcript under .claude/projects")
     models, details, per_message = set(), {"sessions": len(files), "subagent_transcripts": len(subagents)}, {}
@@ -140,7 +159,8 @@ def collect_claude(home):
             message = record.get("message")
             if record.get("type") != "assistant" or not isinstance(message, dict):
                 continue
-            if isinstance(message.get("model"), str) and message["model"] != "<synthetic>":
+            if isinstance(message.get("model"), str) and message["model"].strip() \
+                    and message["model"] != "<synthetic>":
                 named.add(message["model"])
             if "version" in record:
                 details["cli_version"] = record["version"]

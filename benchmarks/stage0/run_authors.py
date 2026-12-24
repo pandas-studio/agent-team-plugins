@@ -165,7 +165,7 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
     authors = run_reviews.render("authors.json", args.codex_model, args.claude_model, bench)["authors"]
     approved = {"bench-codex": args.codex_model, "bench-claude": args.claude_model}
     clis = sorted(set(definition["command"] for definition in authors.values()))
-    resolved = run_reviews.image_id(image)
+    resolved = run_reviews.run_image(run_dir, image)
     versions = {} if stub else {cli: run_reviews.cli_version(resolved, cli) for cli in clis}
     planned = schedule(bench / "tasks", authors, args.seed)
     run_reviews.keep_or_compare(run_dir / "authors.json", {

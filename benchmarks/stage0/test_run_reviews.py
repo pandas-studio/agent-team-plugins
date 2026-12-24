@@ -370,7 +370,8 @@ class Refusals(unittest.TestCase):
                     self.assertIn(reason, str(caught.exception), name)
                 kept = json.loads((directory / "attempt.json").read_text(encoding="utf-8"))
                 self.assertIs(kept["model_valid"], proof == {"model_observed": "m"}, name)
-                self.assertTrue((directory / "done").is_file(), name)
+                # an attempt that stops the run gets its `done` from locked(), after the reason
+                self.assertEqual((directory / "done").is_file(), reason is None, name)
 
     def test_an_attempt_without_done_starts_nothing_in_either_runner(self):
         import run_authors
@@ -381,6 +382,7 @@ class Refusals(unittest.TestCase):
                     (run_dir / "attempts" / name).mkdir(parents=True)
                     if finished:
                         (run_dir / "attempts" / name / "done").write_text("", encoding="utf-8")
+                (run_dir / "attempts" / ".DS_Store").write_text("", encoding="utf-8")
                 stub = Path(tmp) / "stub.json"
                 stub.write_text("[{}]", encoding="utf-8")
                 said = io.StringIO()
@@ -389,6 +391,29 @@ class Refusals(unittest.TestCase):
                 self.assertEqual(status, 2, runner.__name__)
                 self.assertIn("2 attempt(s) the runner did not finish: a002, w001.", said.getvalue(), runner.__name__)
                 self.assertEqual(sorted(path.name for path in run_dir.iterdir()), ["attempts", "lock"], runner.__name__)
+
+    def test_one_image_id_for_both_runners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            with mock.patch.object(run_reviews, "image_id", return_value="sha256:aaa"):
+                self.assertEqual(run_reviews.run_image(run_dir, "stage0-attempt:base"), "sha256:aaa")
+                self.assertEqual(run_reviews.run_image(run_dir, "stage0-attempt:base"), "sha256:aaa")
+                with self.assertRaises(run_reviews.Refused) as caught:
+                    run_reviews.run_image(run_dir, "stage0-attempt:other")
+                self.assertIn("the image or its id", str(caught.exception))
+            # the tag was moved between the review runner and the author runner
+            with mock.patch.object(run_reviews, "image_id", return_value="sha256:bbb"):
+                with self.assertRaises(run_reviews.Refused) as caught:
+                    run_reviews.run_image(run_dir, "stage0-attempt:base")
+                self.assertIn("image_id", str(caught.exception))
+
+    def test_both_runners_take_the_image_from_run_dir(self):
+        import inspect
+        import run_authors
+        for runner in (run_reviews, run_authors):
+            source = inspect.getsource(runner.run_locked)
+            self.assertIn("run_image(run_dir, image)", source, runner.__name__)
+            self.assertNotIn("image_id(image)", source, runner.__name__)
 
     def test_a_container_is_confirmed_gone_after_every_call(self):
         # how the docker client ended, what `docker ps` then lists, is the container killed, does the run stop
@@ -405,7 +430,7 @@ class Refusals(unittest.TestCase):
             calls = []
 
             def fake(command, **options):
-                calls.append(command[:2])
+                calls.append(command)
                 if command[:2] == ["docker", "run"]:
                     if exit_status is None:
                         raise subprocess.TimeoutExpired(command, 1)
@@ -424,8 +449,10 @@ class Refusals(unittest.TestCase):
                         run_reviews.observe(*arguments)
                     self.assertIn("could not be confirmed gone", str(caught.exception), name)
                     self.assertIn(reason, str(caught.exception), name)
-                self.assertEqual(["docker", "kill"] in calls, killed, name)
-                self.assertIn(["docker", "ps"], calls, name)
+                asked = ["docker", "ps", "--all", "--quiet", "--filter", "name=^/stage0-x$"]
+                wanted = [["docker", "run", "x"]] + ([["docker", "kill", "stage0-x"]] if killed else [])
+                self.assertEqual(calls[:len(wanted)], wanted, name)
+                self.assertEqual(calls[len(wanted):], [asked] * (20 if reason else 1), name)
                 kept = json.loads((Path(tmp) / "attempt.json").read_text(encoding="utf-8"))
                 self.assertEqual((kept["process_exit"], kept["timed_out"]), (exit_status, exit_status is None), name)
 
@@ -447,11 +474,14 @@ class Refusals(unittest.TestCase):
                 with mock.patch.object(runner, "run_attempt", failing):
                     with self.assertRaises(TypeError):
                         runner.main(arguments)
-                self.assertTrue(any(value.startswith("sha256:") for value in given[0]), runner.__name__)
+                resolved = run_reviews.image_id("stage0-attempt:base")
+                self.assertIn(resolved, given[0], runner.__name__)
                 self.assertNotIn("stage0-attempt:base", given[0], runner.__name__)
                 self.assertFalse((run_dir / "stopped").exists(), runner.__name__)
                 kept = json.loads((run_dir / "attempts" / first / "attempt.json").read_text(encoding="utf-8"))
-                self.assertTrue(kept["image_id"].startswith("sha256:"), runner.__name__)
+                self.assertEqual(kept["image_id"], resolved, runner.__name__)
+                self.assertEqual(json.loads((run_dir / "image.json").read_text(encoding="utf-8")),
+                                 {"image": "stage0-attempt:base", "image_id": resolved}, runner.__name__)
                 said = io.StringIO()
                 with contextlib.redirect_stderr(said):
                     self.assertEqual(runner.main(arguments), 2, runner.__name__)
@@ -488,6 +518,20 @@ class Refusals(unittest.TestCase):
                 run_reviews.locked(run_dir, run_reviews.lock_run(run_dir), body)
             self.assertEqual((run_dir / "stopped").read_text(encoding="utf-8"), "a003 cannot be counted.\n")
             run_reviews.lock_run(run_dir).close()
+
+            # the reason first, then the attempt's `done`: with the directory gone the second
+            # write fails, and the reason must be there all the same
+            for finished, marked in ((run_dir / "a004", True), (run_dir / "missing", False)):
+                (run_dir / "stopped").unlink()
+                (run_dir / "a004").mkdir(exist_ok=True)
+
+                def stopping():
+                    raise run_reviews.Stopped("a004 cannot be counted.", finished=finished)
+                with self.assertRaises(run_reviews.Stopped if marked else FileNotFoundError):
+                    run_reviews.locked(run_dir, run_reviews.lock_run(run_dir), stopping)
+                self.assertEqual((run_dir / "stopped").read_text(encoding="utf-8"), "a004 cannot be counted.\n")
+                self.assertEqual((finished / "done").is_file(), marked)
+                run_reviews.lock_run(run_dir).close()
 
             def refused():
                 raise run_reviews.Refused("not a stop")

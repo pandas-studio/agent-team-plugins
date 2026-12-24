@@ -21,6 +21,7 @@ import hashlib
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -62,11 +63,12 @@ def verify(directory=DEFAULT, path=MANIFEST):
 
 
 def misplaced(names):
-    """A line for each name that is not <task>/<one of PARTS>[/...]."""
+    """A line for each name that is not <task>/meta.json or a file below <task>/hidden_tests or <task>/reference."""
     problems = []
     for name in sorted(names):
         parts = name.split("/")
-        if len(parts) < 2 or parts[1] not in PARTS or ".." in parts:
+        # <task>/meta.json is a file; the other two parts are directories with files in them.
+        if ".." in parts or not (parts[1:] == [PARTS[0]] or (len(parts) >= 3 and parts[1] in PARTS[1:])):
             problems.append("%s is not a withheld part of a task" % name)
     return problems
 
@@ -108,9 +110,16 @@ def main(argv=None):
                 print(problem, file=sys.stderr)
             print("%s was left as it is" % MANIFEST.name, file=sys.stderr)
             return 1
-        temporary = MANIFEST.with_name(MANIFEST.name + ".tmp")
-        temporary.write_text("".join("%s  %s\n" % (found[name], name) for name in sorted(found)), encoding="utf-8")
-        os.replace(str(temporary), str(MANIFEST))
+        descriptor, temporary = tempfile.mkstemp(prefix=MANIFEST.name + ".", dir=str(MANIFEST.parent))
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write("".join("%s  %s\n" % (found[name], name) for name in sorted(found)))
+            os.chmod(temporary, 0o644)
+            os.replace(temporary, str(MANIFEST))
+        except BaseException:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+            raise
         print("%d files listed in %s" % (len(found), MANIFEST.name))
         return 0
     problems = verify(directory)

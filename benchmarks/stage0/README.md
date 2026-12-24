@@ -50,9 +50,7 @@ python3 benchmarks/stage0/withheld.py check          # 63 files, all as listed
 python3 benchmarks/stage0/validate_tasks.py          # 21 of 21 tasks accepted
 python3 benchmarks/stage0/check_isolation.py         # isolation check: passed
 python3 benchmarks/stage0/check_isolation.py --self-test
-python3 -m unittest benchmarks/stage0/test_classify.py benchmarks/stage0/test_evidence.py \
-  benchmarks/stage0/test_make_sheet.py benchmarks/stage0/test_validate_tasks.py \
-  benchmarks/stage0/test_run_reviews.py benchmarks/stage0/test_run_authors.py
+python3 -m unittest benchmarks/stage0/test_*.py
 ```
 
 `scripts/check.sh` does not find these tests. The tests that need Docker are
@@ -88,16 +86,17 @@ failure. The runner puts the file `done` into the directory once everything
 about the attempt is on disk. A directory without it is an attempt the runner
 did not get to the end of, because of an error, a signal or a power cut, and
 both runners refuse to start in that `RUN_DIR` until a person has looked into
-it and put an empty `done` there.
+it and put an empty `done` there. An attempt that stops the run gets its
+`done` only after `RUN_DIR/stopped` is written.
 
 A run stops, and `RUN_DIR/stopped` says why, when Docker could not start a
 container, when Docker does not confirm after a call that the container is
 gone (asked after every call, and after a `docker kill` when the call timed
 out or its client was killed), and, in a run that calls models, at the first attempt whose model is not confirmed
 to be the approved one. Nothing starts in that `RUN_DIR` until the file is
-removed. An attempt runs the image by the id read at the start of the
-invocation, so a tag that is moved meanwhile changes nothing, and a later
-invocation that finds another id is refused. Start a run that calls models with `--limit 1` and read that
+removed. An attempt runs the image by its id, which `RUN_DIR/image.json` keeps from the
+first invocation of either runner, so a tag that is moved meanwhile changes
+nothing, and an invocation of either runner that finds another id is refused. Start a run that calls models with `--limit 1` and read that
 attempt's `attempt.json` and `evidence.json` before going on.
 
 ## Limits
@@ -130,8 +129,9 @@ attempt's `attempt.json` and `evidence.json` before going on.
 - An attempt whose records name no model or more than one, or hold more than
   one session, cannot be counted. A Claude Code subagent that ran another
   model makes it more than one, and a session or subagent transcript that
-  cannot be read or names no model makes the attempt one without a model:
-  such a transcript could hide another model.
+  cannot be read or names no model, or a directory of the home that cannot be
+  listed, makes the attempt one without a model: either could hide another
+  model.
 - An author's call that exits with an error or times out is `no-solution`
   whatever it left in the module. The hidden tests run on Python 3.13 and the
   attempt containers hold Python 3.11.

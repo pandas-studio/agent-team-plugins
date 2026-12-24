@@ -98,7 +98,16 @@ class Refused(Exception):
 
 
 class Stopped(Refused):
-    """Something about an attempt needs a person. RUN_DIR/stopped keeps the reason until it is removed."""
+    """Something about an attempt needs a person. RUN_DIR/stopped keeps the reason until it is removed.
+
+    finished: the directory of the attempt when everything about it is on disk. It gets its
+    `done` only after the reason is written, so no interruption can leave a finished-looking
+    attempt without the stop it caused.
+    """
+
+    def __init__(self, reason, finished=None):
+        super().__init__(reason)
+        self.finished = finished
 
 
 def now():
@@ -396,18 +405,24 @@ def judge_model(directory, record, stub):
     models, an attempt whose model is not the approved one. Going on would spend the schedule
     on attempts that cannot be counted.
 
-    This is the last step of an attempt, so it puts `done` into the directory: from here on
-    the attempt is on disk in full, also when it stops the run.
+    This is the last step of an attempt: from here on it is on disk in full. An attempt
+    that does not stop the run gets its `done` here; one that does gets it from locked(),
+    after the reason is written.
     """
     proof, state = classify.load(directory / "evidence.json")
     record["model_valid"], record["model_reason"] = classify.validity(record, proof, state)
     write_json(directory / "attempt.json", record)
-    (directory / "done").write_text("%s\n" % now(), encoding="utf-8")
     if record["process_exit"] in (125, 126, 127):
         raise Stopped("%s: Docker could not run the container (exit %d), see stderr.txt of the attempt."
-                      % (record["attempt"], record["process_exit"]))
+                      % (record["attempt"], record["process_exit"]), finished=directory)
     if not stub and not record["model_valid"]:
-        raise Stopped("%s cannot be counted: %s." % (record["attempt"], record["model_reason"]))
+        raise Stopped("%s cannot be counted: %s." % (record["attempt"], record["model_reason"]),
+                      finished=directory)
+    mark_done(directory)
+
+
+def mark_done(directory):
+    (Path(directory) / "done").write_text("%s\n" % now(), encoding="utf-8")
 
 
 def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, stub, behaviour, leak=None):
@@ -445,6 +460,17 @@ def run_attempt(directory, record, task_dir, models, image, timeout, snapshot, s
     judge_model(directory, record, stub)
 
 
+def run_image(run_dir, image):
+    """The id of image, which RUN_DIR keeps from the first invocation of either runner.
+
+    A tag can be moved during a run. Reviews and authors run the image by this id, and an
+    invocation that finds another id, or is given another image, is refused.
+    """
+    resolved = image_id(image)
+    keep_or_compare(run_dir / "image.json", {"image": image, "image_id": resolved}, "the image or its id")
+    return resolved
+
+
 def image_id(image):
     done = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -475,7 +501,8 @@ def unfinished_attempts(run_dir):
     attempts = run_dir / "attempts"
     if not attempts.is_dir():
         return []
-    return sorted(path.name for path in attempts.iterdir() if not (path / "done").is_file())
+    return sorted(path.name for path in attempts.iterdir()
+                  if path.is_dir() and not path.is_symlink() and not (path / "done").is_file())
 
 
 def start(args):
@@ -529,6 +556,8 @@ def locked(run_dir, lock, body):
         return body()
     except Stopped as stopped:
         (run_dir / "stopped").write_text("%s\n" % stopped, encoding="utf-8")
+        if stopped.finished is not None:
+            mark_done(stopped.finished)
         raise
     finally:
         lock.close()
@@ -543,8 +572,7 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
     bench = snapshot / "benchmarks" / "stage0"
     models = render_models(args.codex_model, args.claude_model, bench)
     approved = {"bench-codex": args.codex_model, "bench-claude": args.claude_model}
-    # A tag can be moved during a run. Everything below runs the image by the id read here.
-    resolved = image_id(image)
+    resolved = run_image(run_dir, image)
     versions = {} if stub else {cli: cli_version(resolved, cli) for cli in REVIEWERS.values()}
     planned = schedule(bench / "tasks", args.seed)
     keep_or_compare(run_dir / "reviews.json", {
