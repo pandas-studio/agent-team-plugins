@@ -32,6 +32,8 @@ DOCTORS = (
     ("ralph-trio", ROOT / "ralph-trio" / "bin" / "ralph-trio-doctor.sh", 2),
     ("spec-trio", ROOT / "spec-trio" / "bin" / "spec-trio-doctor.sh", 1),
 )
+# The scripts a plugin installs, or runs from an installed plugin, cannot source UNSET_SH.
+UNSET_COPIES = (ROOT / "spec-trio" / "tests" / "smoke-pr5.sh", *(script for _, script, _ in DOCTORS))
 
 GIT_SHIM_HELPER = r"""
 import json
@@ -230,9 +232,29 @@ class BystanderRepositoryTests(unittest.TestCase):
             "_", str(ROOT / "tests" / "smoke-hardening" / "lib.sh")])
         self.assertEqual(result.stdout, "1\n")
 
+    @unittest.skipUnless(shutil.which("jq"), "doctors need jq")
+    def test_doctor_fixtures_leave_it_alone(self):
+        home = self.root / "home"
+        home.mkdir()
+        # The siblings come from this checkout, so no real claude lists plugins,
+        # and the developer's model config is not read.
+        self.env.update(HOME=str(home), DEV_TRIO_BIN=str(ROOT / "dev-trio" / "bin"),
+                        DEBATE_CONDUCTOR_BIN=str(ROOT / "debate-conductor" / "bin"),
+                        AGENT_TEAM_MODELS_CONFIG=str(self.root / "absent.json"))
+        # Each line comes from a smoke that runs after a fixture commit; a doctor
+        # that skipped its smokes would leave the repository alone too.
+        ran = {
+            "ralph-trio": "pre-coding research grafted into the first coder prompt",
+            "spec-trio": "P3: Review and Review2 both got the commit range from the iter base",
+        }
+        for name, script, _ in DOCTORS:
+            with self.subTest(doctor=name):
+                result = self.run_beside(["bash", str(script)])
+                self.assertIn(ran[name], result.stdout)
+
 
 class ShellUnsetTests(unittest.TestCase):
-    """The shell smokes unset git's repository variables by name (#477)."""
+    """The shell smokes and the doctors unset git's repository variables by name (#477, #482)."""
 
     def statement(self):
         lines = UNSET_SH.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -249,12 +271,13 @@ class ShellUnsetTests(unittest.TestCase):
             env=dict(env, **dict.fromkeys(listed, "inherited")), capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(set(listed) & json.loads(result.stdout).keys()), [],
-                         f"add these to {UNSET_SH.name} and smoke-pr5.sh")
+                         f"add these to {UNSET_SH.name} and its copies in UNSET_COPIES")
 
-    def test_plugin_smoke_carries_the_same_statement(self):
-        smoke = ROOT / "spec-trio" / "tests" / "smoke-pr5.sh"
+    def test_plugin_scripts_carry_the_same_statement(self):
         self.assertTrue(self.statement().startswith("unset GIT_"))
-        self.assertIn("\n" + self.statement(), smoke.read_text(encoding="utf-8"))
+        for script in UNSET_COPIES:
+            with self.subTest(script=script.name):
+                self.assertIn("\n" + self.statement(), script.read_text(encoding="utf-8"))
 
     def test_a_variable_that_cannot_be_unset_stops_the_script(self):
         # Without errexit, so that only the statement's own exit can stop it.
