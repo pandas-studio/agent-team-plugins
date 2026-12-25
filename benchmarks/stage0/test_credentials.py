@@ -55,6 +55,7 @@ class Read(unittest.TestCase):
 
     def test_a_key_is_stored_through_stdin_and_read_back(self):
         long = "sk-proj-" + "a1B2c3D4e5" * 16
+        delete = ["security", "delete-generic-password", "-a", "stage0", "-s", "stage0-benchmark-codex"]
         for kept, status in ((long, 0), (long[:128], 2)):
             calls = []
 
@@ -67,6 +68,40 @@ class Read(unittest.TestCase):
                 self.assertEqual(credentials.main(["store", "codex"]), status)
             self.assertEqual(calls[0], (["security", "-i"], "add-generic-password -U -a stage0 -s stage0-benchmark-codex -w %s\n" % long))
             self.assertNotIn(long[:20], said.getvalue() + " ".join(" ".join(command) for command, _ in calls))
+            # what was not confirmed must not wait there for a runner
+            self.assertEqual([command for command, _ in calls[2:]], [delete] if status else [])
+
+    def test_a_write_that_fails_leaves_no_item_or_says_so(self):
+        gone, left = "there is no item stage0-benchmark-codex now", "delete it by hand"
+        for write in (1, OSError("x"), subprocess.TimeoutExpired("security", 1), KeyboardInterrupt()):
+            for deletion, words in ((0, gone), (44, gone), (1, left), (OSError("x"), left)):
+                outcomes = [write, deletion]
+
+                def security(command, **options):
+                    outcome = outcomes.pop(0)
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+                    return subprocess.CompletedProcess(command, outcome, stdout=b"")
+                with mock.patch.object(credentials.subprocess, "run", security), \
+                        mock.patch.object(credentials.getpass, "getpass", return_value=KEY), \
+                        contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(credentials.main(["store", "codex"]), 2, (write, deletion))
+                self.assertIn(words, said.getvalue(), (write, deletion))
+                self.assertNotIn(KEY, said.getvalue(), (write, deletion))
+                self.assertEqual(outcomes, [], (write, deletion))
+
+    def test_a_prompt_that_would_show_the_key_or_is_left_stores_nothing(self):
+        def shows(prompt):
+            credentials.warnings.warn("Can not control echo on the terminal.", credentials.getpass.GetPassWarning)
+            self.fail("the key was asked for all the same")
+        for prompt, words in ((shows, "would show the key"), (EOFError(), "no key was typed"),
+                              (KeyboardInterrupt(), "no key was typed")):
+            with mock.patch.object(credentials.subprocess, "run") as run, \
+                    mock.patch.object(credentials.getpass, "getpass", side_effect=prompt), \
+                    contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(credentials.main(["store", "codex"]), 2, words)
+            self.assertIn(words, said.getvalue())
+            run.assert_not_called()
 
     def test_what_is_no_key_is_not_stored(self):
         for typed in ("", "short", "sk-ant-" + KEY, KEY + " x", KEY + "\nfind-generic-password"):
@@ -167,6 +202,15 @@ class Containers(unittest.TestCase):
         codex = run_reviews.render_models("m-codex", "m-claude")["models"]["bench-codex"]
         self.assertEqual(codex["final_args"], codex["args"][:-1] + ["--output-last-message", "{final}", "-"])
 
+    def test_every_call_asks_for_the_same_effort(self):
+        def pairs(arguments):
+            return list(zip(arguments, arguments[1:]))
+        reviewers = run_reviews.render_models("m-codex", "m-claude")["models"]
+        authors = run_reviews.render("authors.json", "m-codex", "m-claude")["authors"]
+        for role, definitions in (("review", reviewers), ("author", authors)):
+            self.assertIn(("-c", 'model_reasoning_effort="high"'), pairs(definitions["bench-codex"]["args"]), role)
+            self.assertIn(("--effort", "high"), pairs(definitions["bench-claude"]["args"]), role)
+
     def commands(self, stub, api=None):
         """{(role, cli): (command, names of the environment)}"""
         place, made = Path("/run/a001"), {}
@@ -197,6 +241,7 @@ class Containers(unittest.TestCase):
         for stub in (True, False):
             for role, (command, _) in self.commands(stub).items():
                 text = " ".join(command)
+                self.assertIn("--memory 3g --memory-swap 3g --pids-limit 1024 ", text, role)
                 self.assertIn("--cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=", text, role)
                 self.assertNotIn("unconfined", text.replace("systempaths=unconfined", ""), role)
 

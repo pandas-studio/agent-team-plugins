@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 
 VARIABLES = {"codex": "CODEX_API_KEY", "claude": "ANTHROPIC_API_KEY"}
 SERVICES = {"codex": "stage0-benchmark-codex", "claude": "stage0-benchmark-claude"}
@@ -70,17 +71,47 @@ def why_no_key(cli, text):
     return None
 
 
+def ask(cli):
+    """What is typed at a prompt that does not show it, or Missing."""
+    try:
+        with warnings.catch_warnings():
+            # getpass warns and then shows what is typed when it cannot turn the echo off.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass("API key for %s (not shown): " % cli).strip()
+    except getpass.GetPassWarning:
+        raise Missing("this terminal would show the key; nothing was stored") from None
+    except (EOFError, KeyboardInterrupt):
+        raise Missing("no key was typed; nothing was stored") from None
+
+
 def store(cli):
-    key = getpass.getpass("API key for %s (not shown): " % cli).strip()
+    key = ask(cli)
     wrong = why_no_key(cli, key)
     if wrong:
         raise Missing("what was typed is %s; nothing was stored" % wrong)
     # Through stdin: an argument would show in the process list.
-    done = subprocess.run(["security", "-i"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
-                          input=("add-generic-password -U -a stage0 -s %s -w %s\n" % (SERVICES[cli], key)).encode("ascii"))
-    if done.returncode != 0 or read(cli) != key:
-        raise Missing("the keychain did not keep the key as it was typed")
+    try:
+        done = subprocess.run(["security", "-i"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+                              input=("add-generic-password -U -a stage0 -s %s -w %s\n" % (SERVICES[cli], key)).encode("ascii"))
+        kept = done.returncode == 0 and read(cli) == key
+    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt, Missing):
+        kept = False
+    if not kept:
+        raise Missing("the keychain did not keep the key as it was typed; %s" % remove(cli))
     return "stored %s, %d characters" % (SERVICES[cli], len(key))
+
+
+def remove(cli):
+    """Delete the item, so that no runner takes what store() could not confirm; says how that went."""
+    service = SERVICES[cli]
+    try:
+        done = subprocess.run(["security", "delete-generic-password", "-a", "stage0", "-s", service],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        if done.returncode in (0, 44):  # 44: there is no such item
+            return "there is no item %s now" % service
+    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+        pass
+    return "the item %s could not be deleted and may hold a wrong key: delete it by hand" % service
 
 
 def search(directory, key):
@@ -92,10 +123,10 @@ def search(directory, key):
     """
     needle, kept, size = key.encode("ascii"), b"", 0
     deadline = time.monotonic() + MOST_SECONDS
-    with tempfile.TemporaryFile() as warnings:
+    with tempfile.TemporaryFile() as complaints:
         tar = subprocess.Popen(["tar", "--format", "gnutar", "--no-xattrs", "--no-acls", "--no-mac-metadata",
                                 "-cf", "-", "-C", str(directory), "."],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=warnings)
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=complaints)
         try:
             while True:
                 data = tar.stdout.read(CHUNK)
@@ -107,7 +138,7 @@ def search(directory, key):
                 size += len(data)
                 if size > MOST_BYTES or time.monotonic() > deadline:
                     return "not searched to the end: too large"
-            if tar.wait() != 0 or warnings.seek(0, os.SEEK_END):
+            if tar.wait() != 0 or complaints.seek(0, os.SEEK_END):
                 return "not searched to the end: something could not be read"
             return CLEAN
         finally:

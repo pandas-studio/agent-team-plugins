@@ -350,6 +350,16 @@ class Refusals(unittest.TestCase):
                 self.assertIn("no key here. No attempt was started", said.getvalue(), runner.__name__)
                 self.assertEqual(list((run_dir / "attempts").iterdir()), [], runner.__name__)
 
+    def test_only_the_user_may_enter_the_run_directory(self):
+        with run_reviews.Scratch() as tmp:
+            for name, made in (("new", False), ("there", True)):
+                run_dir = Path(tmp) / name
+                if made:
+                    run_dir.mkdir()
+                    run_dir.chmod(0o755)
+                run_reviews.lock_run(run_dir).close()
+                self.assertEqual(run_dir.stat().st_mode & 0o777, 0o700, name)
+
     def test_what_stops_a_run(self):
         used = {"model_observed": "m", "usage": {"input_tokens": 1}}
         rows = [
@@ -360,7 +370,7 @@ class Refusals(unittest.TestCase):
             ("stub, command not found", True, 127, used, "Docker could not run"),
             ("models, model confirmed", False, 0, used, None),
             ("models, confirmed but the review failed", False, 3, used, "stays a failure: the call exited 3"),
-            ("models, confirmed but timed out", False, None, used, None),
+            ("models, confirmed but timed out", False, None, used, "stays a failure: the call timed out"),
             ("models, a refused key", False, 1, {"model_observed": "m", "usage": None}, "count no tokens"),
             ("models, another model", False, 0, {"model_observed": "other"}, "model mismatch"),
             ("models, no evidence", False, 0, None, "model not verified"),

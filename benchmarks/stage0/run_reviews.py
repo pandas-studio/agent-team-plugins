@@ -234,8 +234,15 @@ def checked_run_dir(text):
 
 
 def lock_run(run_dir):
-    """Hold RUN_DIR for this process, so the count of attempts and a new attempt cannot race."""
-    run_dir.mkdir(parents=True, exist_ok=True)
+    """Hold RUN_DIR for this process, so the count of attempts and a new attempt cannot race.
+
+    Only the user may enter it: it gets the withheld parts of the tasks.
+    """
+    try:
+        run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        run_dir.chmod(0o700)
+    except OSError as error:
+        raise Refused("RUN_DIR cannot be made the user's own: %s" % type(error).__name__)
     handle = open(run_dir / "lock", "w")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -518,8 +525,9 @@ def judge_model(directory, record, stub):
     Three things stop a run here: Docker could not start the container, and, in a run that
     calls models, an attempt that classify.validity does not count: another model, or no
     tokens, as with a refused key. Going on would spend the schedule on attempts that cannot
-    be counted. A call that failed stops it too: the attempt stays a failure, but the next
-    ones may fail for the same reason, such as a rate or spending limit, and none is repeated.
+    be counted. A call that failed or timed out stops it too: the attempt stays a failure, but
+    the next ones may fail for the same reason, such as a rate or spending limit, and none is
+    repeated.
 
     This is the last step of an attempt: from here on it is on disk in full. An attempt
     that does not stop the run gets its `done` here; one that does gets it from locked(),
@@ -534,9 +542,10 @@ def judge_model(directory, record, stub):
     if not stub and not record["model_valid"]:
         raise Stopped("%s cannot be counted: %s." % (record["attempt"], record["model_reason"]),
                       finished=directory)
-    if not stub and record["process_exit"] not in (0, None):
-        raise Stopped("%s stays a failure: the call exited %d. Look into its stderr.txt and log/ whether the next one "
-                      "would fail too." % (record["attempt"], record["process_exit"]), finished=directory)
+    if not stub and record["process_exit"] != 0:
+        ended = "timed out" if record["timed_out"] else "exited %s" % record["process_exit"]
+        raise Stopped("%s stays a failure: the call %s. Look into its stderr.txt and log/ whether the next one "
+                      "would fail too." % (record["attempt"], ended), finished=directory)
     mark_done(directory)
 
 

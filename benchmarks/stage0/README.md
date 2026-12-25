@@ -182,10 +182,9 @@ nothing, and an invocation of either runner that finds another id is refused.
 Decided by the repository owner on 2026-12-25: one API key per vendor made for
 this benchmark alone, the models `gpt-6.3-astra` and `claude-opus-5-6`, 42
 calls without a retry, and reviewers that may read the repository and run
-commands but not write to it or reach the network from a command.
-
-Both CLIs run at the effort `high`, set in `models.json` and `authors.json`.
-Left alone they differ: Codex asked for `low` and Claude Code for `medium`.
+commands but not write to it or reach the network from a command. Both CLIs run
+at the effort `high`, set in `models.json` and `authors.json`. Left alone they
+differ: Codex asked for `low` and Claude Code for `medium`.
 
 ### Before the run
 
@@ -206,19 +205,21 @@ the same one.
 ### The run
 
 `RUN_DIR` holds results that cannot be made again, so not a temporary
-directory, and its path must not name the user. The author runner calls each
-CLI once, which tries both keys first:
+directory, and its path must not name the user. The runners let only the user
+enter it. The author runner calls each CLI once, which tries both keys first:
 
 ```bash
-RUN=(/Users/Shared/stage0-run1 --seed 20261225 --codex-model gpt-6.3-astra
+RUN_DIR=/Users/Shared/stage0-run1
+RUN=("$RUN_DIR" --seed 20261225 --codex-model gpt-6.3-astra
      --claude-model claude-opus-5-6 --max-calls 42)
 python3 benchmarks/stage0/run_authors.py "${RUN[@]}"
 python3 benchmarks/stage0/run_reviews.py "${RUN[@]}" --limit 1  # repeat until each reviewer has one
 python3 benchmarks/stage0/run_reviews.py "${RUN[@]}"            # the rest
 ```
 
-Before going on from one line to the next, read `attempt.json`,
-`evidence.json` (model, tokens, effort) and `review.json` of the new attempts.
+Before going on from one line to the next, read `attempt.json` and
+`evidence.json` (model, tokens, effort) of the new attempts, and `review.json`
+of a review.
 
 A runner gives a key only to that vendor's CLI, in one environment variable
 of the attempt's container. When the container is gone it looks for the key
@@ -226,21 +227,26 @@ in what the attempt left, before anything reads, copies or grades that, and
 stops the run when it finds the key or cannot search everything (1 GiB or two
 minutes at most).
 
-A call that fails also stops the run. The attempt stays a failure; when the
-cause is gone, remove `RUN_DIR/stopped` and start the same command again. With
-a refused key an attempt uses no tokens. Store the right key then, and start
-again in a new `RUN_DIR`.
+A call that fails or times out also stops the run. The attempt stays a failure
+and stays in the count; when the cause is gone, remove `RUN_DIR/stopped` and
+start the same command again, which goes on with the next attempt. The same
+holds for a refused key: store the right one first. A new `RUN_DIR` counts its
+calls from zero and repeats those already made, so ask the repository owner
+before starting one.
 
 ### After the run
 
-1. `python3 benchmarks/stage0/credentials.py search RUN_DIR`. It needs both
-   keys, so do it before the next step.
+1. `python3 benchmarks/stage0/credentials.py search "$RUN_DIR"`. It needs both
+   keys, so do it before the next step. Unless it says `not found` for both,
+   publish nothing of the run.
 2. Revoke both keys, whatever came of the run, and delete the two items:
    `security delete-generic-password -a stage0 -s stage0-benchmark-codex`, and
    the same for `-claude`.
-3. Of an attempt, publish `attempt.json`, `evidence.json`, `review.json` and an
-   author's `solution/`, after reading them for paths and account data. Not
-   `home/`: it holds the CLI's databases, telemetry and installation ids.
+3. Of an attempt, publish `attempt.json`, `evidence.json`, `review.json`, the
+   review's full text and the wrapper's record (`log/*/*.final.md` and
+   `log/*/*.run.json`) and an author's `solution/`, after taking out paths and
+   account data. Not `home/`: it holds the CLI's databases, telemetry and
+   installation ids.
 
 Both runners also refuse to call a model without `--max-calls`, with
 uncommitted changes under `dev-trio/` or `benchmarks/`, once `RUN_DIR` holds
