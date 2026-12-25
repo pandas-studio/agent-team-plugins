@@ -25,7 +25,8 @@ import subprocess
 import sys
 
 DOCUMENTS = re.compile(
-    r"README\.md|CONTRIBUTING\.md|LICENSE"
+    r"README(?:\.ko)?\.md|CHANGELOG\.md|CODE_OF_CONDUCT\.md|CONTRIBUTING\.md|SECURITY\.md|LICENSE"
+    r"|\.github/PULL_REQUEST_TEMPLATE\.md|\.github/ISSUE_TEMPLATE/[^/\n]+\.yml"
     r"|(?:docs|ideas|rfcs)/[^/\n]+\.md"
     r"|scenarios/(?:[0-9]{2}-[^/\n]+/)?README\.md"
     r"|scenarios/[0-9]{2}-[^/\n]+/templates/[^/\n]+\.(?:md|template)")
