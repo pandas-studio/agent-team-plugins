@@ -50,7 +50,9 @@ class DocsOnlyTests(unittest.TestCase):
     def test_listed_documents_are_documents(self):
         for path in ("README.md", "CONTRIBUTING.md", "LICENSE", "docs/configuration.md", "docs/한글.md",
                      "rfcs/0006-x.md", "ideas/README.md", "scenarios/README.md", "scenarios/01-bug-fix/README.md",
-                     "scenarios/01-bug-fix/templates/case.json.template"):
+                     "scenarios/01-bug-fix/templates/case.json.template", "README.ko.md", "CHANGELOG.md",
+                     "CODE_OF_CONDUCT.md", "SECURITY.md", ".github/PULL_REQUEST_TEMPLATE.md",
+                     ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/config.yml"):
             with self.subTest(path=path):
                 self.reset()
                 self.write(path)
@@ -61,6 +63,8 @@ class DocsOnlyTests(unittest.TestCase):
         for path in ("dev-trio/README.md", "dev-trio/claude-skills/review/SKILL.md", "dev-trio/lib/pm.md",
                      "dev-trio/docs/x.md", "scripts/check.sh", ".github/workflows/ci.yml", "docs/build.sh",
                      "docs.md", "tests/README.md", "docs/a\nb.md",
+                     "dev-trio/CHANGELOG.md", ".github/dependabot.yml", ".github/ISSUE_TEMPLATE/check.sh",
+                     ".github/ISSUE_TEMPLATE/bin/bug.yml", ".github/workflows/SECURITY.md",
                      # Tests search the repository for files at such paths.
                      "docs/bin/example.template", "docs/codex-skills/example/SKILL.md",
                      "scenarios/bin/README.md", "scenarios/codex-skills/templates/SKILL.md"):
