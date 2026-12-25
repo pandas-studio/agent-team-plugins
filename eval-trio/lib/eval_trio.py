@@ -371,16 +371,21 @@ def kill_group(proc: subprocess.Popen) -> None:
             time.sleep(0.05)
 
 
-def abandon(proc: subprocess.Popen) -> None:
-    """Best-effort end of PROC's group while another error is being handled."""
+def abandon(proc: subprocess.Popen) -> str:
+    """Best-effort end of PROC's group while another error is being handled.
+
+    Returns what went wrong with it, to append to that error, or nothing.
+    """
+    problem = ""
     try:
         kill_group(proc)
-    except OSError:
-        pass
+    except OSError as exc:
+        problem = f"; its processes may still run: {exc}"
     try:
         proc.wait(timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         pass
+    return problem
 
 
 def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
@@ -389,6 +394,9 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
            "TMPDIR": str(scratch / "tmp"), "LANG": "C.UTF-8"}
     Path(env["HOME"]).mkdir(mode=0o700, parents=True, exist_ok=True)
     Path(env["TMPDIR"]).mkdir(mode=0o700, parents=True, exist_ok=True)
+    output = {"stdout": bytearray(), "stderr": bytearray()}
+    outcome = "exit"
+    error = None
     started = time.monotonic()
     sel = selectors.DefaultSelector()
     try:
@@ -397,9 +405,6 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
     except OSError as exc:
         sel.close()
         return {"outcome": "spawn-error", "error": str(exc), "env_keys": sorted(env)}, b"", b""
-    output = {"stdout": bytearray(), "stderr": bytearray()}
-    outcome = "exit"
-    error = None
     try:
         for name, pipe in (("stdout", proc.stdout), ("stderr", proc.stderr)):
             assert pipe is not None
@@ -436,9 +441,8 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
         raise
     except (OSError, subprocess.TimeoutExpired) as exc:
         # A failed cleanup does not change why the check was stopped, but is reported.
-        error = str(exc)
         outcome = "process-error" if outcome == "exit" else outcome
-        abandon(proc)
+        error = f"{exc}{abandon(proc)}"
         rc = proc.returncode
     finally:
         sel.close()
@@ -575,6 +579,7 @@ def review(wrapper: Path, role: str, model: str, workspace: Path, spec: Path,
     else:
         env.pop("REVIEWER_ROLE_FILE", None)
     cmd = [str(wrapper), "--with-spec", str(spec), "--with-context", str(context), focus]
+    problem = ""
     try:
         proc = subprocess.Popen(cmd, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -584,10 +589,10 @@ def review(wrapper: Path, role: str, model: str, workspace: Path, spec: Path,
             kill_group(proc)  # a child of the wrapper must not outlive the review
             rc = proc.wait(timeout=5)
         except (KeyboardInterrupt, OSError, subprocess.TimeoutExpired):
-            abandon(proc)
+            problem = abandon(proc)
             raise
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise EvalError(f"{role} invocation failed: {exc}") from exc
+        raise EvalError(f"{role} invocation failed: {exc}{problem}") from exc
     require(receipt.is_file(), f"{role} receipt missing (rc={rc})")
     pointers = json.loads(read_regular(receipt, MAX_TEXT))
     require(isinstance(pointers, dict), f"{role} receipt must be an object")
@@ -810,6 +815,9 @@ def main() -> int:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupted)
+    # A caller can hand down an ignored SIGCHLD. Linux then discards the exit status
+    # of every child, and a failed check looked like one that exited with 0.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     parser = argparse.ArgumentParser(prog="eval-trio")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="evaluate a frozen local submission")
@@ -823,14 +831,14 @@ def main() -> int:
         parser.error("unknown command")
     try:
         parent = args.output_dir.absolute().parent.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
         print(f"eval-trio: output parent unavailable: {exc}", file=sys.stderr)
         return EXIT["ERROR"]
     run_dir = parent / args.output_dir.name
-    if run_dir.exists() or run_dir.is_symlink():
-        print(f"eval-trio: output directory already exists: {run_dir}", file=sys.stderr)
-        return EXIT["ERROR"]
     try:
+        if run_dir.exists() or run_dir.is_symlink():
+            print(f"eval-trio: output directory already exists: {run_dir}", file=sys.stderr)
+            return EXIT["ERROR"]
         run_dir.mkdir(mode=0o700)
         run_dir.chmod(0o700)
     except OSError as exc:

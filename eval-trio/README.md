@@ -126,7 +126,7 @@ that point Git at a repository.
 When a check or a reviewer ends or runs out of time, its process group is killed.
 If the system refuses that, processes may still run and the result is `ERROR`. The
 report says why, except for a run that you interrupted. A process that moved itself
-to another group can survive.
+to another group, or that runs as another user, can survive.
 
 ## Case format
 

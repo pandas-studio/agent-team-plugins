@@ -393,6 +393,26 @@ class EvalTrioTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 3)
         self.assertRegex(proc.stderr, r"\Aeval-trio: cannot create the output directory: .*\n\Z")
 
+        for bad in ("x" * 300, "loop/out"):
+            with self.subTest(output_dir=bad[:8]):
+                loop = self.root / "loop"
+                if not loop.is_symlink():
+                    loop.symlink_to("loop")
+                proc = subprocess.run([str(CLI), "run", "--case", "/missing", "--output-dir", str(self.root / bad)],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 3)
+                self.assertRegex(proc.stderr, r"\Aeval-trio: .*\n\Z")
+
+    def test_an_inherited_ignored_sigchld_does_not_hide_a_failed_check(self):
+        self.case["checks"][0]["argv"] = [sys.executable, "-c", "raise SystemExit(1)"]
+        (self.case_dir / "case.json").write_text(json.dumps(self.case))
+        start = ("import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); "
+                 "os.execv(sys.argv[1], sys.argv[1:])")
+        proc = subprocess.run([sys.executable, "-c", start, str(CLI), "run", f"--case={self.case_dir}/case.json",
+                               f"--output-dir={self.root}/ignored", "--allow-execution", "--checks-only"],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+
     def git(self, repo, *args):
         # An inherited GIT_DIR or GIT_CONFIG would redirect these commands to the
         # repository or config file it names (#477).
@@ -642,6 +662,14 @@ class ProcessGroupTests(unittest.TestCase):
             with self.assertRaisesRegex(self.impl.EvalError, "judge invocation failed: .*not permitted"):
                 self.finished_review()
 
+    def test_a_review_timeout_also_names_a_denied_cleanup(self):
+        proc = subprocess.TimeoutExpired("wrapper", 600)
+        with mock.patch.object(os, "killpg", self.deny), \
+                mock.patch.object(self.impl, "wait_exited", side_effect=proc), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+            with self.assertRaisesRegex(self.impl.EvalError, "timed out.*may still run: .*not permitted"):
+                self.finished_review()
+
     def test_an_error_while_a_check_is_set_up_ends_it(self):
         with mock.patch.object(self.impl.selectors.DefaultSelector, "register", side_effect=OSError("no")), \
                 mock.patch.object(os, "killpg", side_effect=self.killpg) as killpg:
@@ -663,10 +691,13 @@ class ProcessGroupTests(unittest.TestCase):
         self.assertEqual((result["outcome"], result["rc"], reaped), ("exit", 3, [False]))
 
     def test_waiting_for_an_exit_does_not_reap(self):
-        for code, delay in (("pass", 0.5), ("import time; time.sleep(0.5)", 0)):
+        for code, first in (("pass", True), ("import time; time.sleep(0.5)", False)):
             with self.subTest(code=code):
                 proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
-                time.sleep(delay)
+                deadline = time.monotonic() + 10
+                while first and self.impl.group_has_live_member(proc.pid):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
                 self.impl.wait_exited(proc, 10)
                 self.assertIsNone(proc.returncode)
                 self.assertEqual(proc.wait(timeout=5), 0)
