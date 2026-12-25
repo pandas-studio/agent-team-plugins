@@ -49,7 +49,7 @@ Summarize:
 > - `BACKLOG.md`   — add task lines (`- [ ] task ...`) for trio / debate.
 > - `fix_plan.md`  — left empty; ralph writes here per iteration. Completion marker is `<promise>COMPLETE</promise>`.
 >
-> Logs land under `$PWD/.ralph-trio/log/<team>/` (override with `RALPH_TRIO_WORKSPACE`). Add `.ralph-trio/` to `.gitignore`.
+> Logs land under `$PWD/.ralph-trio/log/<team>/` (override with `RALPH_TRIO_WORKSPACE`). A folder that a run creates there is kept out of Git.
 >
 > Variants:
 > - **Solo** (no plugin deps): `ralph-solo.sh --max-iter 50`

@@ -196,11 +196,14 @@ Useful flags:
 
 ## Workspace artifacts
 
-Logs land in `$PWD/.spec-trio/log/<team>/` (override with `SPEC_TRIO_WORKSPACE=/path/elsewhere`). Add `.spec-trio/` to `.gitignore`.
+Logs land in `$PWD/.spec-trio/log/<team>/` (override with `SPEC_TRIO_WORKSPACE=/path/elsewhere`).
+
+A run that **creates** that folder puts a one-line `.gitignore` (`*`) in it, so `git add -A` does not take the transcripts. A folder that was there before, such as one made before 0.3.41, is left alone, because it could hold files of yours. Files that Git already tracks stay tracked. If the file cannot be written, that run prints a warning and goes on, and later runs do not try again. To cover all of these, add `.spec-trio/` to your ignore rules.
 
 ```
 $PWD/.spec-trio/
 └── log/<team>/
+    ├── .gitignore                                        one line: *
     ├── spec-trio-<TS>.log                                per-run summary
     ├── spec-trio-<TS>-iter-N-{plan,code,review,research}.log
     ├── spec-trio-<TS>-iter-N-{plan,code,review,research}.manifest.json

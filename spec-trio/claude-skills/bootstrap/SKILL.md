@@ -49,7 +49,7 @@ Summarize:
 > - `BACKLOG.md`   — replace the example tasks with real ones, each citing a `§N` / `§N.M` from `spec.md`. If a task can't be expressed within the spec, amend the spec rather than the task.
 > - `fix_plan.md`  — left empty; spec-trio writes here per iteration. Only driver-verified tasks become complete; markers cannot skip pending work.
 >
-> Logs land under `$PWD/.spec-trio/log/<team>/` (override with `SPEC_TRIO_WORKSPACE`). Add `.spec-trio/` to `.gitignore`.
+> Logs land under `$PWD/.spec-trio/log/<team>/` (override with `SPEC_TRIO_WORKSPACE`). A folder that a run creates there is kept out of Git.
 >
 > Required companion plugin (for the reviewer + researcher stages):
 >

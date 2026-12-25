@@ -23,6 +23,7 @@
 # Provides:
 #   ralph_workspace_root       -> echo $RALPH_TRIO_WORKSPACE (default $PWD/.ralph-trio)
 #   detect_team                -> echo team name
+#   ralph_make_run_dir DIR     -> create DIR; a new one is kept out of Git
 #   init_log_dir               -> create + echo log dir for current $TEAM
 #   ralph_state_dir            -> echo state dir for current $TEAM
 #   check_promise FILE         -> rc=0 if <promise>COMPLETE</promise> present
@@ -47,7 +48,7 @@ unset _NAMESPACE_LIB
 # ~/.claude/plugins/...), so logs and state must live in the user's workspace.
 # Default: $PWD/.ralph-trio (mirrors dev-trio's $PWD/.dev-trio).
 # Override: set RALPH_TRIO_WORKSPACE to point anywhere else (e.g., on a fast
-# disk for heavy worktree runs). Add .ralph-trio/ to .gitignore.
+# disk for heavy worktree runs).
 ralph_workspace_root() {
   printf '%s\n' "${RALPH_TRIO_WORKSPACE:-$PWD/.ralph-trio}"
 }
@@ -63,12 +64,34 @@ detect_team() {
   agent_team_detect_team
 }
 
+# ralph_make_run_dir DIR — mkdir -p, and a DIR that this call creates is kept out
+# of Git by a .gitignore holding `*`, which covers itself too. Without it
+# `git add -A` takes the transcripts, and a reviewer told to read every untracked
+# file reads them.
+# A DIR that was there before is left alone, empty or not: it may be the user's
+# (a link, or a workspace set to a source tree), and `*` would hide their files.
+# Same rule as dev_trio_prepare_team_log_dir, with the same two limits: a DIR that
+# another process makes between the look and the mkdir counts as this call's, and
+# a run killed before the write leaves a DIR that no later run adds the file to.
+ralph_make_run_dir() {
+  local existed=1
+  [ -e "$1" ] || existed=0
+  mkdir -p "$1" || return
+  [ "$existed" -eq 0 ] || return 0
+  # noclobber: of two runs that start together, one makes the file. The inner
+  # subshell's stdout is the file, because after a failed write Bash 3.2 prints
+  # the text again on whatever stdout is.
+  ( umask 077; set -C; ( printf '*\n' ) > "$1/.gitignore" ) 2>/dev/null || true
+  # The run works without the file, so this is only a warning.
+  [ -s "$1/.gitignore" ] || printf '%s: could not write %q; Git may list the files of this run\n' "${0##*/}" "$1/.gitignore" >&2 || true
+}
+
 # init_log_dir — requires TEAM in env. Echoes the workspace-scoped path.
 init_log_dir() {
   : "${TEAM:?init_log_dir: TEAM not set}"
   local d
   d="$(ralph_workspace_root)/log/$TEAM"
-  (umask 077; mkdir -p "$d")
+  (umask 077; ralph_make_run_dir "$d")
   printf '%s\n' "$d"
 }
 
@@ -77,7 +100,7 @@ ralph_state_dir() {
   : "${TEAM:?ralph_state_dir: TEAM not set}"
   local d
   d="$(ralph_workspace_root)/state/$TEAM"
-  mkdir -p "$d"
+  ralph_make_run_dir "$d"
   printf '%s\n' "$d"
 }
 
@@ -427,6 +450,6 @@ spec_init_log_dir() {
   : "${TEAM:?spec_init_log_dir: TEAM not set}"
   local d
   d="$(spec_workspace_root)/log/$TEAM"
-  (umask 077; mkdir -p "$d")
+  (umask 077; ralph_make_run_dir "$d")
   printf '%s\n' "$d"
 }

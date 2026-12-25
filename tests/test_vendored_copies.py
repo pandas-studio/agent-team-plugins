@@ -149,7 +149,7 @@ KNOWN_DIFF = {
     # spec-trio's copy adds a header and its own workspace overrides; see its header.
     "common.sh": (
         "ralph-trio/lib/common.sh", "spec-trio/lib/common.sh", whole,
-        "d26eca5db17e6cfd1b96de125628ae9a5d6ec5bbdefc42e705b0394cdf512ee7",
+        "d11469e69ebadafd7c24c3faf4d6f124b0741688d664113dd0632fcb8fef68ba",
     ),
     "roles/reviewer.md": (
         "dev-trio/lib/roles/reviewer.md", "spec-trio/lib/roles/reviewer.md", whole,

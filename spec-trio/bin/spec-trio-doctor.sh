@@ -638,6 +638,8 @@ STUB
 
   # --- P2: in-scope coder + ungitignored .spec-trio must NOT be OUT-OF-SCOPE ---
   CASE_P2="$T8/p2"
+  # Made here, the log directory gets no .gitignore from the run, as an old one has none.
+  mkdir -p "$CASE_P2/.spec-trio/log/scope-p2"
   run_scope_case "$CASE_P2" "scope-p2" "$S8/coder-inscope.sh" final-ship --no-research \
     || { fail "P2 run exited non-zero — see $T8/scope-p2.err"; note "stderr: $(tail -3 "$T8/scope-p2.err" 2>/dev/null)"; }
   RP2=$(ls "$CASE_P2/.spec-trio/log/scope-p2"/spec-trio-*-iter-1-review.manifest.json 2>/dev/null | tail -1)
