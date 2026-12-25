@@ -493,7 +493,7 @@ class ProcessGroupTests(unittest.TestCase):
             pass
         deadline = time.monotonic() + 10
         while not subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
-                                 text=True).stdout.strip().startswith("Z"):
+                                 text=True, timeout=5).stdout.strip().startswith("Z"):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.01)
         self.refused.append(pid)
@@ -532,12 +532,33 @@ class ProcessGroupTests(unittest.TestCase):
                     self.assertIn("Operation not permitted", result["error"])
         self.assertTrue(self.refused)
 
+    def test_the_report_names_a_denied_cleanup(self):
+        for name in ("task.md", "criteria.md", "answer.txt"):
+            (self.root / name).write_text("x\n")
+        case = {"schema_version": 1, "preset": "generic", "task": "task.md", "criteria": "criteria.md",
+                "submission": {"kind": "file", "path": "answer.txt"},
+                "checks": [{"id": "slow", "argv": ["sleep", "30"], "timeout_seconds": 1}]}
+        (self.root / "case.json").write_text(json.dumps(case))
+        argv = ["eval-trio", "run", f"--case={self.root}/case.json", f"--output-dir={self.root}/out",
+                "--allow-execution", "--checks-only"]
+        with mock.patch.object(os, "killpg", self.deny), mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(self.impl.signal, "signal"), mock.patch("builtins.print"), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+            self.assertEqual(self.impl.main(), 3)
+        report = json.loads((self.root / "out/report.json").read_text())
+        self.assertEqual(report["status"], "ERROR")
+        self.assertRegex(report["reason"], "check slow head: timeout .*Operation not permitted")
+        self.assertIn("Operation not permitted", report["checks"][0]["runs"]["head"]["error"])
+
     def test_a_child_left_by_a_finished_check_is_killed(self):
         with mock.patch.object(os, "killpg", side_effect=self.killpg) as killpg:
             result = self.run_check(self.LEAVES_A_CHILD)
         self.assertEqual(result["outcome"], "exit")
         killpg.assert_called_once()
-        self.assertFalse(self.impl.group_has_live_member(killpg.call_args.args[0]))
+        deadline = time.monotonic() + 10
+        while self.impl.group_has_live_member(killpg.call_args.args[0]):
+            self.assertLess(time.monotonic(), deadline, "the child is still running")
+            time.sleep(0.01)
 
     def test_a_denied_cleanup_does_not_replace_an_interrupt(self):
         with mock.patch.object(os, "killpg", self.deny), \

@@ -78,7 +78,7 @@ code you would run yourself, or use a VM or container.
 2. Ask your host, for example in Claude Code:
 
    ```text
-   /eval-trio:evaluate Judge the branch fix against main. The task is in task.md and the criteria are in criteria.md. test_pager.py must fail on main and pass on fix.
+   /eval-trio:evaluate Judge the branch fix against main. The task is in task.md and the criteria are in criteria.md. The test reproducer.py must fail on main and pass on fix.
    ```
 
    In Codex the skill is `$eval-trio:evaluate`. The host writes the case file
@@ -87,7 +87,9 @@ code you would run yourself, or use a VM or container.
 
 ### From a terminal
 
-`EVAL` is the plugin's folder: `eval-trio/` in a clone of this repository.
+Write the case file first, as in [Case format](#case-format), with the task, the
+criteria and the tests beside it. `EVAL` is the plugin's folder: `eval-trio/` in a
+clone of this repository.
 
 ```bash
 EVAL=/path/to/agent-team-plugins/eval-trio
@@ -119,7 +121,8 @@ review script is an error.
 
 Checks get only `PATH`, `LANG` and an empty `HOME` and `TMPDIR`. When a check
 ends or runs out of time, its process group is killed. If the system refuses
-that, the report says so, and processes may still run. A process that moved
+that, processes may still run. The report then says so, except for a run that
+you interrupted. A process that moved
 itself to another group can survive. The reviewers keep your normal environment,
 because they need your logins, except for the variables that point Git at a
 repository.
