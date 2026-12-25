@@ -293,15 +293,23 @@ CODEX_FINAL_ROOT="$LOG_DIR/codex"
 STAGE_IGNORE_PATHS=("$BACKLOG_FILE" "$FIX_PLAN_FILE" "$(spec_workspace_root)/log" "$(spec_workspace_root)/state"
   "$ORIGINAL_DIR/.claude" "$ORIGINAL_DIR/.dev-trio" "$ORIGINAL_DIR/.debate-conductor" "$ORIGINAL_DIR/.agent-team")
 # Keep the exact bytes of one contract for every stage and the coverage report.
-SOURCE_STAMP=$(spec_stamp "$SPEC_SOURCE") || exit 1
+SOURCE_STAMP=$(spec_stamp "$SPEC_SOURCE") || {
+  printf 'cannot fingerprint the spec: %s\n' "$SPEC_SOURCE" >&2; exit 1
+}
 CONTRACT_DIR=$(mktemp -d "$LOG_DIR/contract-XXXXXXXX") || exit 1
 SPEC_FILE="$CONTRACT_DIR/spec.md"
 STAGE_IGNORE_PATHS+=("$SPEC_SOURCE" "$SPEC_TARGET" "$SPEC_FILE" "$BACKLOG_TARGET")
 cp "$SPEC_SOURCE" "$SPEC_FILE" || exit 1
 chmod 444 "$SPEC_FILE" || exit 1
-SNAPSHOT_STAMP=$(spec_stamp "$SPEC_FILE") || exit 1
-[ "${SOURCE_STAMP##*:}" = "${SNAPSHOT_STAMP##*:}" ] || exit 1
-BACKLOG_STAMP=$(spec_stamp "$BACKLOG_FILE") || exit 1
+SNAPSHOT_STAMP=$(spec_stamp "$SPEC_FILE") || {
+  printf 'cannot fingerprint the spec snapshot: %s\n' "$SPEC_FILE" >&2; exit 1
+}
+[ "${SOURCE_STAMP##*:}" = "${SNAPSHOT_STAMP##*:}" ] || {
+  printf 'the spec snapshot does not match the spec: %s %s\n' "$SPEC_FILE" "$SPEC_SOURCE" >&2; exit 1
+}
+BACKLOG_STAMP=$(spec_stamp "$BACKLOG_FILE") || {
+  printf 'cannot fingerprint the backlog: %s\n' "$BACKLOG_FILE" >&2; exit 1
+}
 GUARD_FAILURE="$CONTRACT_DIR/guard-failure.txt"
 GUARD_PATHS=("$SPEC_SOURCE" "$SPEC_FILE" "$BACKLOG_FILE")
 GUARD_STAMPS=("$SOURCE_STAMP" "$SNAPSHOT_STAMP" "$BACKLOG_STAMP")

@@ -164,8 +164,6 @@ class XpgEchoTests(unittest.TestCase):
         self.assertIn(f"summary:  {logs[0]}", r.stderr.splitlines())
 
     def test_spec_trio_names_a_missing_backlog_whole(self):
-        # Not a run with such a workspace: spec-trio stops there without a message, because
-        # sha256sum and shasum put a backslash before the digest of a file so named.
         r = self.run_in([ROOT / "spec-trio/bin/spec-trio.sh", "--spec", "spec.md", "--backlog", r"no\csuch.md",
                          "--max-iter", "1", "--dry-run"], cwd=self.repo(), AGENT_TEAM="x", BASH_ENV=str(self.on))
         self.assertEqual((r.returncode, r.stderr), (2, "BACKLOG not found: no\\csuch.md\n"))

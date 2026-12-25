@@ -407,13 +407,14 @@ pre_merge_validate() {
 }
 
 # sha256_file FILE — echo hex digest, portable across macOS/Linux.
+# On stdin: given a name that holds a backslash, both tools print one before the digest.
 sha256_file() {
   local f="$1"
   [ -f "$f" ] || { echo ""; return 1; }
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$f" | awk '{print $1}'
+    shasum -a 256 < "$f" | awk '{print $1}'
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$f" | awk '{print $1}'
+    sha256sum < "$f" | awk '{print $1}'
   else
     echo "" ; return 1
   fi
