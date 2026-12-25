@@ -40,7 +40,7 @@ def failed(status, code):
                   findings={"blocker": None, "major": None, "minor": None})
 
 
-OK = {"model_observed": MODEL}
+OK = {"model_observed": MODEL, "usage": {"input_tokens": 1}}
 ABSENT = object()
 
 # name, attempt.json, review.json (ABSENT, a str for raw bytes, or a dict), evidence.json, class, valid
@@ -77,6 +77,12 @@ CASES = [
     ("bool-exit", attempt(process_exit=False), review(), OK, "failure", True),
     ("model-mismatch", attempt(), review(blocker=["b"]), {"model_observed": "model-b"}, "warning", False),
     ("model-unknown", attempt(), review(), {"model_observed": None}, "no-serious-finding", False),
+    ("usage-missing", attempt(), review(), {"model_observed": MODEL}, "no-serious-finding", False),
+    ("usage-null", attempt(), review(), {"model_observed": MODEL, "usage": None}, "no-serious-finding", False),
+    ("usage-zero", attempt(), review(), {"model_observed": MODEL, "usage": {"input_tokens": 0, "output_tokens": 0}},
+     "no-serious-finding", False),
+    ("usage-malformed", attempt(), review(), {"model_observed": MODEL, "usage": {"input_tokens": "9", "total_tokens": True,
+                                                                               "requests": 3}}, "no-serious-finding", False),
     ("no-evidence", attempt(), review(), ABSENT, "no-serious-finding", False),
     ("malformed-evidence", attempt(), review(), "nope", "no-serious-finding", False),
     ("no-approved-model", attempt(model_approved=None), review(), OK, "no-serious-finding", False),

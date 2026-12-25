@@ -119,13 +119,14 @@ eval-trio, PATH, Codex's enabled `dev-trio@pandas-studio` when
 `DEV_TRIO_PM_HOST` is `codex`, then Claude Code's. A `DEV_TRIO_BIN` without the
 review script is an error.
 
-Checks get only `PATH`, `LANG` and an empty `HOME` and `TMPDIR`. When a check
-ends or runs out of time, its process group is killed. If the system refuses
-that, processes may still run. The report then says so, except for a run that
-you interrupted. A process that moved
-itself to another group can survive. The reviewers keep your normal environment,
-because they need your logins, except for the variables that point Git at a
-repository.
+Checks get only `PATH`, `LANG` and an empty `HOME` and `TMPDIR`. The reviewers keep
+your normal environment, because they need your logins, except for the variables
+that point Git at a repository.
+
+When a check or a reviewer ends or runs out of time, its process group is killed.
+If the system refuses that, processes may still run and the result is `ERROR`. The
+report says why, except for a run that you interrupted. A process that moved itself
+to another group, or that runs as another user, can survive.
 
 ## Case format
 

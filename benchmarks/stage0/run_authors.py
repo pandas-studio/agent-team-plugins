@@ -19,7 +19,7 @@ The outcome of an attempt is one of
 
 RUN_DIR is the directory run_reviews.py uses, with the same settings and the
 same snapshot, and --max-calls counts the attempts of both. The rules of
-run_reviews.py about RUN_DIR, the stub and the login hold here too. The hidden tests run in
+run_reviews.py about RUN_DIR, the stub and the API keys hold here too. The hidden tests run in
 validate_tasks.py's container. The repository an author's container wrote to
 is read as plain files; Git is never run on it. Whether the author's model
 was the approved one is recorded in attempt.json beside the outcome.
@@ -33,6 +33,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import credentials  # noqa: E402
 import evidence  # noqa: E402
 import run_reviews  # noqa: E402
 import validate_tasks  # noqa: E402
@@ -62,13 +63,15 @@ def author_mounts(directory, stub):
     return mounts
 
 
-def container_command(name, image, directory, definition, stub):
+def container_command(name, image, directory, snapshot, definition, stub, api=None):
     mounts = author_mounts(directory, stub)
-    env = {"HOME": "/home/bench"}
-    command = ["docker", "run", "--rm", "--interactive", "--name", name, "--user", "1000:1000"]
     program = definition["command"]
+    options, reach = run_reviews.network_and_key(program, stub, api)
+    env = dict({"HOME": "/home/bench"}, **reach)
+    names = [] if stub else [credentials.VARIABLES[program]]
+    command = ["docker", "run", "--rm", "--interactive", "--name", name, "--user", "1000:1000"] \
+        + run_reviews.boundary(snapshot) + options
     if stub:
-        command += ["--network", "none"]
         env.update({"STAGE0_STUB_BEHAVIOUR": "/work/stub/behaviour.json", "STAGE0_STUB_RECORD": "/work/stub-record"})
         program = "/work/stub/cli"
     for key in sorted(env):
@@ -76,7 +79,7 @@ def container_command(name, image, directory, definition, stub):
     for source, target, mode in mounts:
         command += ["--volume", "%s:%s%s" % (source, target, mode)]
     command += ["--workdir", "/work/repo", image, program] + definition["args"]
-    return command, sorted(env), [target for _, target, _ in mounts]
+    return command, sorted(list(env) + names), [target for _, target, _ in mounts]
 
 
 def changed_entries(repo, base_dir):
@@ -122,13 +125,16 @@ def judge(directory, record, task_dir, module, grade_timeout):
 
 
 def run_attempt(directory, record, task_dir, module, definition, image, timeout, grade_timeout,
-                snapshot, stub, behaviour, leak=None):
-    """leak: a file to put in the repository. Only check_isolation.py's self-test uses it."""
+                snapshot, stub, behaviour, leak=None, key=None, api=None):
+    """key, api: as in run_reviews.run_attempt.
+
+    leak: a file to put in the repository. Only check_isolation.py's self-test uses it.
+    """
     bench = snapshot / "benchmarks" / "stage0"
     prompt = (bench / "author_prompt.md").read_text(encoding="utf-8") + "\n" \
         + (task_dir / "task.md").read_text(encoding="utf-8")
     (directory / "prompt.md").write_text(prompt, encoding="utf-8")
-    (directory / "home").mkdir()
+    run_reviews.prepare_home(directory / "home", record["cli"], api)
     if stub:
         run_reviews.add_stub(directory, behaviour, snapshot)
     run_reviews.build_baseline(task_dir, directory / "repo")
@@ -136,14 +142,16 @@ def run_attempt(directory, record, task_dir, module, definition, image, timeout,
         (directory / "repo" / "leak").write_bytes(Path(leak).read_bytes())
 
     name = "stage0-" + uuid.uuid4().hex[:12]
-    command, environment, mounts = container_command(name, image, directory, definition, stub)
+    command, environment, mounts = container_command(name, image, directory, snapshot, definition, stub, api)
     record.update({"environment": environment, "mounts": mounts, "container": name, "argv": definition["args"],
                    "started": run_reviews.now()})
     run_reviews.write_json(directory / "attempt.json", record)
 
     with open(directory / "prompt.md", "rb") as stdin, open(directory / "stdout.txt", "wb") as out, \
             open(directory / "stderr.txt", "wb") as err:
-        run_reviews.observe(command, name, timeout, record, directory, stdin, out, err)
+        run_reviews.observe(command, name, timeout, record, directory, stdin, out, err,
+                            run_reviews.client_environment(record["cli"], key))
+    run_reviews.stop_when_key_left(directory, record, key)
 
     run_reviews.write_json(directory / "evidence.json",
                            evidence.collect("stub" if stub else record["cli"], directory / "home"))
@@ -174,8 +182,7 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
         "attempts": [{"attempt": "w%03d" % order, "task": task_dir.name, "author": author}
                      for order, (task_dir, _, author) in enumerate(planned, start=1)]},
         "the author schedule or its settings")
-    if not stub:
-        run_reviews.require_login(resolved, clis)
+    keys = {} if stub else run_reviews.read_keys(clis)
 
     attempts_dir = run_dir / "attempts"
     for order, (task_dir, module, author) in enumerate(planned, start=1):
@@ -194,7 +201,7 @@ def run_locked(args, run_dir, stub, behaviours, image, head, snapshot):
         run_reviews.write_json(directory / "attempt.json", record)
         behaviour = behaviours[(order - 1) % len(behaviours)] if stub else None
         run_attempt(directory, record, task_dir, module, authors[author], resolved, args.timeout,
-                    args.grade_timeout, snapshot, stub, behaviour)
+                    args.grade_timeout, snapshot, stub, behaviour, key=keys.get(cli))
         print("%s %s %s: %s (%s); %s" % (attempt, author, task_dir.name, record["outcome"],
                                          record["outcome_reason"], record["model_reason"]))
     return 0

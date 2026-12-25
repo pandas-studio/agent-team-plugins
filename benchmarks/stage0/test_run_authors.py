@@ -6,7 +6,6 @@ Needs Docker, the image `stage0-attempt:base` and the grading image of validate_
 
 import json
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,7 +41,7 @@ RUNS = [
 @unittest.skipUnless(docker_ready(), NEEDS)
 class Authors(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = run_reviews.Scratch()
         self.addCleanup(self.tmp.cleanup)
 
     def run_with(self, name, behaviours):
@@ -139,7 +138,7 @@ class Authors(unittest.TestCase):
 
 class Arguments(unittest.TestCase):
     def test_model_calls_need_a_limit(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with run_reviews.Scratch() as tmp:
             status = run_authors.main([str(Path(tmp) / "run"), "--seed", "1", "--codex-model", "a",
                                        "--claude-model", "b"])
             self.assertEqual(status, 2)
