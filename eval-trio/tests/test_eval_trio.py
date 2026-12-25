@@ -513,6 +513,9 @@ class ProcessGroupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.killpg = os.killpg
+        macos = mock.patch.object(self.impl, "EPERM_FOR_EXITED_GROUP", True)
+        macos.start()
+        self.addCleanup(macos.stop)
         self.refused = []
 
     LEAVES_A_CHILD = ("import subprocess; q = subprocess.DEVNULL; "
@@ -639,6 +642,15 @@ class ProcessGroupTests(unittest.TestCase):
             with mock.patch.object(proc, "wait", side_effect=subprocess.TimeoutExpired("sleep", 5)) as wait:
                 self.impl.abandon(proc)
             wait.assert_called_once_with(timeout=5)
+
+    def test_a_refusal_counts_on_linux_even_if_ps_lists_no_member(self):
+        denied = PermissionError(errno.EPERM, "Operation not permitted")
+        proc = mock.Mock(pid=1, returncode=None)
+        with mock.patch.object(os, "killpg", side_effect=denied), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=False):
+            self.impl.kill_group(proc)  # macOS, as setUp says
+            with mock.patch.object(self.impl, "EPERM_FOR_EXITED_GROUP", False):
+                self.assertRaises(PermissionError, self.impl.kill_group, proc)
 
     def test_an_unreadable_process_list_does_not_hide_a_refusal(self):
         with mock.patch.object(subprocess, "run", side_effect=OSError("no ps")):

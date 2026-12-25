@@ -29,6 +29,7 @@ MAX_FILES = 4096
 MAX_TEXT = 128 * 1024
 MAX_OUTPUT = 64 * 1024
 EXIT_GRACE = 1  # seconds for an exiting process to stop being listed as alive
+EPERM_FOR_EXITED_GROUP = sys.platform == "darwin"
 EXIT = {"PASS": 0, "FAIL": 1, "HOLD": 2, "ERROR": 3}
 
 
@@ -362,7 +363,10 @@ def kill_group(proc: subprocess.Popen) -> None:
     except ProcessLookupError:
         pass
     except PermissionError:
-        # macOS answers EPERM for a group that holds only exited processes (#483).
+        # macOS answers EPERM for a group that holds only exited processes (#483). On
+        # Linux a refusal is always real, and ps may not list a process of another user.
+        if not EPERM_FOR_EXITED_GROUP:
+            raise
         # One that is just exiting can still be listed as alive for a moment.
         deadline = time.monotonic() + EXIT_GRACE
         while group_has_live_member(proc.pid):
