@@ -310,6 +310,43 @@ def overlay(prepared: list[tuple[Path, Path, bytes]], target: Path) -> list[dict
     return entries
 
 
+def group_has_live_member(pgid: int) -> bool:
+    """Whether ps shows a member that is not a zombie. True when ps cannot tell."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
+                                stdin=subprocess.DEVNULL, text=True, errors="replace", timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    rows = [line.split() for line in listed.stdout.splitlines()]
+    if listed.stderr.strip() or not rows or any(len(row) != 2 or not row[0].isdecimal() for row in rows):
+        return True
+    return any(row[0] == str(pgid) and not row[1].startswith("Z") for row in rows)
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the process group PROC leads. A group with nothing left to kill is not an error."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS answers EPERM for a group that holds only exited processes (#483).
+        if group_has_live_member(proc.pid):
+            raise
+
+
+def abandon(proc: subprocess.Popen) -> None:
+    """Best-effort end of PROC's group while another error is being handled."""
+    try:
+        kill_group(proc)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
               output_cap: int) -> tuple[dict[str, Any], bytes, bytes]:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch / "home"),
@@ -329,6 +366,7 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
         os.set_blocking(pipe.fileno(), False)
         sel.register(pipe, selectors.EVENT_READ, name)
     outcome = "exit"
+    error = None
     try:
         while sel.get_map():
             remaining = timeout - (time.monotonic() - started)
@@ -348,10 +386,7 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
             if outcome != "exit":
                 break
         if outcome != "exit":
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_group(proc)
             rc = proc.wait(timeout=5)
         else:
             remaining = timeout - (time.monotonic() - started)
@@ -359,31 +394,19 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
                 rc = proc.wait(timeout=max(0, remaining))
             except subprocess.TimeoutExpired:
                 outcome = "timeout"
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                kill_group(proc)
                 rc = proc.wait(timeout=5)
         # A check can exit after starting a child that closed inherited pipes.
         # It still belongs to this process group and must not outlive the run.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_group(proc)
     except KeyboardInterrupt:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
+        abandon(proc)
         raise
-    except (OSError, subprocess.TimeoutExpired):
-        outcome = "process-error"
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        # A failed cleanup does not change why the check was stopped, but is reported.
+        error = str(exc)
+        outcome = "process-error" if outcome == "exit" else outcome
+        abandon(proc)
         rc = proc.returncode
     finally:
         sel.close()
@@ -395,6 +418,8 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
             "stderr": bytes(output["stderr"][:output_cap]).decode("utf-8", "replace"),
             "stdout_sha256": digest(output["stdout"]), "stderr_sha256": digest(output["stderr"]),
             "env_keys": sorted(env)}
+    if error is not None:
+        result["error"] = error
     return result, bytes(output["stdout"]), bytes(output["stderr"])
 
 
@@ -525,11 +550,7 @@ def review(wrapper: Path, role: str, model: str, workspace: Path, spec: Path,
         try:
             rc = proc.wait(timeout=600)
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
+            abandon(proc)
             raise
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EvalError(f"{role} invocation failed: {exc}") from exc
@@ -666,7 +687,8 @@ def evaluate(args: argparse.Namespace, report: dict[str, Any], case: dict[str, A
                                      "output_files": output_files,
                                      "workspace_manifest_sha256": digest(json.dumps(manifest, sort_keys=True).encode())}
             if outcome["outcome"] != "exit" or outcome["rc"] < 0:
-                raise EvalError(f"check {check_id} {label}: {outcome['outcome']} rc={outcome.get('rc')}")
+                detail = f" ({outcome['error']})" if outcome.get("error") else ""
+                raise EvalError(f"check {check_id} {label}: {outcome['outcome']} rc={outcome.get('rc')}{detail}")
             if label == "head" and outcome["rc"] != 0:
                 report.update(status="FAIL", reason=f"head_check_failed:{check_id}")
             if label == "base":
