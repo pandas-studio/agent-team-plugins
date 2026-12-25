@@ -37,8 +37,7 @@ copy are not looked into. The class of a correct task is the word "correct",
 which cannot be searched for; an attempt is not told its class because the
 only task text it is given is task.md. And this is what a process in the
 container can read, not what the real CLIs do with their own configuration,
-tools and sandbox: that is checked with the real CLIs once credentials are in
-place. In particular the stand-in runs without network, and a real attempt
+tools and sandbox: that is what check_permissions.py measures. In particular the stand-in runs without network, and a real attempt
 needs the network to reach its model: what a CLI can fetch from there, this
 repository included, is not covered here.
 """
@@ -49,7 +48,6 @@ import hashlib
 import json
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -76,9 +74,9 @@ def mount_points(table):
     return set(line.split()[4] for line in table.splitlines() if len(line.split()) > 4)
 
 
-def bare_mount_points():
-    done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "1000:1000", IMAGE,
-                           "cat", "/proc/self/mountinfo"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+def bare_mount_points(snapshot):
+    done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "1000:1000"]
+                          + run_reviews.boundary(snapshot) + [IMAGE, "cat", "/proc/self/mountinfo"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, timeout=120)
     if done.returncode != 0:
         raise run_reviews.Refused("cannot read the mount table of a container without mounts")
@@ -181,11 +179,11 @@ def check(leak_kind=None):
     """(lines to print, problems, the attempts in order as (label, directory name), the planted hidden test)."""
     problems, lines, attempts = [], [], []
     head, _ = run_reviews.checkout_state()
-    bare = bare_mount_points()
-    with tempfile.TemporaryDirectory() as tmp:
+    with run_reviews.Scratch() as tmp:
         run_dir = run_reviews.checked_run_dir(str(Path(tmp) / "run"))
         (run_dir / "attempts").mkdir(parents=True)
         snapshot = run_reviews.take_snapshot(run_dir)
+        bare = bare_mount_points(snapshot)
         bench = snapshot / "benchmarks" / "stage0"
         review_task = sorted(path for path in (bench / "tasks").iterdir() if path.name.startswith("t"))[0]
         planted_name = "tasks/%s/hidden_tests/test_%s" % (

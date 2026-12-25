@@ -7,9 +7,9 @@ reviews (10 candidates with a seeded bug and 10 correct ones, each read once
 by two reviewers) and 2 author calls on a practice task. This directory is
 that apparatus. It is not a plugin and has no version.
 
-Nothing here calls a model. Everything below runs with a stand-in CLI, and a
-run without the stand-in stops before its first attempt (see the last
-section).
+No model has been called yet. Everything below was run with a stand-in CLI or
+a stand-in API, and a run without them stops before its first attempt as long
+as no API key is stored (see the last section).
 
 ## Layout
 
@@ -25,8 +25,11 @@ section).
 | `classify.py` | The four classes of RFC section 3, and separately whether an attempt may be counted |
 | `make_sheet.py` | The sheet a person labels, without reviewer names |
 | `check_isolation.py` | What a reviewer's and an author's container is given and can read |
+| `credentials.py` | Reads the API keys from the keychain and looks for them in what an attempt left |
+| `seccomp.json` | The system calls an attempt's container is refused |
+| `check_permissions.py`, `fake_api.py` | What the real CLIs let a model do in an attempt, measured with a stand-in for both vendors' APIs |
 | `stub_cli.py` | The stand-in CLI |
-| `Dockerfile` | `base` (what the wrapper needs) and `cli` (adds codex and Claude Code at fixed versions) |
+| `Dockerfile` | `base` (what the wrapper needs) and `cli` (adds codex and Claude Code at fixed versions, and what Claude Code's sandbox needs) |
 
 ## Withheld until the run is over
 
@@ -95,12 +98,12 @@ A run stops, and `RUN_DIR/stopped` says why, when Docker could not start a
 container, when Docker does not confirm after a call that the container is
 gone (asked after every call, and after a `docker kill` when the call timed
 out, its client was killed, or the runner itself was interrupted or failed
-during the call), and, in a run that calls models, at the first attempt whose model is not confirmed
-to be the approved one. Nothing starts in that `RUN_DIR` until the file is
+during the call), and, in a run that calls models, at the first attempt that
+left the API key in a file, that used no tokens, whose call failed, or whose
+model is not confirmed to be the approved one. Nothing starts in that `RUN_DIR` until the file is
 removed. An attempt runs the image by its id, which `RUN_DIR/image.json` keeps from the
 first invocation of either runner, so a tag that is moved meanwhile changes
-nothing, and an invocation of either runner that finds another id is refused. Start a run that calls models with `--limit 1` and read that
-attempt's `attempt.json` and `evidence.json` before going on.
+nothing, and an invocation of either runner that finds another id is refused.
 
 ## Limits
 
@@ -111,15 +114,29 @@ attempt's `attempt.json` and `evidence.json` before going on.
   What is published can still be fetched by a CLI that chooses to: every
   task's description and candidate, and this directory's programs. Whether
   the CLIs can and do is not measured.
-- **Permissions.** `models.json` gives Codex a read-only sandbox and gives
-  Claude Code its headless defaults. What each may run or write is not
-  measured and not matched yet, and only Codex's own record states its
-  sandbox. RFC section 5 asks for both.
+- **Permissions.** Each CLI's own sandbox limits the commands it runs, and
+  `check_permissions.py` measures the outcome with the real CLIs and a
+  stand-in API. It tries one shell command per attempt and one connection, to
+  the only server there is: a reviewer's command can read and run the code, cannot write
+  to the repository or the home directory, opens no connection and sees no
+  key; an author's command can also write to the repository. Web search and
+  subagents are off for both. Three differences are left; the first two were seen while the check was
+  written and are not part of it. Codex refuses
+  commands of the form `rm -f`, Claude Code does not. Claude Code's commands
+  can write to a temporary directory, a Codex reviewer's cannot. Claude Code
+  has a Read tool, and an author's also Edit and Write, beside the shell.
+- **What holds the key back.** The CLI has the key and the network; only its
+  sandbox keeps them from a command. To let that sandbox start, the container
+  runs with `seccomp.json`, which is Docker's default profile plus the calls
+  that build a namespace, and with an unmasked `/proc`, but without any
+  capability. The search for the key finds it as it was given, not encoded or
+  divided. An attempt during which the runner was interrupted, or whose
+  container was not confirmed gone, has not been searched: do that with
+  `credentials.py search DIRECTORY` before anything else.
 - The containers were run on Docker Desktop for macOS, which shows a mounted
   directory as owned by the container's user. A Linux host has not been tried.
 - `check_isolation.py` says what a process in the container can read. What
-  the real CLIs do with their own configuration, tools and sandbox is checked
-  with the real CLIs, after credentials are in place. It recognises a
+  the real CLIs let a command do is measured by `check_permissions.py`. It recognises a
   withheld file by its whole content: a part of one inside another file, and
   the Git objects of a copy, are not looked into.
 - The hidden tests and the code under test share one Python process. That is
@@ -157,15 +174,81 @@ attempt's `attempt.json` and `evidence.json` before going on.
   mount table. The runner refuses a `RUN_DIR` whose path would name the user
   or the machine there.
 - The repository an author's container wrote to is read as plain files. Git
-  is never run on it, and a reviewed copy is not read again after its review.
+  is never run on it. A reviewed copy is read again only by the search for the
+  API key.
 
 ## Calling models
 
-Not before the repository owner has decided how credentials reach the
-container, which two model names are fixed, and how many calls are allowed.
-Until then no part of this directory puts a credential into a container: an
-attempt's home directory starts empty, so both CLIs report that they are not
-logged in and a run without `--stub` stops before its first attempt.
+Decided by the repository owner on 2026-12-25: one API key per vendor made for
+this benchmark alone, the models `gpt-6.3-astra` and `claude-opus-5-6`, 42
+calls without a retry, and reviewers that may read the repository and run
+commands but not write to it or reach the network from a command. Both CLIs run
+at the effort `high`, set in `models.json` and `authors.json`. Left alone they
+differ: Codex asked for `low` and Claude Code for `medium`.
+
+### Before the run
+
+The owner makes the two keys. The spending limit of each must cover the whole
+run, because an attempt that fails on it is not repeated; for the same reason
+look up both accounts' limits per minute. From the root of the checkout:
+
+```bash
+docker build --target cli -t stage0-attempt:cli benchmarks/stage0
+python3 benchmarks/stage0/credentials.py store codex    # asks for the key
+python3 benchmarks/stage0/credentials.py store claude
+python3 benchmarks/stage0/check_permissions.py          # made-up keys, no model
+```
+
+The check prints the id of the image it ran. `RUN_DIR/image.json` must name
+the same one.
+
+### The run
+
+`RUN_DIR` holds results that cannot be made again, so not a temporary
+directory, and its path must not name the user. The runners let only the user
+enter it. The author runner calls each CLI once, which tries both keys first:
+
+```bash
+RUN_DIR=/Users/Shared/stage0-run1
+RUN=("$RUN_DIR" --seed 20261225 --codex-model gpt-6.3-astra
+     --claude-model claude-opus-5-6 --max-calls 42)
+python3 benchmarks/stage0/run_authors.py "${RUN[@]}"
+python3 benchmarks/stage0/run_reviews.py "${RUN[@]}" --limit 1  # repeat until each reviewer has one
+python3 benchmarks/stage0/run_reviews.py "${RUN[@]}"            # the rest
+```
+
+Before going on from one line to the next, read `attempt.json` and
+`evidence.json` (model, tokens, effort) of the new attempts, and `review.json`
+of a review.
+
+A runner gives a key only to that vendor's CLI, in one environment variable
+of the attempt's container. When the container is gone it looks for the key
+in what the attempt left, before anything reads, copies or grades that, and
+stops the run when it finds the key or cannot search everything (1 GiB or two
+minutes at most).
+
+A call that fails or times out also stops the run. The attempt stays a failure
+and stays in the count; when the cause is gone, remove `RUN_DIR/stopped` and
+start the same command again, which goes on with the next attempt. The same
+holds for a refused key, but first search `RUN_DIR` for it (step 1 below), as
+that is not possible once it is replaced, and then store the right one. A new
+`RUN_DIR` counts its calls from zero and repeats those already made, so ask
+the repository owner before starting one.
+
+### After the run
+
+1. `python3 benchmarks/stage0/credentials.py search "$RUN_DIR"`. It needs both
+   keys, so do it before the next step. Unless it says `not found` for both,
+   publish nothing of the run. Publish nothing either of an attempt whose
+   `attempt.json` has another `key_search` than `not found`.
+2. Revoke both keys, whatever came of the run, and delete the two items:
+   `security delete-generic-password -a stage0 -s stage0-benchmark-codex`, and
+   the same for `-claude`.
+3. Of an attempt, publish `attempt.json`, `evidence.json`, `review.json`, the
+   review's full text and the wrapper's record (`log/*/*.final.md` and
+   `log/*/*.run.json`) and an author's `solution/`, after taking out paths and
+   account data. Not `home/`: it holds the CLI's databases, telemetry and
+   installation ids.
 
 Both runners also refuse to call a model without `--max-calls`, with
 uncommitted changes under `dev-trio/` or `benchmarks/`, once `RUN_DIR` holds
