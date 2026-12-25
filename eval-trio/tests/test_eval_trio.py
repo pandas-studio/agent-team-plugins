@@ -384,6 +384,15 @@ class EvalTrioTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 3)
         self.assertFalse((output / "report.json").exists())
 
+    @unittest.skipIf(os.geteuid() == 0, "root can write to any folder")
+    def test_an_output_dir_that_cannot_be_created_is_an_error(self):
+        parent = self.root / "read-only"
+        parent.mkdir(mode=0o555)
+        proc = subprocess.run([str(CLI), "run", "--case", "/missing", "--output-dir", str(parent / "out")],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 3)
+        self.assertRegex(proc.stderr, r"\Aeval-trio: cannot create the output directory: .*\n\Z")
+
     def git(self, repo, *args):
         # An inherited GIT_DIR or GIT_CONFIG would redirect these commands to the
         # repository or config file it names (#477).
@@ -480,6 +489,9 @@ class ProcessGroupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.killpg = os.killpg
+        grace = mock.patch.object(self.impl, "EXIT_GRACE", 0.1)
+        grace.start()
+        self.addCleanup(grace.stop)
         self.refused = []
 
     LEAVES_A_CHILD = ("import subprocess; q = subprocess.DEVNULL; "
@@ -596,13 +608,73 @@ class ProcessGroupTests(unittest.TestCase):
         wrapper = self.root / "wrapper"
         wrapper.write_text("#!/bin/sh\nexec sleep 30\n")
         wrapper.chmod(0o755)
-        real = subprocess.Popen.wait
+        real = self.impl.wait_exited
         with mock.patch.object(os, "killpg", self.refuse_exited), \
-                mock.patch.object(subprocess.Popen, "wait", lambda proc, timeout=None:
-                                  real(proc, 0.2 if timeout == 600 else timeout)):
+                mock.patch.object(self.impl, "wait_exited", lambda proc, timeout: real(proc, 0.2)):
             with self.assertRaisesRegex(self.impl.EvalError, "judge invocation failed.*timed out"):
                 self.impl.review(wrapper, "judge", "stub", self.root, self.root, self.root, self.root, "x")
         self.assertEqual(len(self.refused), 1)
+
+    def finished_review(self):
+        """Run review() with a wrapper that leaves a child behind and reports SHIP."""
+        wrapper = self.root / "wrapper"
+        wrapper.write_text(
+            "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\nresult=\"$DEV_TRIO_LOG_DIR/result.json\"\n"
+            "echo '{\"schema_version\": 1, \"exit_code\": 7, \"verdict\": \"SHIP\"}' > \"$result\"\n"
+            "echo \"{\\\"schema_version\\\": 1, \\\"result_path\\\": \\\"$result\\\"}\" > "
+            "\"$DEV_TRIO_REVIEW_RECEIPT\"\nexit 7\n")
+        wrapper.chmod(0o755)
+        root = self.root.resolve()
+        return self.impl.review(wrapper, "judge", "stub", root, root, root, root, "x")
+
+    def test_a_child_left_by_a_finished_review_is_killed(self):
+        with mock.patch.object(os, "killpg", side_effect=self.killpg) as killpg:
+            self.assertEqual(self.finished_review()["wrapper_rc"], 7)
+        killpg.assert_called_once()
+        deadline = time.monotonic() + 10
+        while self.impl.group_has_live_member(killpg.call_args.args[0]):
+            self.assertLess(time.monotonic(), deadline, "the child is still running")
+            time.sleep(0.01)
+
+    def test_a_review_whose_cleanup_is_denied_does_not_count(self):
+        with mock.patch.object(os, "killpg", self.deny), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+            with self.assertRaisesRegex(self.impl.EvalError, "judge invocation failed: .*not permitted"):
+                self.finished_review()
+
+    def test_an_error_while_a_check_is_set_up_ends_it(self):
+        with mock.patch.object(self.impl.selectors.DefaultSelector, "register", side_effect=OSError("no")), \
+                mock.patch.object(os, "killpg", side_effect=self.killpg) as killpg:
+            result = self.run_check("import time; time.sleep(30)")
+        self.assertEqual((result["outcome"], result["error"]), ("process-error", "no"))
+        self.assertEqual(result["rc"], -9)
+        killpg.assert_called_once()
+
+    def test_the_group_is_killed_before_its_leader_is_reaped(self):
+        reaped = []
+
+        def kill(pid, signum):
+            reaped.append(subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                                         text=True, timeout=5).stdout.strip() == "")
+            return self.killpg(pid, signum)
+
+        with mock.patch.object(os, "killpg", kill):
+            result = self.run_check("raise SystemExit(3)")
+        self.assertEqual((result["outcome"], result["rc"], reaped), ("exit", 3, [False]))
+
+    def test_waiting_for_an_exit_does_not_reap(self):
+        for code, delay in (("pass", 0.5), ("import time; time.sleep(0.5)", 0)):
+            with self.subTest(code=code):
+                proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+                time.sleep(delay)
+                self.impl.wait_exited(proc, 10)
+                self.assertIsNone(proc.returncode)
+                self.assertEqual(proc.wait(timeout=5), 0)
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.impl.wait_exited(proc, 0.1)
 
 
 if __name__ == "__main__":

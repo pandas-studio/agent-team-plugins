@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import select
 import selectors
 import shutil
 import signal
@@ -25,6 +28,7 @@ MAX_TOTAL = 64 * 1024 * 1024
 MAX_FILES = 4096
 MAX_TEXT = 128 * 1024
 MAX_OUTPUT = 64 * 1024
+EXIT_GRACE = 1  # seconds for an exiting process to stop being listed as alive
 EXIT = {"PASS": 0, "FAIL": 1, "HOLD": 2, "ERROR": 3}
 
 
@@ -323,16 +327,48 @@ def group_has_live_member(pgid: int) -> bool:
     return any(row[0] == str(pgid) and not row[1].startswith("Z") for row in rows)
 
 
+def wait_exited(proc: subprocess.Popen, timeout: float) -> None:
+    """Wait until PROC has exited, without reaping it.
+
+    Its process id, which names its group, stays reserved until it is reaped. So
+    the order is always wait_exited(), kill_group(), then proc.wait().
+    """
+    if hasattr(select, "kqueue"):  # macOS, whose Python has no os.waitid before 3.13
+        with contextlib.closing(select.kqueue()) as queue:
+            watch = select.kevent(proc.pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
+            try:
+                events = queue.control([watch], 1, timeout)
+            except ProcessLookupError:
+                return  # it exited before the watch began
+            if not events:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            if events[0].flags & select.KQ_EV_ERROR and events[0].data not in (0, errno.ESRCH):
+                raise OSError(events[0].data, os.strerror(events[0].data))
+        return
+    deadline = time.monotonic() + timeout
+    while os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        time.sleep(min(remaining, 0.02))
+
+
 def kill_group(proc: subprocess.Popen) -> None:
     """SIGKILL the process group PROC leads. A group with nothing left to kill is not an error."""
+    if proc.returncode is not None:
+        return  # reaped: the id can belong to someone else by now
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     except PermissionError:
         # macOS answers EPERM for a group that holds only exited processes (#483).
-        if group_has_live_member(proc.pid):
-            raise
+        # One that is just exiting can still be listed as alive for a moment.
+        deadline = time.monotonic() + EXIT_GRACE
+        while group_has_live_member(proc.pid):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 def abandon(proc: subprocess.Popen) -> None:
@@ -354,20 +390,21 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
     Path(env["HOME"]).mkdir(mode=0o700, parents=True, exist_ok=True)
     Path(env["TMPDIR"]).mkdir(mode=0o700, parents=True, exist_ok=True)
     started = time.monotonic()
+    sel = selectors.DefaultSelector()
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except OSError as exc:
+        sel.close()
         return {"outcome": "spawn-error", "error": str(exc), "env_keys": sorted(env)}, b"", b""
-    sel = selectors.DefaultSelector()
     output = {"stdout": bytearray(), "stderr": bytearray()}
-    for name, pipe in (("stdout", proc.stdout), ("stderr", proc.stderr)):
-        assert pipe is not None
-        os.set_blocking(pipe.fileno(), False)
-        sel.register(pipe, selectors.EVENT_READ, name)
     outcome = "exit"
     error = None
     try:
+        for name, pipe in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+            assert pipe is not None
+            os.set_blocking(pipe.fileno(), False)
+            sel.register(pipe, selectors.EVENT_READ, name)
         while sel.get_map():
             remaining = timeout - (time.monotonic() - started)
             if remaining <= 0:
@@ -385,20 +422,15 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
                     break
             if outcome != "exit":
                 break
-        if outcome != "exit":
-            kill_group(proc)
-            rc = proc.wait(timeout=5)
-        else:
-            remaining = timeout - (time.monotonic() - started)
+        if outcome == "exit":
             try:
-                rc = proc.wait(timeout=max(0, remaining))
+                wait_exited(proc, max(0, timeout - (time.monotonic() - started)))
             except subprocess.TimeoutExpired:
                 outcome = "timeout"
-                kill_group(proc)
-                rc = proc.wait(timeout=5)
         # A check can exit after starting a child that closed inherited pipes.
         # It still belongs to this process group and must not outlive the run.
         kill_group(proc)
+        rc = proc.wait(timeout=5)
     except KeyboardInterrupt:
         abandon(proc)
         raise
@@ -548,8 +580,10 @@ def review(wrapper: Path, role: str, model: str, workspace: Path, spec: Path,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         try:
-            rc = proc.wait(timeout=600)
-        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            wait_exited(proc, 600)
+            kill_group(proc)  # a child of the wrapper must not outlive the review
+            rc = proc.wait(timeout=5)
+        except (KeyboardInterrupt, OSError, subprocess.TimeoutExpired):
             abandon(proc)
             raise
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -796,8 +830,12 @@ def main() -> int:
     if run_dir.exists() or run_dir.is_symlink():
         print(f"eval-trio: output directory already exists: {run_dir}", file=sys.stderr)
         return EXIT["ERROR"]
-    run_dir.mkdir(mode=0o700)
-    run_dir.chmod(0o700)
+    try:
+        run_dir.mkdir(mode=0o700)
+        run_dir.chmod(0o700)
+    except OSError as exc:
+        print(f"eval-trio: cannot create the output directory: {exc}", file=sys.stderr)
+        return EXIT["ERROR"]
     args.output_dir = run_dir
     report: dict[str, Any] = {"schema_version": 1, "complete": False, "mode": None,
                               "status": "ERROR", "reason": "not_started", "inputs": {},
