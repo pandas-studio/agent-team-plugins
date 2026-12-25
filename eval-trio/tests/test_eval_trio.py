@@ -482,6 +482,9 @@ class ProcessGroupTests(unittest.TestCase):
         self.killpg = os.killpg
         self.refused = []
 
+    LEAVES_A_CHILD = ("import subprocess; q = subprocess.DEVNULL; "
+                      "subprocess.Popen(['sleep', '30'], stdout=q, stderr=q)")
+
     def refuse_exited(self, pid, signum):
         """End the group, wait until its leader is a zombie, then answer as macOS does."""
         try:
@@ -520,9 +523,21 @@ class ProcessGroupTests(unittest.TestCase):
     def test_a_denied_cleanup_keeps_why_the_check_was_stopped(self):
         with mock.patch.object(os, "killpg", self.deny), \
                 mock.patch.object(self.impl, "group_has_live_member", return_value=True):
-            self.assertEqual(self.run_check("import time; time.sleep(30)", 0.2)["outcome"], "timeout")
-            self.assertEqual(self.run_check("print('x' * 5000)")["outcome"], "output-limit")
+            for outcome, code, timeout in (("timeout", "import time; time.sleep(30)", 0.2),
+                                           ("output-limit", "print('x' * 5000)", 5),
+                                           ("process-error", self.LEAVES_A_CHILD, 5)):
+                with self.subTest(outcome=outcome):
+                    result = self.run_check(code, timeout)
+                    self.assertEqual(result["outcome"], outcome)
+                    self.assertIn("Operation not permitted", result["error"])
         self.assertTrue(self.refused)
+
+    def test_a_child_left_by_a_finished_check_is_killed(self):
+        with mock.patch.object(os, "killpg", side_effect=self.killpg) as killpg:
+            result = self.run_check(self.LEAVES_A_CHILD)
+        self.assertEqual(result["outcome"], "exit")
+        killpg.assert_called_once()
+        self.assertFalse(self.impl.group_has_live_member(killpg.call_args.args[0]))
 
     def test_a_denied_cleanup_does_not_replace_an_interrupt(self):
         with mock.patch.object(os, "killpg", self.deny), \

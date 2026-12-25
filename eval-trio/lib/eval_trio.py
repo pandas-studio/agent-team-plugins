@@ -366,6 +366,7 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
         os.set_blocking(pipe.fileno(), False)
         sel.register(pipe, selectors.EVENT_READ, name)
     outcome = "exit"
+    error = None
     try:
         while sel.get_map():
             remaining = timeout - (time.monotonic() - started)
@@ -401,8 +402,9 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
     except KeyboardInterrupt:
         abandon(proc)
         raise
-    except (OSError, subprocess.TimeoutExpired):
-        # A failed cleanup does not change why the check was stopped.
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        # A failed cleanup does not change why the check was stopped, but is reported.
+        error = str(exc)
         outcome = "process-error" if outcome == "exit" else outcome
         abandon(proc)
         rc = proc.returncode
@@ -416,6 +418,8 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
             "stderr": bytes(output["stderr"][:output_cap]).decode("utf-8", "replace"),
             "stdout_sha256": digest(output["stdout"]), "stderr_sha256": digest(output["stderr"]),
             "env_keys": sorted(env)}
+    if error is not None:
+        result["error"] = error
     return result, bytes(output["stdout"]), bytes(output["stderr"])
 
 
@@ -683,7 +687,8 @@ def evaluate(args: argparse.Namespace, report: dict[str, Any], case: dict[str, A
                                      "output_files": output_files,
                                      "workspace_manifest_sha256": digest(json.dumps(manifest, sort_keys=True).encode())}
             if outcome["outcome"] != "exit" or outcome["rc"] < 0:
-                raise EvalError(f"check {check_id} {label}: {outcome['outcome']} rc={outcome.get('rc')}")
+                detail = f" ({outcome['error']})" if outcome.get("error") else ""
+                raise EvalError(f"check {check_id} {label}: {outcome['outcome']} rc={outcome.get('rc')}{detail}")
             if label == "head" and outcome["rc"] != 0:
                 report.update(status="FAIL", reason=f"head_check_failed:{check_id}")
             if label == "base":

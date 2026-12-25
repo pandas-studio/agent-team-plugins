@@ -118,7 +118,8 @@ eval-trio, PATH, Codex's enabled `dev-trio@pandas-studio` when
 review script is an error.
 
 Checks get only `PATH`, `LANG` and an empty `HOME` and `TMPDIR`. When a check
-ends or runs out of time, its process group is killed; a process that moved
+ends or runs out of time, its process group is killed. If the system refuses
+that, the report says so, and processes may still run. A process that moved
 itself to another group can survive. The reviewers keep your normal environment,
 because they need your logins, except for the variables that point Git at a
 repository.
@@ -167,8 +168,9 @@ submission files. Give the test as a check file and name its failure with a
 regex: with `rc` alone, a test that is missing on base can look like the
 expected failure. Timeouts, signal deaths, spawn errors and output-limit events are
 `ERROR`, never an expected base failure. Output is capped at 64 KiB combined;
-an over-cap result is `ERROR`, so a pattern cannot be silently missed. Full
-check output bytes are kept in `evidence/outputs/`; `checks.json` contains
+an over-cap result is `ERROR`, so a pattern cannot be silently missed. The output
+bytes that were read are kept in `evidence/outputs/`: all of them, unless the check
+was stopped. When models review, `checks.json` contains
 bounded excerpts, hashes, and paths to those files. The combined `checks.json`
 model attachment has a 128 KiB limit, including commands and check-file
 metadata; exceeding it is `ERROR`. Checks run once; non-determinism is not
@@ -181,7 +183,9 @@ Each check can set `timeout_seconds`; the default is 30.
 `report.json` schema version 1 is authoritative; `report.md` is a summary.
 The public schemas are in `schema/case.schema.json` and
 `schema/report.schema.json`.
-`mode` is `full`, `checks-only`, or `review-only` (no fixed checks). The final
+`mode` is `full`, `checks-only`, or `review-only` (no fixed checks), or `null` when
+the case was refused before a mode was set. `--checks-only` with no check is an
+`ERROR`. The final
 `status` and process exit code are independent of the mode:
 
 | Precedence | Condition | Status | Exit |
