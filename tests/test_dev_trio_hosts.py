@@ -2566,6 +2566,100 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call[:2] for call in self.recorded()], [["exec", "resume"]])
 
+    HINT_INSTALL = ("[ask-reviewer] install that CLI and log in to it, or correct the variable that names "
+                    "it. A plain review can also go to another reviewer with --model <id> "
+                    "(agent-team-models list shows the ids). dev-trio-doctor.sh checks the setup without "
+                    "calling a model.")
+    HINT_OVERRIDE = ("[ask-reviewer] REVIEWER_CLI names that executable for every reviewer model: correct "
+                     "it or unset it. dev-trio-doctor.sh checks the setup without calling a model.")
+
+    def test_a_missing_reviewer_cli_is_named_before_anything_is_written(self):
+        # #514: a Claude PM used to go on to the dispatch and report only
+        # "reviewer invocation failed"; the cause stayed in the transcript.
+        missing = str(self.root / "no-such-cli")
+        receipt = self.root / "caller-receipt.json"
+        tmp = self.root / "tmp-514"
+        tmp.mkdir()
+        for host in ("claude", "codex"):
+            for env, hint in (({"CODEX_CLI": missing}, self.HINT_INSTALL),
+                              ({"REVIEWER_CLI": missing}, self.HINT_OVERRIDE)):
+                with self.subTest(pm_host=host, env=sorted(env)):
+                    self.reset_run_state()
+                    receipt.write_text("")  # a loop caller reserves an empty file
+                    result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "codex", "q",
+                                          DEV_TRIO_PM_HOST=host, DEV_TRIO_REVIEW_RECEIPT=str(receipt),
+                                          TMPDIR=str(tmp), **env)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(receipt.read_text(), "")
+                    self.assertEqual(list(tmp.iterdir()), [])
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr.splitlines(),
+                                     [f"dev-trio: CLI not found: {missing} (model=codex)", hint])
+                    self.assertEqual(self.recorded(), [])
+                    self.assertFalse((self.workspace / ".dev-trio").exists())
+
+    def test_a_default_reviewer_cli_absent_from_path_is_named(self):
+        # No override: the registry's bare `codex` is looked for on PATH.
+        bin_dir = self.root / "bin514"
+        bin_dir.mkdir()
+        self.link_host_path_without_stdbuf(bin_dir)
+        (bin_dir / "codex").unlink(missing_ok=True)
+        self.env.pop("CODEX_CLI")
+        for host in ("claude", "codex"):
+            with self.subTest(pm_host=host):
+                self.reset_run_state()
+                result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "codex", "q",
+                                      DEV_TRIO_PM_HOST=host, PATH=str(bin_dir))
+                self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+                self.assertEqual(result.stderr.splitlines(),
+                                 ["dev-trio: CLI not found: codex (model=codex)", self.HINT_INSTALL])
+                self.assertFalse((self.workspace / ".dev-trio").exists())
+
+    def test_a_readonly_status_variable_of_the_callers_does_not_change_the_cli_check(self):
+        for value in ("0", "2"):
+            for cli, code, starts in ((str(self.stub), 0, 1), (str(self.root / "no-such-cli"), 2, 0)):
+                with self.subTest(rc=value, starts=starts):
+                    self.reset_run_state()
+                    result = self.run_cli("ask-reviewer.sh", "--model", "codex", "q", DEV_TRIO_PM_HOST="claude",
+                                          CODEX_CLI=cli, BASH_ENV=self.bash_env("ro-rc", f"readonly rc={value}"))
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual(len(self.recorded()), starts)
+                    self.assertEqual(self.HINT_INSTALL in result.stderr, not starts, result.stderr)
+
+    def test_a_command_that_cannot_be_resolved_gets_no_install_hint(self):
+        # The registry's own refusal (rc 3) keeps its reason and adds nothing,
+        # on both hosts, before a log or a result exists.
+        config = json.dumps({"models": {"m514": {"env_command": "M514_CLI", "prompt_via": "stdin", "args": []}},
+                             "roles": {}})
+        for host in ("claude", "codex"):
+            with self.subTest(pm_host=host):
+                self.reset_run_state(config)
+                self.env.pop("M514_CLI", None)
+                result = self.run_cli("ask-reviewer.sh", "--summary", "--model", "m514", "q",
+                                      DEV_TRIO_PM_HOST=host)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, "registry: model 'm514' has no command\n")
+                self.assertEqual(self.recorded(), [])
+                self.assertFalse((self.workspace / ".dev-trio").exists())
+
+    def test_a_failed_login_probe_gets_no_install_or_override_hint(self):
+        for extra in ({}, {"REVIEWER_CLI": str(self.stub)}):
+            with self.subTest(extra=sorted(extra)):
+                self.reset_run_state()
+                result = self.run_cli("ask-reviewer.sh", "--model", "claude", "q", DEV_TRIO_PM_HOST="codex",
+                                      **self.SANDBOX_AUTH, **extra)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("dev-trio: Claude login unverified", result.stderr)
+                self.assertNotIn("[ask-reviewer]", result.stderr)
+
+    def test_a_claude_pm_still_probes_no_login(self):
+        self.reset_run_state()
+        result = self.run_cli("ask-reviewer.sh", "--model", "claude", "q", DEV_TRIO_PM_HOST="claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(["auth", "status", "--json"], self.recorded())
+        self.assertEqual(len(self.recorded()), 1)
+
     def test_resume_session_ignores_a_models_config_that_changes_while_it_runs(self):
         # The stub prints a well-formed review on stdout and writes no final.
         # While it runs, the models config gains a `codex` without final_args:

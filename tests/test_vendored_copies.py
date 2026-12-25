@@ -166,7 +166,7 @@ KNOWN_DIFF = {
     # takes an already-resolved command value as a second argument (#353).
     "host.sh shared functions": (
         "dev-trio/lib/host.sh", "debate-conductor/lib/host.sh", host_shared_sections,
-        "49d7af7abc1f94ce7fb123f235ae2aca2d64459d0b0cdfd89e5e1b113b0315fe",
+        "569271d8a5c2c7f5c3019755f2311eaf53febd170aceac1b7f372c38c791bdd8",
     ),
 }
 
