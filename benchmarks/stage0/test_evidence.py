@@ -248,6 +248,18 @@ class Claude(Home):
         self.assertEqual(got["model_observed"], "model-b")
         self.assertEqual(got["usage"], {"input_tokens": 7})
 
+    def test_an_effort_of_null_is_not_an_effort(self):
+        path = self.home / ".claude" / "projects" / "effort" / "s1.jsonl"
+        for recorded, expected in (([], None), ([None], None), (["high"], "high"), (["high", "high"], "high"),
+                                   (["high", None], "high, null"), (["low", "high"], "high, low"),
+                                   (["null"], "null"), ([""], None), (["", None], None)):
+            with self.subTest(recorded=recorded):
+                lines = [dict(claude_line("m%d" % at), effort=effort) for at, effort in enumerate(recorded)]
+                write_lines(path, lines or [claude_line("m0")])
+                got = evidence.collect("claude", self.home)
+                self.assertEqual(got["model_observed"], "model-b")
+                self.assertEqual(got["details"]["effort"], expected)
+
     def test_a_synthetic_message_is_not_a_model(self):
         write_lines(self.transcript(), [claude_line("m1", input_tokens=1), claude_line("m2", model="<synthetic>")])
         self.assertEqual(evidence.collect("claude", self.home)["model_observed"], "model-b")
