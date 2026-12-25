@@ -251,7 +251,7 @@ def collect_claude(home):
     if not files:
         return _result([], None, {}, "no transcript under .claude/projects")
     models, details, per_message = set(), {"sessions": len(files), "subagent_transcripts": len(subagents)}, {}
-    unnamed, broken, efforts = 0, set(), set()
+    unnamed, broken, efforts, null_effort = 0, set(), set(), False
     for path in files + subagents:
         named = set()
         for record in _records(path, broken):
@@ -264,14 +264,20 @@ def collect_claude(home):
             if "version" in record:
                 details["cli_version"] = record["version"]
             if "effort" in record:
-                efforts.add(str(record["effort"]))
+                if record["effort"] is None:
+                    null_effort = True
+                else:
+                    efforts.add(str(record["effort"]))
             if isinstance(message.get("usage"), dict):
                 key = message.get("id")
                 per_message[key if isinstance(key, str) else len(per_message)] = message["usage"]
         models |= named
         unnamed += not named
     details["transcripts_without_a_model"] = unnamed
+    # A null beside a named effort stays visible: those messages may have run at another one.
     details["effort"] = ", ".join(sorted(efforts)) or None
+    if details["effort"] and null_effort:
+        details["effort"] += ", null"
     usage = None
     if per_message:
         usage = {}
