@@ -8,7 +8,7 @@ import os
 import stat
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -101,6 +101,36 @@ def _publish(fd: int, name: str, content: bytes) -> bool:
                 failure.add_note(f"artifact cleanup also failed: {exc}")
         elif cleanup_errors:
             raise cleanup_errors[0]
+
+
+def create_ignored_directory(path: Path) -> bool:
+    """Create PATH holding a `.gitignore` that hides all of it from Git.
+
+    Returns whether this call created it. A path that exists is left as it is,
+    whatever it holds: `*` in a directory of the user's own would hide their
+    files.
+
+    Known limits, all within the moment between the two steps. A process killed
+    there leaves a directory without the rule, and later calls treat it as the
+    user's. So does a write that fails while a second run already uses the
+    directory; that run goes on without the rule. And a directory that another
+    process puts at PATH there gets the rule.
+    """
+    path = path.expanduser().absolute()
+    with directory_fd(path.parent) as parent:
+        try:
+            os.mkdir(path.name, dir_fd=parent)
+        except FileExistsError:
+            return False
+        try:
+            with directory_fd(path, create=False) as fd:
+                _publish(fd, ".gitignore", b"*\n")
+        except BaseException:
+            with suppress(OSError):  # not empty: another run is using it already
+                os.rmdir(path.name, dir_fd=parent)
+            raise
+        os.fsync(parent)
+    return True
 
 
 @dataclass(frozen=True)

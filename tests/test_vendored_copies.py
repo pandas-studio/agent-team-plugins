@@ -166,7 +166,7 @@ KNOWN_DIFF = {
     # takes an already-resolved command value as a second argument (#353).
     "host.sh shared functions": (
         "dev-trio/lib/host.sh", "debate-conductor/lib/host.sh", host_shared_sections,
-        "49d7af7abc1f94ce7fb123f235ae2aca2d64459d0b0cdfd89e5e1b113b0315fe",
+        "569271d8a5c2c7f5c3019755f2311eaf53febd170aceac1b7f372c38c791bdd8",
     ),
 }
 
@@ -258,6 +258,10 @@ class VendoredCopyTests(unittest.TestCase):
             f"the log-directory checks in {LOG_DIR_COPIES[1]} no longer match {LOG_DIR_COPIES[0]}; "
             "edit dev-trio's and copy the section over, changing only the names. Difference:\n"
             + b"".join(diff_lines(a, b)).decode("utf-8", "backslashreplace"))
+
+    def test_team_log_directory_is_one_copy(self):
+        a, b = (function_section(path, read(path), "prepare_team_log_dir") for path in LOG_DIR_COPIES)
+        self.assertEqual(a, b, b"".join(diff_lines(a, b)).decode("utf-8", "backslashreplace"))
 
     def test_known_differences(self):
         for name, (path_a, path_b, normalise, expected) in KNOWN_DIFF.items():

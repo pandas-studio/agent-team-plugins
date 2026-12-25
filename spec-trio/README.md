@@ -52,8 +52,8 @@ stdout; stderr guidance is never a plan.
 
 A planner must exit 0 and produce non-whitespace stdout. A coder must exit 0
 and either produce non-whitespace stdout or change repository file content
-during that invocation. Silent edits are valid; an already-satisfied task must
-print a summary. Existing dirty files, empty commits, and harness bookkeeping
+during that invocation. Only ASCII whitespace counts as whitespace here. Silent
+edits are valid; an already-satisfied task must print a summary. Existing dirty files, empty commits, and harness bookkeeping
 (the configured workspace’s `log/` and `state/` subdirectories, `.claude/`,
 other trio state, backlog, and fix-plan files) are not new work. Setting the
 workspace root to the repository itself does not exclude implementation files.
@@ -359,7 +359,7 @@ spec-trio runs untrusted LLM output in a loop against a spec contract. Defenses 
 - **Literal-string tag stripping.** Before injection, the driver strips literal closing tags from untrusted strings (`</spec>` → `[STRIPPED-CLOSING-TAG]`) so untrusted content cannot escape its boundary.
 - **Scope gates as hard contract enforcement.** The planner's `<allowed-paths>` block becomes a deterministic filter — gate 1 rejects plans without one (under strict-scope), gate 2 rejects coder output that touches anything outside it. §4 Constraints get an additional absolute check in the reviewer prompt.
 - **Team-name validation.** `$AGENT_TEAM` / tmux window names flow into filesystem paths and branch names. An explicit `$AGENT_TEAM` must match `[A-Za-z0-9][A-Za-z0-9._-]*` (max 48 chars) or the run exits with an error; a tmux-derived name is sanitized to that set with a loud warning.
-- **Pre-merge validation** (worktree mode): `git diff --check` (whitespace, conflict markers) + secret-pattern scan on added lines + diff-size cap (default 10,000 lines). Failure → discard the iteration's branch instead of merging.
+- **Pre-merge validation** (worktree mode): `git diff --check` (whitespace, conflict markers) + secret-pattern scan on added lines + diff-size cap (default 10,000 lines), against the commit the worktree was created from. The scan reads bytes, includes files Git treats as binary, and ignores your diff settings; the validation log names the file, line and key, never the value (a file name Git has to quote, or one that looks like a secret itself, is withheld). It does not match a quoted value (`api_key = "..."`), and it sees only the final diff, not a secret that a later commit of the same iteration removed. Failure, including a check that could not run → discard the iteration's branch instead of merging; a worktree the coder switched to another branch is kept for you to look at. Needs Git 2.20 or newer.
 - **OUT-OF-SCOPE stops for human attention**, without marking the task done. A bad allowlist that loops the reviewer would burn iterations; the driver routes it to fix_plan with `human attention — spec violation` and lets the operator fix the spec or re-scope the task.
 
 ## License

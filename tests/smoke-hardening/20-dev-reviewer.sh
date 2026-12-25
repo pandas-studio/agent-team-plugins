@@ -26,6 +26,7 @@ done
 printf '## Verdict\nSHIP — argv fixture\n'
 STUB
 chmod +x "$STUB_CLI"
+ASK_ERR=""  # where a run's stderr goes; empty: discarded
 run_ask_codex() {
   # Clear the previous run's artifacts so a run that spawns nothing cannot pass
   # on them (several cases expect the same argv).
@@ -36,7 +37,7 @@ run_ask_codex() {
     CODEX_CLI="$STUB_CLI" CLAUDE_CLI="$STUB_CLI" STUB_ARGV="$TMP/argv" \
     AGENT_TEAM=smoke TMUX="" DEV_TRIO_LOG_DIR="$TMP/log" \
     AGENT_TEAM_MODELS_CONFIG="$TMP/no-models.json" \
-    "$@" "$ROOT/dev-trio/bin/ask-reviewer.sh" "${ASK_ARGS[@]}" >/dev/null 2>&1)
+    "$@" "$ROOT/dev-trio/bin/ask-reviewer.sh" "${ASK_ARGS[@]}" >/dev/null 2>"${ASK_ERR:-/dev/null}")
 }
 final_path() { printf '%s/log/smoke/%s' "$TMP" "$(readlink "$TMP/log/smoke/latest-reviewer.final.md")"; }
 # Compare argv slot by slot (one per line) so a merged "-c features.memories=false"
@@ -93,7 +94,7 @@ run_ask_researcher() { # <stdin context> [VAR=value]...; ASK_ARGS as for run_ask
     -u DEV_TRIO_PM_HOST -u MANIFEST_PARENT_TMP CODEX_CLI="$STUB_CLI" STUB_ARGV="$TMP/argv" \
     AGENT_TEAM=smoke TMUX="" DEV_TRIO_LOG_DIR="$TMP/log" \
     AGENT_TEAM_MODELS_CONFIG="$TMP/no-models.json" \
-    "$@" "$ROOT/dev-trio/bin/ask-researcher.sh" --model codex "${ASK_ARGS[@]}" >/dev/null 2>&1)
+    "$@" "$ROOT/dev-trio/bin/ask-researcher.sh" --model codex "${ASK_ARGS[@]}" >/dev/null 2>"${ASK_ERR:-/dev/null}")
 }
 # p402_block <first line> <end> <file>: the lines after the first line equal to
 # <first line>, up to the next line that is <end> (or, for an <end> ending in a
@@ -139,7 +140,9 @@ p402_case() { # <label> <focus/query> <stdin context> [VAR=value]...
 p402_case P -n -e
 # X: xpg_echo, which a caller's exported BASHOPTS turns on in bash 4.1 and later
 # (3.2 has no BASHOPTS, so there this case passes without the fix too). Under it
-# echo rewrites \n and \t and stops at \c.
+# echo rewrites \n and \t and stops at \c. Both wrappers also turn xpg_echo off
+# (#498), so this case checks the result of the two together: it no longer fails
+# when only one of those printf calls becomes echo again.
 p402_case X 'see a\tb C:\new\c tail' 'ctx a\tb C:\new\c tail
 next\tline' BASHOPTS=xpg_echo
 i=0
@@ -154,5 +157,34 @@ while [ "$i" -lt "${#P402_LABEL[@]}" ]; do
   i=$((i + 1))
 done
 assert_eq "$FAILED" 0
+
+# --- #498: a caller reads a run's paths from the closing `(log: …)` line, so it
+# must be whole, and start a line, when the log directory's name holds an escape
+# that echo acts on under xpg_echo. A BASH_ENV file turns xpg_echo on in every
+# bash; bash 3.2 has no BASHOPTS.
+printf 'shopt -s xpg_echo\n' > "$TMP/xpg-on.sh"
+assert_eq "$(BASH_ENV="$TMP/xpg-on.sh" bash -c 'echo "a\cb"')" a
+DIR498="$TMP"'/log498 a\tb\cd'
+p498_lines() { # <role> <xpg_echo file or empty>: the run's two path lines on stderr
+  local role="$1" rc=0 stem want ASK_ERR="$TMP/err498"
+  ASK_ARGS=(-- focus)
+  set -- "$2"
+  if [ "$role" = reviewer ]; then
+    run_ask_codex DEV_TRIO_LOG_DIR="$DIR498" BASH_ENV="$1" || rc=$?
+  else
+    run_ask_researcher ctx DEV_TRIO_LOG_DIR="$DIR498" BASH_ENV="$1" || rc=$?
+  fi
+  assert_eq "$rc" 0
+  stem="$(readlink "$DIR498/smoke/latest-$role.log")"
+  stem="$DIR498/smoke/${stem%.log}"
+  want="(log: $stem.log, final: $stem.final.md, rc=0)"
+  [ "$role" = researcher ] || want="(log: $stem.log, final: $stem.final.md, result: $stem.review.json, rc=0)"
+  assert_eq "$(grep '^(log: ' "$TMP/err498" || :)" "$want"
+  assert_eq "$(grep -cF "(raw: tail -F $DIR498/smoke/latest-$role.log)" "$TMP/err498" || :)" 1
+}
+for role in reviewer researcher; do
+  p498_lines "$role" ""
+  p498_lines "$role" "$TMP/xpg-on.sh"
+done
 
 smoke_done 20-dev-reviewer

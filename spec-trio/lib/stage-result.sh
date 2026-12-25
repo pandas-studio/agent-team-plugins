@@ -177,7 +177,9 @@ stage_run() {
     elif [ "$capture_rc" -ne 0 ]; then
       rc=6
     else
-      grep -q '[^[:space:]]' "$STAGE_STDOUT" || inspect_rc=$?
+      # LC_ALL=C: bytes that are not UTF-8 are an answer too (#480). Only ASCII
+      # whitespace is whitespace.
+      LC_ALL=C grep -q '[^[:space:]]' "$STAGE_STDOUT" || inspect_rc=$?
       case "$inspect_rc" in 0) has_stdout=1 ;; 1) ;; *) rc=6 ;; esac
       if [ -n "$root" ] && [ "$rc" -eq 0 ]; then
         after=$(stage_snapshot "$root" "$scratch/after") || rc=6

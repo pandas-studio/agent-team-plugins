@@ -342,6 +342,56 @@ class DebateHostTests(unittest.TestCase):
                 before = self.assert_round_pair_logged(log_root / "default", before)
                 self.assertEqual(sorted(p.name for p in log_root.iterdir()), ["default"])
 
+    def _untracked(self):
+        return subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                              cwd=self.workspace, check=True, capture_output=True,
+                              text=True).stdout.splitlines()
+
+    def test_a_debate_leaves_nothing_for_git_to_add(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.workspace, check=True)
+        for root in (None, self.workspace / "my logs"):
+            with self.subTest(root=root):
+                extra = {} if root is None else {"DEBATE_LOG_DIR": str(root)}
+                result = self.run_cli("debate.sh", "-n", "2", "fixture topic", AGENT_TEAM="fresh", **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                logs = (root or self.workspace / ".debate-conductor/log") / "fresh"
+                self.assertTrue((logs / "latest-debate/round-2-crit.md").is_file())
+                self.assertEqual(self._untracked(), [])
+                self.assertEqual((logs / ".gitignore").read_bytes(), b"*\n")
+                self.assertEqual((logs / ".gitignore").stat().st_mode & 0o777, 0o600)
+
+    def test_a_role_wrapper_on_its_own_leaves_nothing_for_git_to_add(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.workspace, check=True)
+        for script in ("ask-generator.sh", "ask-critic.sh"):
+            with self.subTest(script=script):
+                team = script.partition(".")[0]
+                result = process_group.run(
+                    [str(self.plugin / "lib" / script), "fixture prompt"], cwd=self.workspace,
+                    env=self.env | {"AGENT_TEAM": team}, stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                logs = self.workspace / ".debate-conductor/log" / team
+                self.assertEqual(len(self.role_logs(logs)), 1)
+                self.assertEqual(self._untracked(), [])
+                # A developer's own `*.log` rule would hide both files too.
+                self.assertEqual((logs / ".gitignore").read_bytes(), b"*\n")
+
+    def test_a_team_directory_that_was_there_before_gets_no_ignore_file(self):
+        # `*` there would hide the user's own files from Git.
+        subprocess.run(["git", "init", "-q"], cwd=self.workspace, check=True)
+        source = self.workspace / "src"
+        source.mkdir()
+        (source / "module.py").write_text("print()\n")
+        result = self.run_cli("debate.sh", "-n", "2", "fixture topic", AGENT_TEAM="src",
+                              DEBATE_LOG_DIR=str(self.workspace))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Continuing adds none either: the debate's directory was there before.
+        result = self.run_cli("debate.sh", "--continue-from", str(source / "latest-debate"), "-n", "2",
+                              "fixture topic", AGENT_TEAM="src")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.workspace.rglob(".gitignore")), [])
+        self.assertIn("?? src/module.py", self._untracked())
+
     def test_fresh_debate_in_a_herdr_tab_keeps_everything_under_the_tab_team(self):
         log_root = self.workspace / ".debate-conductor/log"
         receipt = self.root / "herdr-receipt.json"

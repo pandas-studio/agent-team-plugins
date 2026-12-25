@@ -130,8 +130,8 @@ stdout; stderr guidance is never a plan.
 
 A planner must exit 0 and produce non-whitespace stdout. A coder must exit 0
 and either produce non-whitespace stdout or change repository file content
-during that invocation. Silent edits are valid; an already-satisfied task must
-print a summary. Existing dirty files, empty commits, and harness bookkeeping
+during that invocation. Only ASCII whitespace counts as whitespace here. Silent
+edits are valid; an already-satisfied task must print a summary. Existing dirty files, empty commits, and harness bookkeeping
 (the configured workspace’s `log/` and `state/` subdirectories, `.claude/`,
 other trio state, backlog, and fix-plan files) are not new work. Setting the
 workspace root to the repository itself does not exclude implementation files.
@@ -378,7 +378,7 @@ Ralph runs untrusted LLM output in a loop. Defenses:
 - **Trust boundary in role prompts.** Untrusted data (task text, plan, prior fix_plan excerpts, research, prompt context) is always wrapped in named XML tags (`<task>`, `<plan>`, `<fix_plan_md>`, `<research>`, `<prompt_md>`). The role prompts (`lib/roles/{planner,worker}.md`) instruct the model to treat tag contents as data, not instructions.
 - **Literal-string tag stripping.** Before injection, the driver strips literal closing tags from untrusted strings (`</task>` → `[STRIPPED-CLOSING-TAG]`) so untrusted content cannot escape its boundary.
 - **Team-name validation.** `$AGENT_TEAM` / tmux window names flow into filesystem paths and branch names. An explicit `$AGENT_TEAM` must match `[A-Za-z0-9][A-Za-z0-9._-]*` (max 48 chars) or the run exits with an error; a tmux-derived name is sanitized to that set with a loud warning.
-- **Pre-merge validation** (worktree mode): `git diff --check` (whitespace, conflict markers) + secret-pattern scan on added lines + diff-size cap (default 10,000 lines). Failure → discard the iteration's branch instead of merging.
+- **Pre-merge validation** (worktree mode): `git diff --check` (whitespace, conflict markers) + secret-pattern scan on added lines + diff-size cap (default 10,000 lines), against the commit the worktree was created from. The scan reads bytes, includes files Git treats as binary, and ignores your diff settings; the validation log names the file, line and key, never the value (a file name Git has to quote, or one that looks like a secret itself, is withheld). It does not match a quoted value (`api_key = "..."`), and it sees only the final diff, not a secret that a later commit of the same iteration removed. Failure, including a check that could not run → discard the iteration's branch instead of merging; a worktree the coder switched to another branch is kept for you to look at. Needs Git 2.20 or newer.
 - **Stop-hook tamper detection.** First invocation records SHA-256 of `PROMPT.md`; subsequent invocations compare. On mismatch, hook allows the stop and resets the iter counter so the operator can consciously restart.
 - **Fail-safe defaults.** Worktree without `--test-cmd` discards every iteration. Hook setup errors allow the stop rather than block forever.
 

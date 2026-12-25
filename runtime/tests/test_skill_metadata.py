@@ -1,15 +1,14 @@
 """Shipped skills must be loadable by their host's YAML parser."""
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-SKILLS = sorted(
-    [*ROOT.glob("*/*-skills/*/SKILL.md"), *ROOT.glob("runtime/skills/*/SKILL.md")]
-)
+SKILLS = sorted(ROOT.glob("*/*-skills/*/SKILL.md"))
 DEBATE = ROOT / "debate-conductor"
 
 
@@ -69,9 +68,9 @@ CONDUCT_HOST_FRONTMATTER = {
 
 
 def _manifest_skill(host_dir):
+    # Named by every manifest: both hosts also read a default skills/ directory.
     manifest = json.loads((RUNTIME / host_dir / "plugin.json").read_text())
-    skills = manifest.get("skills") or "./skills/"
-    return (RUNTIME / skills / "conduct" / "SKILL.md").resolve()
+    return (RUNTIME / manifest["skills"] / "conduct" / "SKILL.md").resolve()
 
 
 def _split(skill):
@@ -87,18 +86,18 @@ CONDUCT_CLAUDE_BLOCKS = [
     "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct-setup'",
     (
         "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' run \\\n"
-        "  --project-id demo --workspace . --spec SPEC.md \\\n"
-        "  --task 'implement the first vertical slice' \\\n"
-        "  --test-command 'pytest -q' \\\n"
-        "  --allow-path src --allow-path tests \\\n"
-        "  --exclude-path .reviewer-cache"
+        "  --project-id='demo' --workspace='.' --spec='SPEC.md' \\\n"
+        "  --task='implement the first vertical slice' \\\n"
+        "  --test-command='pytest -q' \\\n"
+        "  --allow-path='src' --allow-path='tests' \\\n"
+        "  --exclude-path='.reviewer-cache'"
     ),
     (
-        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id '<id>'\n"
-        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id '<id>'   # continue after a crash\n"
-        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision approve \\\n"
-        "  --reviewed-digest '<reviewed_change_sha256 from status>'\n"
-        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision reject"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id='<id>'\n"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id='<id>'   # continue after a crash\n"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id='<id>' --decision=approve \\\n"
+        "  --reviewed-digest='<reviewed_change_sha256 from status>'\n"
+        "'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id='<id>' --decision=reject"
     ),
 ]
 
@@ -127,9 +126,41 @@ def _fenced_blocks(text):
 def test_conduct_manifests_load_one_copy_each():
     claude = _manifest_skill(".claude-plugin")
     agy = _manifest_skill(".antigravity-plugin")
-    assert claude == (RUNTIME / "skills/conduct/SKILL.md").resolve()
+    assert claude == (RUNTIME / "claude-skills/conduct/SKILL.md").resolve()
     assert agy == (RUNTIME / "agy-skills/conduct/SKILL.md").resolve()
     assert claude != agy and claude.is_file() and agy.is_file()
+    assert not (RUNTIME / "skills").exists()  # agy would load it beside agy-skills/
+
+
+def _documented_argv():
+    """The arguments of every runtime command in the skills' code blocks."""
+    for block in CONDUCT_CLAUDE_BLOCKS[1:]:
+        for command in block.replace("\\\n", " ").splitlines():
+            yield shlex.split(command, comments=True)[1:]
+
+
+# Every other option takes text or a path the user chooses.
+CONSTRAINED = {"--decision"}
+
+
+def test_documented_values_reach_the_parser_when_they_start_with_a_dash():
+    from agent_team_graph.cli import build_parser
+
+    commands = list(_documented_argv())
+    assert [argv[0] for argv in commands] == ["run", "status", "resume", "approve", "approve"]
+    for argv in commands:
+        build_parser().parse_args(argv)
+        options = [arg.partition("=") for arg in argv[1:]]
+        assert all(name.startswith("--") and equals for name, equals, _ in options), argv
+        free = [index for index, (name, _, _) in enumerate(options) if name not in CONSTRAINED]
+        for index in free:
+            name = options[index][0]
+            for value in ("-x", "--help", "- a b"):
+                changed = [*argv[1:]]
+                changed[index] = f"{name}={value}"
+                got = getattr(build_parser().parse_args([argv[0], *changed]),
+                              name[2:].replace("-", "_"))
+                assert value in [str(item) for item in (got if isinstance(got, list) else [got])]
 
 
 @pytest.mark.parametrize("host", ["claude", "agy"])
@@ -139,6 +170,10 @@ def test_conduct_commands_are_exactly_the_documented_wrapper_calls(host):
     # Claude Code replaces the braced token at load; Antigravity does not.
     assert ("CLAUDE_PLUGIN_ROOT" in text) is (host == "claude")
     assert _fenced_blocks(text) == _expected_blocks(host)
+    # Approval is the user's: the skill must show what is approved, then wait.
+    stop = text[text.index("**Stop before `approve` and ask the user.**"):].split("\n\n")[0]
+    for part in ("reviewed_change_sha256", "excluded_paths_not_attested", "is not an approval"):
+        assert part in stop, part
 
 
 def test_conduct_copies_differ_only_where_the_host_does():

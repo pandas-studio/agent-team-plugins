@@ -38,23 +38,24 @@ differently, and the parked run then stops as `needs-human` — start a new run.
 
 ## Start a run
 
-Every argument below is required except `--max-attempts`, `--strict-ignored`,
-`--exclude-path`, `--role-timeout` and `--gate-timeout`.
-`--allow-path` is **repository-root-relative** and repeatable; anything the
-coder changes outside it fails the gate.
+Required: `--project-id`, `--spec`, `--task`, `--test-command` and at least one
+`--allow-path`. `--allow-path` is **repository-root-relative** and repeatable;
+anything the coder changes outside it fails the gate.
 
 ```bash
 '${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' run \
-  --project-id demo --workspace . --spec SPEC.md \
-  --task 'implement the first vertical slice' \
-  --test-command 'pytest -q' \
-  --allow-path src --allow-path tests \
-  --exclude-path .reviewer-cache
+  --project-id='demo' --workspace='.' --spec='SPEC.md' \
+  --task='implement the first vertical slice' \
+  --test-command='pytest -q' \
+  --allow-path='src' --allow-path='tests' \
+  --exclude-path='.reviewer-cache'
 ```
 
 Start with a clean worktree. Commit SPEC.md first or keep it outside the repository.
 Tracked/untracked pre-existing changes are reported before any model call; strict ignored
 mode also checks ignored files. Do not automatically exempt existing user files.
+Files the test command creates outside `--allow-path`, such as `__pycache__/`, fail the scope
+gate unless Git ignores them (with `--strict-ignored`, even then): check that before the run, and ask before you change `.gitignore`.
 The default is **2 total attempts (1 retry)**, with at most **5 total attempts**.
 Role timeouts, nonzero exits and empty answers consume an attempt. Successful plan/research
 outputs are reused. This does not bound retries or billing inside a model CLI.
@@ -63,21 +64,32 @@ outputs are reused. This does not bound retries or billing inside a model CLI.
 
 Each value you substitute (task text, paths, `<id>`, the digest) is one
 single-quoted word, and a `'` inside it is written `'\''`; never double quotes.
+Join it to its option with `=`, as above: after a space, a value that starts
+with `-` can be read as another option, and the command stops.
 
 The command prints a JSON view containing the `thread_id`. Keep it — every
-other subcommand takes it.
+other subcommand takes it. If you pass `--state-dir`, pass the same one to every
+later command.
+
+A new state directory gets a `.gitignore` that keeps the whole folder out of Git.
+One that was there before, including a `.agent-team` made before 0.1.21, is left
+as it is: if `git status` lists it, tell the user before anything runs `git add -A`.
 
 ## Inspect, resume, approve
 
 ```bash
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id '<id>'
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id '<id>'   # continue after a crash
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision approve \
-  --reviewed-digest '<reviewed_change_sha256 from status>'
-'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id '<id>' --decision reject
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' status  --thread-id='<id>'
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' resume  --thread-id='<id>'   # continue after a crash
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id='<id>' --decision=approve \
+  --reviewed-digest='<reviewed_change_sha256 from status>'
+'${CLAUDE_PLUGIN_ROOT}/bin/langgraph-conduct' approve --thread-id='<id>' --decision=reject
 ```
 
-Approving requires the `reviewed_change_sha256` you showed the user, from `status`. A
+**Stop before `approve` and ask the user.** Show them the review, the changed files,
+`reviewed_change_sha256` and `excluded_paths_not_attested` from `status`, then run the
+one command they choose. A request to start or resume a run is not an approval.
+
+Approving requires the `reviewed_change_sha256` you showed the user. A
 missing or different digest returns code 2 and leaves the checkpoint unchanged; re-read
 `status` and ask again. The receipt records it as `approved_change_sha256`. Rejecting
 needs no digest.
@@ -145,8 +157,10 @@ an already saved pending node.
   are computed from the filesystem against a base manifest recorded when the run
   starts (every tracked file's mode and content digest, plus the ignore rules
   that live outside the tree: `core.excludesFile` and `.git/info/exclude`,
-  frozen). Editing the index, config, refs or ignore rules mid-run cannot change
-  what is attested. Git is still asked which paths changed and must agree with
+  frozen). Editing the index, config, refs or those two rules mid-run cannot change
+  what is attested. A `.gitignore` inside the tree is not frozen: an edit to a tracked
+  one is attested, but new files it hides, which can include a new `.gitignore`, are
+  only listed in `ignored_paths`, unless `--strict-ignored` is on. Git is still asked which paths changed and must agree with
   the filesystem; any disagreement fails closed. That covers a file hidden by
   `info/exclude`, index surgery and a `core.fileMode=false` chmod, and it
   surfaces a CRLF rewrite or a case-only rename, so treat those as unsupported
@@ -161,7 +175,8 @@ an already saved pending node.
     reviewer see something other than the attested bytes. Keep the coder
     sandboxed without write access to `.git`.
 - Submodule and nested-repository content is never attested. Their set is frozen
-  at run start, and a new nested repository (including a `git init` by a tool),
+  at run start, and a new nested repository (including a `git init` by a tool; one
+  inside ignored content counts only with `--strict-ignored`),
   a moved submodule or a removed gitlink fails closed. Files named `.git` are
   never listed and never attested.
 - **Trust boundary: the coder must not be able to write the state-dir either.** Checkpoints

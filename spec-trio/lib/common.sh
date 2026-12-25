@@ -257,21 +257,23 @@ ralph_log() {
 # pop_top_task BACKLOG_FILE — echoes the first unchecked task line ("- [ ] ...")
 # and rewrites the file with that line marked done ("- [x] ..."). Empty echo +
 # rc=1 if no pending task remains, rc=2 on read or update failure.
+# LC_ALL=C: the backlog is read as bytes, so a byte that is not UTF-8 cannot fail
+# awk (#480). Only ASCII whitespace is whitespace.
 pop_top_task() {
   local f="$1"
   local task tmp
-  task=$(awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { print NR ":" $0; exit }' "$f") || return 2
+  task=$(LC_ALL=C awk '/^[[:space:]]*-[[:space:]]*\[ \][[:space:]]+/ { print NR ":" $0; exit }' "$f") || return 2
   [ -n "$task" ] || return 1
   local lineno="${task%%:*}" text="${task#*:}"
   tmp=$(mktemp "$f.XXXXXX") || return 2
   if ! cp -p "$f" "$tmp" ||
-     ! awk -v ln="$lineno" 'NR==ln { sub(/\[ \]/, "[x]") } { print }' "$f" > "$tmp" ||
+     ! LC_ALL=C awk -v ln="$lineno" 'NR==ln { sub(/\[ \]/, "[x]") } { print }' "$f" > "$tmp" ||
      ! mv -f "$tmp" "$f"; then
     rm -f "$tmp"
     return 2
   fi
   # strip leading "- [ ] " from text for caller convenience
-  echo "$text" | sed -E 's/^[[:space:]]*-[[:space:]]*\[[ x]\][[:space:]]+//'
+  echo "$text" | LC_ALL=C sed -E 's/^[[:space:]]*-[[:space:]]*\[[ x]\][[:space:]]+//'
 }
 
 # append_to_backlog FILE LINE — adds a new pending task to the bottom.
@@ -299,36 +301,70 @@ build_fix_plan_excerpt() {
   echo "$body"
 }
 
-# pre_merge_validate WT BASE_BRANCH ITER_BRANCH MAX_DIFF_LINES
+# awk: secret(s) returns the key name when s holds a key name, "=" or ":", and a value of 16
+# characters or more, else "". It reads bytes: run it under LC_ALL=C, where a byte that is
+# not UTF-8 cannot end the match (#486). The separators are ASCII whitespace and the UTF-8
+# bytes of the Unicode spaces. The value is spelled out 16 times: old mawk has no {16}.
+# shellcheck disable=SC2016
+_SECRET_AWK='
+  BEGIN {
+    sp = "([ \t\r\v\f]|\302\205|\302\240|\341\232\200|\342\200[\200-\212\250\251\257]|\342\201\237|\343\200\200)*"
+    key = "(api[_-]?key|secret[_-]?key|access[_-]?token|aws_secret|private[_-]?key|password)"
+    re = key sp "[:=]" sp
+    for (i = 0; i < 16; i++) re = re "[a-z0-9_/+=-]"
+  }
+  function secret(s) {
+    s = tolower(s)
+    if (!match(s, re)) return ""
+    s = substr(s, RSTART, RLENGTH)
+    match(s, key)
+    return substr(s, RSTART, RLENGTH)
+  }'
+
+# pre_merge_validate WT BASE ITER_BRANCH MAX_DIFF_LINES
 # Runs sanity checks on the worktree branch before fast-forward merging.
-# rc=0 → safe to merge, rc=1 → block merge (caller should discard).
+# rc=0 → safe to merge, rc=1 → block merge (caller should discard). A check that
+# could not run blocks too. BASE is the commit the worktree was created from: a
+# name such as HEAD would mean the worktree's own tip here, and an empty diff.
 # Checks (each failure prints to stderr):
 #   1. git diff --check         (whitespace errors, conflict markers)
-#   2. forbidden pattern scan   (likely-secret strings introduced by the diff)
-#   3. diff line count cap      (default MAX_DIFF_LINES=10000; override per call)
+#   2. diff line count cap      (default MAX_DIFF_LINES=10000; override per call)
+#   3. forbidden pattern scan   (likely-secret strings introduced by the diff)
+# Callers keep that stderr in a log a later model call may read, so no line of the
+# diff is printed, and git's own messages, which can quote content, are dropped.
 pre_merge_validate() {
   local wt="$1" base="$2" iter_branch="$3" max_lines="${4:-10000}"
-  local fail=0 have
+  local fail=0 have from n_lines found
+  # The user's diff settings must not decide what is checked.
+  local diff=(git -C "$wt" -c core.quotePath=false diff --no-ext-diff --no-textconv --no-color)
 
   # 0. the worktree must still be on its iteration branch — otherwise the
   # checks below would validate whatever history the coder switched to.
-  have=$(git -C "$wt" symbolic-ref --short HEAD 2>/dev/null || true)
-  if [ "$have" != "$iter_branch" ]; then
+  if ! have=$(git -C "$wt" symbolic-ref --short HEAD 2>/dev/null) || [ "$have" != "$iter_branch" ]; then
     ralph_log "  validate FAIL: worktree is on '${have:-<no branch>}', not $iter_branch"
+    return 1
+  fi
+  if ! from=$(git -C "$wt" merge-base "$base" HEAD 2>/dev/null); then
+    ralph_log "  validate FAIL: no common commit with the base $base"
     return 1
   fi
 
   # 1. whitespace / conflict marker check
-  if ! git -C "$wt" diff --check "$base"...HEAD >/dev/null 2>&1; then
+  if ! "${diff[@]}" --check "$from" HEAD -- >/dev/null 2>&1; then
     ralph_log "  validate FAIL: git diff --check (whitespace errors or conflict markers)"
-    git -C "$wt" diff --check "$base"...HEAD 2>&1 | sed 's/^/    /' >&2 || true
+    # git prints each reported line after its message, as "+<line>".
+    "${diff[@]}" --check "$from" HEAD -- 2>/dev/null \
+      | LC_ALL=C awk "$_SECRET_AWK"'
+          /^\+/ { next }
+          { print "    " (/^"/ || secret($0) != "" ? "(line withheld)" : $0) }' >&2 || true
     fail=1
   fi
 
   # 2. diff size cap
-  local n_lines
-  n_lines=$(git -C "$wt" diff "$base"...HEAD 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$n_lines" -gt "$max_lines" ]; then
+  if ! n_lines=$(set -o pipefail; "${diff[@]}" "$from" HEAD -- 2>/dev/null | wc -l | tr -d ' '); then
+    ralph_log "  validate FAIL: could not measure the diff"
+    fail=1
+  elif ! [ "$n_lines" -le "$max_lines" ]; then   # a cap that is no number refuses too
     ralph_log "  validate FAIL: diff is $n_lines lines (cap=$max_lines). Likely runaway iter; refusing merge."
     fail=1
   fi
@@ -337,14 +373,28 @@ pre_merge_validate() {
   # Pattern is intentionally narrow: looks for what *looks* like a secret being
   # introduced (added line containing one of these tokens followed by =/: and
   # a long-ish value). False positives are acceptable — operator can override.
-  local sus
-  sus=$(git -C "$wt" diff "$base"...HEAD 2>/dev/null \
-    | grep -E '^\+' \
-    | grep -iE '(api[_-]?key|secret[_-]?key|access[_-]?token|aws_secret|private[_-]?key|password)[[:space:]]*[:=][[:space:]]*[A-Za-z0-9_/+=-]{16,}' \
-    || true)
-  if [ -n "$sus" ]; then
-    ralph_log "  validate FAIL: suspected secret added in diff:"
-    echo "$sus" | head -5 | sed 's/^/    /' >&2
+  # --text reads files git calls binary, by a NUL or by an attribute. ">" marks an
+  # added line, so no content can pass for a header. A name git had to quote is
+  # withheld: its escapes could hide a value from secret().
+  if ! found=$(
+    set -o pipefail
+    git -C "$wt" -c core.quotePath=false diff-tree -r -M -p -U0 --text \
+      --output-indicator-new='>' "$from" HEAD -- 2>/dev/null \
+      | LC_ALL=C tr '\000' '\001' \
+      | LC_ALL=C awk "$_SECRET_AWK"'
+          /^\+\+\+ / {
+            sub(/\t$/, "")   # git ends a name that holds a space with a tab
+            path = /^\+\+\+ "/ || secret($0) != "" ? "(file name withheld)" : substr($0, 7)
+          }
+          /^@@ / { split(substr($3, 2), at, ","); n = at[1] - 1 }
+          /^[> ]/ { n++ }
+          /^>/ && (k = secret($0)) != "" && ++hits <= 5 { print "    " path ":" n ": " k }'
+  ); then
+    ralph_log "  validate FAIL: the secret scan could not run"
+    fail=1
+  elif [ -n "$found" ]; then
+    ralph_log "  validate FAIL: suspected secret added in diff (first 5; values not shown):"
+    printf '%s\n' "$found" >&2
     fail=1
   fi
 

@@ -21,7 +21,7 @@ from typing import Any
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command, Overwrite
 
-from .artifacts import ArtifactStore, directory_fd
+from .artifacts import ArtifactStore, create_ignored_directory, directory_fd
 from .graph import (
     GATE_TIMEOUT_SECONDS,
     ROLE_TIMEOUT_SECONDS,
@@ -224,6 +224,11 @@ def _execute(args: argparse.Namespace, thread_id: str, state_dir: Path,
     if args.command == "run":
         initial = _initial(args, thread_id)
         context = validate_run_input(initial, state_dir)
+        # Before the lock file, which would otherwise create the directory.
+        try:
+            create_ignored_directory(state_dir)
+        except OSError as exc:
+            raise ValueError(f"cannot create the state directory {state_dir}: {exc}") from exc
     lock = nullcontext() if args.command == "status" else _thread_lock(state_dir, thread_id)
     with lock, _open_runtime(state_dir, cancellation) as graph:
         snapshot = graph.get_state(config)

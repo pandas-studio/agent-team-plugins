@@ -77,13 +77,13 @@ dev_trio_check_cli() {
   # function must not run in a subshell), e.g. by ask-researcher.sh.
   DEV_TRIO_LOGIN_CHECK=
   host="$(dev_trio_host)" || return $?
-  [ "$host" = codex ] || return 0
   bin="$(registry_resolve_command "$model")" || return $?
   # An executable file on PATH, not a shell function of that name (#370).
   if ! registry_command_path "$bin" >/dev/null; then
     printf 'dev-trio: CLI not found: %s (model=%s)\n' "$bin" "$model" >&2
     return 2
   fi
+  [ "$host" = codex ] || return 0
   case "$model:${bin##*/}" in
     claude:*|claude-write:*|*:claude|*:claude.exe) ;;
     *) return 0 ;;
