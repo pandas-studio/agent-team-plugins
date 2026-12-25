@@ -59,8 +59,7 @@ TEST_CMD='false # replace-with-your-fast-unit-test-command'
 LOGS="$REPO/.ralph-trio/log/overnight"
 
 mkdir -p "$HOME/Library/LaunchAgents"
-# launchd needs the folder before the first run; the .gitignore keeps it out of Git.
-[ -e "$LOGS" ] || { (umask 077; mkdir -p "$LOGS") && echo '*' > "$LOGS/.gitignore"; }
+[ -d "$LOGS" ] || (umask 077; mkdir -p "${LOGS%/*}" && mkdir "$LOGS" && echo '*' > "$LOGS/.gitignore")
 "$RENDERER" \
   --repo "$REPO" \
   --ralph-solo-bin "$RALPH_SOLO_BIN" \
@@ -68,6 +67,9 @@ mkdir -p "$HOME/Library/LaunchAgents"
   --output "$PLIST"
 plutil -lint "$PLIST"
 ```
+
+launchd needs the log folder before the first run, so the block makes it, with a
+`.gitignore` that keeps it out of Git.
 
 The renderer requires absolute paths and replaces an existing output file
 atomically while preserving its file mode. It rejects an output path that is a

@@ -43,23 +43,23 @@ detect_team() {
   agent_team_detect_team
 }
 
-# ralph_make_run_dir DIR — mkdir -p, and a DIR that this call creates is kept out
-# of Git by a .gitignore holding `*`, which covers itself too. Without it
-# `git add -A` takes the transcripts, and a reviewer told to read every untracked
-# file reads them.
+# ralph_make_run_dir DIR — mkdir -p for a path that holds a slash, and a DIR that
+# this call creates is kept out of Git by a .gitignore holding `*`, which covers
+# itself too. Without it `git add -A` takes the transcripts, and a reviewer told to
+# read every untracked file reads them.
 # A DIR that was there before is left alone, empty or not: it may be the user's
 # (a link, or a workspace set to a source tree), and `*` would hide their files.
-# Same rule as dev_trio_prepare_team_log_dir, with the same two limits: a DIR that
-# another process makes between the look and the mkdir counts as this call's, and
-# a run killed before the write leaves a DIR that no later run adds the file to.
+# The last mkdir, without -p, tells the two apart: with a look before it, a path
+# such as missing/../DIR or a caller's readonly variable gave the wrong answer.
+# Known limit: a run killed before the write leaves a DIR that no later run adds
+# the file to.
 ralph_make_run_dir() {
-  local existed=1
-  [ -e "$1" ] || existed=0
-  mkdir -p "$1" || return
-  [ "$existed" -eq 0 ] || return 0
-  # noclobber: of two runs that start together, one makes the file. The inner
-  # subshell's stdout is the file, because after a failed write Bash 3.2 prints
-  # the text again on whatever stdout is.
+  [ ! -d "$1" ] || return 0
+  mkdir -p "${1%/*}" || return
+  # Not created here: another run was first, or mkdir -p says what is wrong.
+  mkdir "$1" 2>/dev/null || { mkdir -p "$1"; return; }
+  # noclobber keeps a file that is there. The inner subshell's stdout is the file,
+  # because after a failed write Bash 3.2 prints the text again on whatever stdout is.
   ( umask 077; set -C; ( printf '*\n' ) > "$1/.gitignore" ) 2>/dev/null || true
   # The run works without the file, so this is only a warning.
   [ -s "$1/.gitignore" ] || printf '%s: could not write %q; Git may list the files of this run\n' "${0##*/}" "$1/.gitignore" >&2 || true
@@ -217,7 +217,8 @@ merge_or_discard_worktree() {
   worktree_on_own_branch "$wt" "$iter" || return 1
   br=$(worktree_branch "$wt" "$iter")
   if [ "$passed" = "1" ]; then
-    if ! git -C "$orig" merge --ff-only "$br" >&2; then
+    # Without the option a file in the branch replaces an ignored one, such as a transcript.
+    if ! git -C "$orig" merge --ff-only --no-overwrite-ignore "$br" >&2; then
       # Keep the worktree too: callers record it as the recovery location.
       ralph_log "merge --ff-only failed for $br; leaving worktree $wt and its branch for inspection"
       return 1

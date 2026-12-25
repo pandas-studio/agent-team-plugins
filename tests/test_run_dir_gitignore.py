@@ -113,6 +113,54 @@ class RunDirGitignoreTests(unittest.TestCase):
                 self.assertEqual(self.call("/bin/bash", plugin, function, workspace).returncode, 0)
                 self.assertEqual(list(source.iterdir()), [])
 
+    def test_a_folder_with_files_is_never_taken_for_a_new_one(self):
+        for plugin, function, kind in FUNCTIONS:
+            for workspace, before in (("missing/..", ""), (".", "readonly existed=0"), (".", "")):
+                with self.subTest(plugin=plugin, function=function, workspace=workspace, before=before):
+                    cwd = Path(tempfile.mkdtemp(dir=self.root))
+                    folder = cwd / kind / "x"
+                    folder.mkdir(parents=True)
+                    (folder / "mine").write_text("x")
+                    script = f'{before}\n. "$PLUGIN_ROOT/lib/common.sh"; "$1"'
+                    result = self.run_in(["/bin/bash", "-c", script, "_", function], cwd, PLUGIN_ROOT=str(ROOT / plugin),
+                                         RALPH_TRIO_WORKSPACE=workspace, SPEC_TRIO_WORKSPACE=workspace)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertEqual([p.name for p in folder.iterdir()], ["mine"])
+
+    def test_runs_that_start_together_write_one_file(self):
+        script = '. "$PLUGIN_ROOT/lib/common.sh"; for i in 1 2 3 4 5 6 7 8; do init_log_dir & done; wait'
+        for _ in range(10):
+            workspace = Path(tempfile.mkdtemp(dir=self.root))
+            result = self.run_in(["/bin/bash", "-c", script], self.root, PLUGIN_ROOT=str(ROOT / "ralph-trio"),
+                                 RALPH_TRIO_WORKSPACE=str(workspace))
+            self.assertEqual((result.stdout, result.stderr), (f"{workspace}/log/x\n" * 8, ""))
+            self.assertEqual((workspace / "log/x/.gitignore").read_bytes(), b"*\n")
+
+    def test_a_merge_does_not_replace_an_ignored_transcript(self):
+        for plugin in ("ralph-trio", "spec-trio"):
+            with self.subTest(plugin=plugin):
+                repo = self.repo(f"merge-{plugin}")
+
+                def call(*args):
+                    return self.run_in(["/bin/bash", "-c", '. "$PLUGIN_ROOT/lib/common.sh"; "$@"', "_", *args], repo,
+                                       PLUGIN_ROOT=str(ROOT / plugin))
+
+                made = call("with_worktree", "1", "HEAD")
+                self.assertEqual(made.returncode, 0, made.stderr)
+                tree = Path(made.stdout.strip())
+                self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
+                for root, text in ((repo, "original"), (tree, "other")):
+                    (root / "logs").mkdir()
+                    (root / "logs/run.log").write_text(text)
+                (repo / "logs/.gitignore").write_text("*\n")
+                for args in (("add", "-A"), ("commit", "-qm", "logs")):
+                    self.assertEqual(self.run_in([*GIT, *args], tree).returncode, 0)
+                merged = call("merge_or_discard_worktree", tree, "1", "1", repo)
+                self.assertEqual(merged.returncode, 1, merged.stderr)
+                self.assertIn("would be overwritten", merged.stderr)
+                self.assertEqual((repo / "logs/run.log").read_text(), "original")
+                self.assertTrue(tree.is_dir())
+
     def test_a_file_that_cannot_be_written_is_a_warning(self):
         # printf fails only where it writes the rule, as on a full disk.
         full = 'printf() { if [ "$1" = "*\\\\n" ]; then return 1; fi; builtin printf "$@"; }'
@@ -127,12 +175,13 @@ class RunDirGitignoreTests(unittest.TestCase):
 
     def test_the_documented_launchd_folder_is_kept_out_of_git(self):
         readme = (ROOT / "ralph-trio/README.md").read_text(encoding="utf-8")
-        lines = [line for line in readme.splitlines() if line.startswith(("LOGS=", '[ -e "$LOGS" ]'))]
+        lines = [line for line in readme.splitlines() if line.startswith(("LOGS=", '[ -d "$LOGS" ]'))]
         self.assertEqual(len(lines), 2)
         repo = self.repo("launchd")
-        for _ in range(2):
-            result = self.run_in(["/bin/bash", "-c", "\n".join(['REPO="$PWD"', *lines])], repo)
-            self.assertEqual(result.returncode, 0, result.stderr)
+        zsh = [shutil.which("zsh")] if shutil.which("zsh") else []
+        for shell in ("/bin/bash", *zsh, "/bin/bash"):  # the first makes it, the others find it
+            result = self.run_in([shell, "-c", "\n".join(['REPO="$PWD"', *lines])], repo)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
         logs = repo / ".ralph-trio/log/overnight"
         (logs / "launchd.stdout.log").write_text("x")
         self.assertEqual(self.added(repo), [])
