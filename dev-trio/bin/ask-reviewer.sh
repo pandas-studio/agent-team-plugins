@@ -724,15 +724,32 @@ else
   case $? in 1) ;; *) exit 2 ;; esac
 fi
 
-REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" || exit $?
+# The executable is looked for on every PM host, before any log, result or
+# receipt is written. Exit 2 without a failed login probe is the missing
+# executable: say what to do next.
+# The status is a positional parameter: a variable, local or not, would take the
+# value of a readonly one of the caller's (BASH_ENV) and refuse an installed CLI.
+reviewer_check_cli() {
+  REGISTRY_CMD_OVERRIDE="${REVIEWER_CLI:-}" dev_trio_check_cli "$REVIEWER_MODEL" && return 0
+  set -- "$?"
+  if [ "$1" -eq 2 ] && [ -z "${DEV_TRIO_LOGIN_CHECK:-}" ]; then
+    if [ -n "${REVIEWER_CLI:-}" ]; then
+      echo '[ask-reviewer] REVIEWER_CLI names that executable for every reviewer model: correct it or unset it. dev-trio-doctor.sh checks the setup without calling a model.' >&2
+    else
+      echo '[ask-reviewer] install that CLI and log in to it, or correct the variable that names it. A plain review can also go to another reviewer with --model <id> (agent-team-models list shows the ids). dev-trio-doctor.sh checks the setup without calling a model.' >&2
+    fi
+  fi
+  return "$1"
+}
+reviewer_check_cli || exit $?
 
 # The capture mode, decided once for this run (#299): the dispatch and the
 # transcript fallback after it both follow this decision, whatever the models
 # config says by then. It is kept as a function, not a variable, which no
 # env_command can name (the registry reads the override from the entry
 # snapshot, #317). Unreadable is a setup error (#296).
-# The definition rule first, on every PM host (a Claude PM's dev_trio_check_cli
-# checks nothing): a malformed final_args gets the rule's reason, not a read error.
+# The definition rule first: a malformed final_args gets the rule's reason, not a
+# read error.
 registry_check_model "$REVIEWER_MODEL" || exit $?
 if registry_has_final "$REVIEWER_MODEL"; then
   reviewer_final_is_native() { return 0; }
