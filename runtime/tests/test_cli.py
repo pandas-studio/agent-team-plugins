@@ -179,6 +179,23 @@ def test_a_state_directory_that_cannot_be_made_stops_before_models(cli_run, monk
     assert runner.roles == [] and not state.exists()
 
 
+def test_a_failing_test_command_stops_at_the_gate_when_sigchld_is_ignored(cli_run):
+    """A caller that ignores SIGCHLD hands that down; Linux then reported status 0 (#533)."""
+    import json
+    import signal
+    from pathlib import Path
+
+    invoke, _, _, _ = cli_run
+    original = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        rc, view = invoke("run", "--max-attempts", "1", "--test-command", "false")
+    finally:
+        signal.signal(signal.SIGCHLD, original)
+    gate = next(a for a in view["artifacts"] if a["name"] == "40-gate-attempt-1.json")
+    assert json.loads(Path(gate["path"]).read_text())["returncode"] == 1
+    assert rc != 0 and view["status"] != "awaiting-approval"
+
+
 @pytest.mark.parametrize("database_exists", [False, True])
 @pytest.mark.parametrize("command, extra", [("status", []), ("resume", []),
                                            ("approve", ["--decision", "reject"])])

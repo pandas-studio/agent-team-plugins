@@ -109,6 +109,18 @@ def test_already_ignored_signal_stays_ignored(signum):
             signal.signal(s, handler)
 
 
+def test_ignored_sigchld_does_not_hide_an_exit_status(tmp_path):
+    original = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        with signal_handlers(Cancellation()):
+            assert signal.getsignal(signal.SIGCHLD) is signal.SIG_DFL
+            result = run_process(["sh", "-c", "exit 1"], cwd=tmp_path, timeout=5)
+        assert signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGCHLD, original)
+    assert result.returncode == 1
+
+
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_cli_signal_cleans_child_and_preserves_nonapproval_status(tmp_path, signum):
     import json

@@ -37,6 +37,10 @@ def signal_handlers(cancellation: Cancellation) -> Iterator[None]:
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(signum) is not signal.SIG_IGN:
             previous[signum] = signal.signal(signum, cancel)
+    # An ignored SIGCHLD is different: Linux then discards the exit status of every
+    # child, and a test command that failed would pass the gate with status 0 (#533).
+    if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        previous[signal.SIGCHLD] = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     try:
         yield
     finally:
