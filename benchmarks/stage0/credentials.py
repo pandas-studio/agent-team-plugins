@@ -81,7 +81,7 @@ def ask(cli):
     except getpass.GetPassWarning:
         raise Missing("this terminal would show the key; nothing was stored") from None
     except (EOFError, KeyboardInterrupt):
-        raise Missing("no key was typed; nothing was stored") from None
+        raise Missing("the prompt was left; nothing was stored") from None
 
 
 def store(cli):
@@ -97,12 +97,13 @@ def store(cli):
     except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt, Missing):
         kept = False
     if not kept:
-        raise Missing("the keychain did not keep the key as it was typed; %s" % remove(cli))
+        raise Missing("it could not be confirmed that the keychain has the key as it was typed; %s" % remove(cli))
     return "stored %s, %d characters" % (SERVICES[cli], len(key))
 
 
 def remove(cli):
-    """Delete the item, so that no runner takes what store() could not confirm; says how that went."""
+    """Delete the item, also one of an earlier store(), so that no runner takes what could not be
+    confirmed; says how that went."""
     service = SERVICES[cli]
     try:
         done = subprocess.run(["security", "delete-generic-password", "-a", "stage0", "-s", service],

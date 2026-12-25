@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -92,10 +93,10 @@ class Read(unittest.TestCase):
 
     def test_a_prompt_that_would_show_the_key_or_is_left_stores_nothing(self):
         def shows(prompt):
-            credentials.warnings.warn("Can not control echo on the terminal.", credentials.getpass.GetPassWarning)
+            warnings.warn("Can not control echo on the terminal.", credentials.getpass.GetPassWarning)
             self.fail("the key was asked for all the same")
-        for prompt, words in ((shows, "would show the key"), (EOFError(), "no key was typed"),
-                              (KeyboardInterrupt(), "no key was typed")):
+        for prompt, words in ((shows, "would show the key"), (EOFError(), "the prompt was left"),
+                              (KeyboardInterrupt(), "the prompt was left")):
             with mock.patch.object(credentials.subprocess, "run") as run, \
                     mock.patch.object(credentials.getpass, "getpass", side_effect=prompt), \
                     contextlib.redirect_stderr(io.StringIO()) as said:

@@ -230,15 +230,17 @@ minutes at most).
 A call that fails or times out also stops the run. The attempt stays a failure
 and stays in the count; when the cause is gone, remove `RUN_DIR/stopped` and
 start the same command again, which goes on with the next attempt. The same
-holds for a refused key: store the right one first. A new `RUN_DIR` counts its
-calls from zero and repeats those already made, so ask the repository owner
-before starting one.
+holds for a refused key, but first search `RUN_DIR` for it (step 1 below), as
+that is not possible once it is replaced, and then store the right one. A new
+`RUN_DIR` counts its calls from zero and repeats those already made, so ask
+the repository owner before starting one.
 
 ### After the run
 
 1. `python3 benchmarks/stage0/credentials.py search "$RUN_DIR"`. It needs both
    keys, so do it before the next step. Unless it says `not found` for both,
-   publish nothing of the run.
+   publish nothing of the run. Publish nothing either of an attempt whose
+   `attempt.json` has another `key_search` than `not found`.
 2. Revoke both keys, whatever came of the run, and delete the two items:
    `security delete-generic-password -a stage0 -s stage0-benchmark-codex`, and
    the same for `-claude`.

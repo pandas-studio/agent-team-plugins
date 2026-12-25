@@ -544,8 +544,8 @@ def judge_model(directory, record, stub):
                       finished=directory)
     if not stub and record["process_exit"] != 0:
         ended = "timed out" if record["timed_out"] else "exited %s" % record["process_exit"]
-        raise Stopped("%s stays a failure: the call %s. Look into its stderr.txt and log/ whether the next one "
-                      "would fail too." % (record["attempt"], ended), finished=directory)
+        raise Stopped("%s stays a failure: the call %s. Look into what it wrote (stderr.txt, and log/ or "
+                      "stdout.txt) whether the next one would fail too." % (record["attempt"], ended), finished=directory)
     mark_done(directory)
 
 
