@@ -1575,6 +1575,72 @@ class DebateHostTests(unittest.TestCase):
         metadata = json.loads((first_dir / "models.json").read_text())
         self.assertTrue(metadata["rotate"])
 
+    def test_malformed_round_filenames_do_not_prove_rotation(self):
+        for name, make_dir in (
+            ("round-2-gen-agy.md", True),
+            ("round-0-gen-agy.md", False),
+            ("round-2-backup-crit-agy.md", False),
+            ("round-2-crit-.md", False),
+        ):
+            with self.subTest(name=name):
+                result = self.run_cli("debate.sh", "-n", "1", "fixture topic")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                first_dir = self.latest_debate()
+                metadata = json.loads((first_dir / "models.json").read_text())
+                metadata["rotate"] = "unknown"
+                (first_dir / "models.json").write_text(json.dumps(metadata))
+                candidate = first_dir / name
+                if make_dir:
+                    candidate.mkdir()
+                else:
+                    candidate.touch()
+                result = self.run_cli(
+                    "debate.sh", "--continue-from", str(first_dir), "-n", "1", "fixture topic"
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("no rotated round file shows it was on", result.stderr)
+
+    def test_only_a_round_file_this_script_writes_proves_rotation(self):
+        nocasematch = self.root / "nocasematch.sh"
+        nocasematch.write_text("shopt -s nocasematch\n")
+        result = self.run_cli("debate.sh", "-n", "1", "fixture topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_dir = self.latest_debate()
+        metadata = json.loads((first_dir / "models.json").read_text())
+        metadata["rotate"] = "unknown"
+        (first_dir / "models.json").write_text(json.dumps(metadata))
+        original = self.root / "original"
+        shutil.copytree(first_dir, original, symlinks=True)
+        target = self.root / "answer.md"
+        target.write_text("answer\n")
+        refusal = "no rotated round file shows it was on"
+        for name, link, env, proves in (
+            ("round-2-gen-agy.md", True, {}, False),
+            ("round-000-gen-agy.md", False, {}, False),
+            ("round-2x-gen-agy.md", False, {}, False),
+            ("round-2-GEN-backup-crit-agy.md", False, {"BASH_ENV": str(nocasematch)}, False),
+            ("round-002-crit-kimi-code.md", False, {}, True),
+        ):
+            with self.subTest(name=name):
+                # An accepted run saves its rotation and leaves a round file, so each
+                # case starts from the original debate.
+                shutil.rmtree(first_dir)
+                shutil.copytree(original, first_dir, symlinks=True)
+                candidate = first_dir / name
+                if link:
+                    candidate.symlink_to(target)
+                else:
+                    candidate.write_text("answer\n")
+                result = self.run_cli("debate.sh", "--continue-from", str(first_dir),
+                                      "-n", "1", "fixture topic", **env)
+                if proves:
+                    # Rotation is on, so the run looks for round 1 under a rotated name.
+                    self.assertNotIn(refusal, result.stderr)
+                    self.assertIn("round-1-gen-agy.md", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(refusal, result.stderr)
+
     def test_non_string_saved_model_falls_back_to_round_marker(self):
         result = self.run_cli("debate.sh", "-n", "2", "fixture topic")
         self.assertEqual(result.returncode, 0, result.stderr)

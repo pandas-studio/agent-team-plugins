@@ -620,15 +620,14 @@ infer_marker_model() {
 }
 
 infer_rotation_from_files() {
-  local file base rest file_round
+  local file base pattern='^round-0*[1-9][0-9]*-(gen|crit)-.+[.]md$'
+  # A nocasematch set by a BASH_ENV file would accept a role in any case. The
+  # caller reads this function through $( ), so the option stays off only here.
+  shopt -u nocasematch
   for file in "$DEBATE_DIR"/round-*-gen-*.md "$DEBATE_DIR"/round-*-crit-*.md; do
-    [ -e "$file" ] || continue
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
     base="${file##*/}"
-    rest="${base#round-}"
-    file_round="${rest%%-*}"
-    case "$file_round" in
-      ""|*[!0-9]*) continue ;;
-    esac
+    [[ "$base" =~ $pattern ]] || continue
     printf 'true\n'
     return
   done
