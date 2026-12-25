@@ -193,7 +193,7 @@ def test_a_failing_test_command_stops_at_the_gate_when_sigchld_is_ignored(cli_ru
         signal.signal(signal.SIGCHLD, original)
     gate = next(a for a in view["artifacts"] if a["name"] == "40-gate-attempt-1.json")
     assert json.loads(Path(gate["path"]).read_text())["returncode"] == 1
-    assert rc != 0 and view["status"] != "awaiting-approval"
+    assert rc == 4 and view["status"] == "needs-human" and not view["awaiting_approval"]
 
 
 @pytest.mark.parametrize("database_exists", [False, True])

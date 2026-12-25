@@ -251,6 +251,8 @@ graph itself. Then these are yours to do:
 - pass a `checkpointer`, and an `artifact_root` without links (on macOS `/tmp` is
   one)
 - make sure only one process works on a thread. The CLI's lock is not in the graph
+- do not ignore `SIGCHLD` in the process. The graph then starts no model and no test
+  command, because Linux would report a failed one as passed
 - continue a stopped thread with `resume_graph(graph, config)`. A plain
   `graph.invoke` does not reuse finished calls
 - compare the digest before you approve. The graph does not ask for it

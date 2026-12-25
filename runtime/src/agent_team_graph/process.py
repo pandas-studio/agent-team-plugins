@@ -132,6 +132,10 @@ def run_process(
     if cancellation.signal:
         return ProcessResult(128 + cancellation.signal, "", "execution cancelled", 0,
                              cancelled_signal=cancellation.signal)
+    if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        # Only a caller that does not come through signal_handlers gets here.
+        return ProcessResult(125, "", "not started: this process ignores SIGCHLD, so Linux would "
+                             "report exit status 0 for a command that failed", 0)
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, \
             tempfile.TemporaryFile() as stdin:
         if input_bytes is not None:

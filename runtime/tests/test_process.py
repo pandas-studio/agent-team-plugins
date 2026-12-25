@@ -112,6 +112,8 @@ def test_already_ignored_signal_stays_ignored(signum):
 def test_ignored_sigchld_does_not_hide_an_exit_status(tmp_path):
     original = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     try:
+        # A caller of the Python API does not have the handlers: refuse to run.
+        refused = run_process(["true"], cwd=tmp_path, timeout=5)
         with signal_handlers(Cancellation()):
             assert signal.getsignal(signal.SIGCHLD) is signal.SIG_DFL
             result = run_process(["sh", "-c", "exit 1"], cwd=tmp_path, timeout=5)
@@ -119,6 +121,7 @@ def test_ignored_sigchld_does_not_hide_an_exit_status(tmp_path):
     finally:
         signal.signal(signal.SIGCHLD, original)
     assert result.returncode == 1
+    assert refused.returncode == 125 and "SIGCHLD" in refused.stderr
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
