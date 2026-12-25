@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import sqlite3
 import sys
 import time
@@ -11,7 +12,7 @@ from helpers import FakeRunner, initial, make_repo
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from agent_team_graph.graph import build_graph
+from agent_team_graph.graph import build_graph, resume_graph
 from agent_team_graph.registry import ModelRegistry, RoleRunner
 
 
@@ -36,6 +37,33 @@ def test_ship_interrupt_is_checkpointed_and_resumed(tmp_path: Path):
     assert finished.next == ()
     assert len(finished.values["usage"]) == 4
     assert Path(finished.values["artifacts"][-1]["path"]).name == "90-approval-receipt.json"
+
+
+def test_the_graph_does_not_work_while_sigchld_is_ignored(tmp_path: Path):
+    """No role, gate or approval may rest on an exit status that was discarded (#533)."""
+    workspace, spec = make_repo(tmp_path)
+    runner = FakeRunner()
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
+    graph = build_graph(
+        checkpointer=SqliteSaver(connection), artifact_root=tmp_path / "artifacts", runner=runner
+    )
+    config = {"configurable": {"thread_id": "demo-thread"}}
+
+    def refused(call):
+        original = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            with pytest.raises(RuntimeError, match="ignores SIGCHLD"):
+                call()
+        finally:
+            signal.signal(signal.SIGCHLD, original)
+
+    refused(lambda: graph.invoke(initial(workspace, spec), config=config))
+    assert runner.roles == []
+    graph.invoke(initial(workspace, spec), config=config)
+    refused(lambda: graph.invoke(Command(resume="approve"), config=config))
+    assert graph.get_state(config).values["status"] == "running"
+    resume_graph(graph, config)
+    assert graph.get_state(config).values["status"] == "approved"
 
 
 def test_needs_fix_retries_once_then_can_be_rejected(tmp_path: Path):
