@@ -25,7 +25,7 @@ from langgraph.types import interrupt
 from .artifacts import ArtifactStore, directory_fd
 from .journal import CallJournal, RecoveryError
 from .policy import approval_route, parse_verdict, review_route
-from .process import Cancellation, ProcessResult, run_process
+from .process import Cancellation, ProcessResult, require_exit_statuses, run_process
 from .registry import RegistryError, RoleResult, RoleRunner, usage_record
 from .state import GraphState
 
@@ -912,6 +912,7 @@ def build_graph(
     runtime_root = Path(state_root or artifact_root)
 
     def context_node(state: GraphState) -> dict[str, Any]:
+        require_exit_statuses()
         context = validate_run_input(state, runtime_root)
         store.preflight()
         artifact = store.write_json(state["run_id"], "00-context.json", context)
@@ -976,6 +977,7 @@ def build_graph(
     def guarded(node):
         @wraps(node)
         def run(state, runtime: Runtime[CallReplay]):
+            require_exit_statuses()  # raised, not recorded: the thread stays where it is
             try:
                 return node(state, runtime)
             except RoleFailure as exc:
