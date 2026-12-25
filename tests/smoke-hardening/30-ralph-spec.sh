@@ -183,6 +183,8 @@ assert_eq "$(wc -c < "$TMP/meta-reviewer.stdin" | tr -d ' ')" "0"
 # they are written. The reviewer writes the items; one holds `\c`, which echo
 # under xpg_echo (a caller's exported BASHOPTS, bash 4.1 and later) stops at.
 # On bash 3.2 there is no BASHOPTS, so the xpg_echo case passes without the fix.
+# ralph-meta.sh also turns xpg_echo off (#435), so on every bash the case checks
+# the result of the two together.
 cat > "$TMP/meta-retry.final.md" <<'REVIEW'
 ## Verdict
 retry three

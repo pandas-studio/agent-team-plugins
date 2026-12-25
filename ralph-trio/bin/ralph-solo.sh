@@ -42,6 +42,9 @@ set -uo pipefail
 # the script with rc 1, without -e the script goes on with the empty IFS).
 ( IFS=x ) 2>/dev/null || { echo "ralph-solo: IFS is readonly; refusing to run" >&2 || :; exit 2; }
 IFS=$' \t\n'
+# Print text as written: a caller can turn xpg_echo on (BASH_ENV, BASHOPTS), and
+# echo would then act on a backslash in a path or a task (#435).
+shopt -u xpg_echo
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
 # by the time the CLI is resolved this script has assigned variables of its own

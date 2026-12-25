@@ -34,7 +34,7 @@ class Sheet(unittest.TestCase):
             (directory / "attempt.json").write_text(json.dumps(dict(record, attempt=name)), encoding="utf-8")
             if name != "a007":
                 observed = "model-z" if name == "a008" else record["model_approved"]
-                (directory / "evidence.json").write_text(json.dumps({"model_observed": observed}), encoding="utf-8")
+                (directory / "evidence.json").write_text(json.dumps({"model_observed": observed, "usage": {"input_tokens": 1}}), encoding="utf-8")
             if result is not None:
                 (directory / "review.json").write_text(json.dumps(result), encoding="utf-8")
 
@@ -77,7 +77,7 @@ class Sheet(unittest.TestCase):
         misnamed.mkdir()
         (misnamed / "attempt.json").write_text(json.dumps(attempt(attempt="a001", task="t09")), encoding="utf-8")
         (misnamed / "review.json").write_text(json.dumps(review(blocker=["misnamed"])), encoding="utf-8")
-        (misnamed / "evidence.json").write_text(json.dumps({"model_observed": "model-a"}), encoding="utf-8")
+        (misnamed / "evidence.json").write_text(json.dumps({"model_observed": "model-a", "usage": {"input_tokens": 1}}), encoding="utf-8")
         self.assertEqual(make_sheet.main([str(self.attempts), str(self.out), "--seed", "1"]), 1)
         rows, key = self.read()
         self.assertEqual(sorted(value["attempt"] for value in key.values()), ["a001", "a003"])

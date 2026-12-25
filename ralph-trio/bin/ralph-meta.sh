@@ -41,6 +41,9 @@ set -uo pipefail
 # the script with rc 1, without -e the script goes on with the empty IFS).
 ( IFS=x ) 2>/dev/null || { echo "ralph-meta: IFS is readonly; refusing to run" >&2 || :; exit 2; }
 IFS=$' \t\n'
+# Print text as written: a caller can turn xpg_echo on (BASH_ENV, BASHOPTS), and
+# echo would then act on a backslash in a path or a task (#435).
+shopt -u xpg_echo
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
