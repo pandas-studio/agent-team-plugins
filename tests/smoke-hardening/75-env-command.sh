@@ -148,11 +148,13 @@ while [ "$i" -lt "${#CASES[@]}" ]; do
 done
 assert_eq "$FAILED" 0
 
-# The refusal names the reason; on the codex host it comes from the preflight,
-# before anything is started (on the claude host, dispatch writes it to the log).
+# The refusal names the reason; on both hosts it comes from the preflight,
+# before anything is started (#514).
 for name in _REGISTRY_ENV_NAMES _REGISTRY_ENV_VALUES; do
-  assert_eq "$(e317_run reviewer codex "$name" stub "$name=$S/override")" 'none rc=3'
-  assert_ok grep -q "env_command $name, a name the wrapper's entry snapshot of the environment reserves" "$S/err"
+  for host in claude codex; do
+    assert_eq "$(e317_run reviewer "$host" "$name" stub "$name=$S/override")" 'none rc=3'
+    assert_ok grep -q "env_command $name, a name the wrapper's entry snapshot of the environment reserves" "$S/err"
+  done
 done
 # No environment value reaches the trace, and no snapshot copy reaches the CLI.
 assert_ok grep -q 'dev_trio_env_snapshot' "$S/err-xtrace"
