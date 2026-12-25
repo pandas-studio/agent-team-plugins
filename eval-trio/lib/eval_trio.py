@@ -383,8 +383,8 @@ def abandon(proc: subprocess.Popen) -> str:
         problem = f"; its processes may still run: {exc}"
     try:
         proc.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        problem = problem or f"; its processes may still run: {exc}"
     return problem
 
 
@@ -863,14 +863,21 @@ def main() -> int:
         report.update(status="ERROR", reason="interrupted")
     except Exception as exc:
         report.update(status="ERROR", reason=f"unexpected {type(exc).__name__}: {exc}")
+
+    def spoiled(reason: str) -> None:
+        """A failed recheck makes the run an error, and does not hide an earlier one."""
+        if report["status"] == "ERROR":
+            reason = f"{report['reason']}; {reason}"
+        report.update(status="ERROR", reason=reason)
+
     if sub is not None and "source_sha256_before" in report["inputs"]:
         try:
             after = source_fingerprint(sub, case_dir)
             report["inputs"]["source_sha256_after"] = after
             if after != report["inputs"]["source_sha256_before"]:
-                report.update(status="ERROR", reason="submitted source changed during evaluation")
+                spoiled("submitted source changed during evaluation")
         except Exception as exc:
-            report.update(status="ERROR", reason=f"source recheck failed: {exc}")
+            spoiled(f"source recheck failed: {exc}")
     if "case_sha256" in report["inputs"]:
         try:
             require(digest(read_regular(Path(args.case).absolute(), MAX_TEXT)) == report["inputs"]["case_sha256"],
@@ -880,12 +887,16 @@ def main() -> int:
                 require(digest(read_regular(path, MAX_TEXT)) == report["inputs"][f"{label}_sha256"],
                         f"{label} changed during evaluation")
         except Exception as exc:
-            report.update(status="ERROR", reason=str(exc))
+            spoiled(str(exc))
     report["complete"] = True
     report["exit_code"] = EXIT[report["status"]]
     markdown = f"# Eval Trio result\n\nStatus: **{report['status']}** ({report['mode']})\n\nReason: {report['reason']}\n\nSee report.json for authoritative evidence.\n"
-    atomic_bytes(run_dir / "report.md", markdown.encode())
-    atomic_json(run_dir / "report.json", report)
+    try:
+        atomic_bytes(run_dir / "report.md", markdown.encode())
+        atomic_json(run_dir / "report.json", report)
+    except OSError as exc:
+        print(f"eval-trio: cannot write the report ({report['status']} — {report['reason']}): {exc}", file=sys.stderr)
+        return EXIT["ERROR"]
     print(f"{report['status']} — {report['reason']} ({run_dir / 'report.json'})")
     return report["exit_code"]
 

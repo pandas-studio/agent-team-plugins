@@ -1,5 +1,6 @@
 """Contract tests use an exact-result reviewer stub, never live model CLIs."""
 
+import contextlib
 import errno
 import json
 import importlib.util
@@ -393,11 +394,11 @@ class EvalTrioTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 3)
         self.assertRegex(proc.stderr, r"\Aeval-trio: cannot create the output directory: .*\n\Z")
 
+
+    def test_an_output_path_that_cannot_be_used_is_an_error(self):
+        (self.root / "loop").symlink_to("loop")
         for bad in ("x" * 300, "loop/out"):
             with self.subTest(output_dir=bad[:8]):
-                loop = self.root / "loop"
-                if not loop.is_symlink():
-                    loop.symlink_to("loop")
                 proc = subprocess.run([str(CLI), "run", "--case", "/missing", "--output-dir", str(self.root / bad)],
                                       capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 3)
@@ -412,6 +413,9 @@ class EvalTrioTests(unittest.TestCase):
                                f"--output-dir={self.root}/ignored", "--allow-execution", "--checks-only"],
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        report = json.loads((self.root / "ignored/report.json").read_text())
+        self.assertEqual((report["reason"], report["checks"][0]["runs"]["head"]["rc"]),
+                         ("head_check_failed:answer", 1))
 
     def git(self, repo, *args):
         # An inherited GIT_DIR or GIT_CONFIG would redirect these commands to the
@@ -509,9 +513,6 @@ class ProcessGroupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.killpg = os.killpg
-        grace = mock.patch.object(self.impl, "EXIT_GRACE", 0.1)
-        grace.start()
-        self.addCleanup(grace.stop)
         self.refused = []
 
     LEAVES_A_CHILD = ("import subprocess; q = subprocess.DEVNULL; "
@@ -546,6 +547,13 @@ class ProcessGroupTests(unittest.TestCase):
                 self.assertEqual(self.run_check(code, timeout)["outcome"], outcome)
                 self.assertEqual(len(self.refused), 1)
 
+    @contextlib.contextmanager
+    def a_live_member(self):
+        """Make a refusal look real, without the full wait for exiting processes."""
+        with mock.patch.object(self.impl, "group_has_live_member", return_value=True), \
+                mock.patch.object(self.impl, "EXIT_GRACE", 0.1):
+            yield
+
     def deny(self, pid, signum):
         """End the group so nothing is left running, but report a real denial."""
         self.killpg(pid, signum)
@@ -554,7 +562,7 @@ class ProcessGroupTests(unittest.TestCase):
 
     def test_a_denied_cleanup_keeps_why_the_check_was_stopped(self):
         with mock.patch.object(os, "killpg", self.deny), \
-                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+                self.a_live_member():
             for outcome, code, timeout in (("timeout", "import time; time.sleep(30)", 0.2),
                                            ("output-limit", "print('x' * 5000)", 5),
                                            ("process-error", self.LEAVES_A_CHILD, 5)):
@@ -564,7 +572,8 @@ class ProcessGroupTests(unittest.TestCase):
                     self.assertIn("Operation not permitted", result["error"])
         self.assertTrue(self.refused)
 
-    def test_the_report_names_a_denied_cleanup(self):
+    def run_main(self):
+        """Run main() in this process on a case whose check is stopped by its timeout."""
         for name in ("task.md", "criteria.md", "answer.txt"):
             (self.root / name).write_text("x\n")
         case = {"schema_version": 1, "preset": "generic", "task": "task.md", "criteria": "criteria.md",
@@ -573,14 +582,31 @@ class ProcessGroupTests(unittest.TestCase):
         (self.root / "case.json").write_text(json.dumps(case))
         argv = ["eval-trio", "run", f"--case={self.root}/case.json", f"--output-dir={self.root}/out",
                 "--allow-execution", "--checks-only"]
-        with mock.patch.object(os, "killpg", self.deny), mock.patch.object(sys, "argv", argv), \
-                mock.patch.object(self.impl.signal, "signal"), mock.patch("builtins.print"), \
-                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(self.impl.signal, "signal"), \
+                mock.patch("builtins.print") as printed:
             self.assertEqual(self.impl.main(), 3)
+        return printed
+
+    def test_the_report_names_a_denied_cleanup(self):
+        # The source changes during the run too, which must not hide the denial.
+        with mock.patch.object(os, "killpg", self.deny), self.a_live_member(), \
+                mock.patch.object(self.impl, "source_fingerprint", side_effect=["before", "before", "after"]):
+            self.run_main()
         report = json.loads((self.root / "out/report.json").read_text())
         self.assertEqual(report["status"], "ERROR")
-        self.assertRegex(report["reason"], "check slow head: timeout .*Operation not permitted")
+        self.assertRegex(report["reason"], "check slow head: timeout .*Operation not permitted.*; submitted source changed")
         self.assertIn("Operation not permitted", report["checks"][0]["runs"]["head"]["error"])
+
+    def test_a_report_that_cannot_be_written_is_an_error(self):
+        with mock.patch.object(self.impl, "atomic_json", side_effect=OSError(errno.ENOSPC, "No space left")):
+            printed = self.run_main()
+        self.assertRegex(printed.call_args.args[0], "cannot write the report .*check slow head: timeout.*No space left")
+
+    def test_a_leader_that_does_not_die_is_named(self):
+        proc = mock.Mock(pid=1, returncode=None)
+        proc.wait.side_effect = subprocess.TimeoutExpired("wrapper", 5)
+        with mock.patch.object(os, "killpg"):
+            self.assertRegex(self.impl.abandon(proc), "may still run: .*timed out")
 
     def test_a_child_left_by_a_finished_check_is_killed(self):
         with mock.patch.object(os, "killpg", side_effect=self.killpg) as killpg:
@@ -594,7 +620,7 @@ class ProcessGroupTests(unittest.TestCase):
 
     def test_a_denied_cleanup_does_not_replace_an_interrupt(self):
         with mock.patch.object(os, "killpg", self.deny), \
-                mock.patch.object(self.impl, "group_has_live_member", return_value=True), \
+                self.a_live_member(), \
                 mock.patch.object(self.impl.selectors.DefaultSelector, "select",
                                   side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
@@ -658,7 +684,7 @@ class ProcessGroupTests(unittest.TestCase):
 
     def test_a_review_whose_cleanup_is_denied_does_not_count(self):
         with mock.patch.object(os, "killpg", self.deny), \
-                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+                self.a_live_member():
             with self.assertRaisesRegex(self.impl.EvalError, "judge invocation failed: .*not permitted"):
                 self.finished_review()
 
@@ -666,7 +692,7 @@ class ProcessGroupTests(unittest.TestCase):
         proc = subprocess.TimeoutExpired("wrapper", 600)
         with mock.patch.object(os, "killpg", self.deny), \
                 mock.patch.object(self.impl, "wait_exited", side_effect=proc), \
-                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+                self.a_live_member():
             with self.assertRaisesRegex(self.impl.EvalError, "timed out.*may still run: .*not permitted"):
                 self.finished_review()
 
