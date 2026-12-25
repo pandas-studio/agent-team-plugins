@@ -264,14 +264,15 @@ def collect_claude(home):
             if "version" in record:
                 details["cli_version"] = record["version"]
             if "effort" in record:
-                efforts.add(str(record["effort"]))
+                efforts.add("null" if record["effort"] is None else str(record["effort"]))
             if isinstance(message.get("usage"), dict):
                 key = message.get("id")
                 per_message[key if isinstance(key, str) else len(per_message)] = message["usage"]
         models |= named
         unnamed += not named
     details["transcripts_without_a_model"] = unnamed
-    details["effort"] = ", ".join(sorted(efforts)) or None
+    # A null beside a named effort stays visible: those messages may have run at another one.
+    details["effort"] = ", ".join(sorted(efforts)) if efforts - {"null"} else None
     usage = None
     if per_message:
         usage = {}
