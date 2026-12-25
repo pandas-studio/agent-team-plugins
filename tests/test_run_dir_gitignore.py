@@ -143,7 +143,7 @@ class RunDirGitignoreTests(unittest.TestCase):
 
                 def call(*args):
                     return self.run_in(["/bin/bash", "-c", '. "$PLUGIN_ROOT/lib/common.sh"; "$@"', "_", *args], repo,
-                                       PLUGIN_ROOT=str(ROOT / plugin))
+                                       PLUGIN_ROOT=str(ROOT / plugin), LC_ALL="C")
 
                 made = call("with_worktree", "1", "HEAD")
                 self.assertEqual(made.returncode, 0, made.stderr)
@@ -177,15 +177,18 @@ class RunDirGitignoreTests(unittest.TestCase):
         readme = (ROOT / "ralph-trio/README.md").read_text(encoding="utf-8")
         lines = [line for line in readme.splitlines() if line.startswith(("LOGS=", '[ -d "$LOGS" ]'))]
         self.assertEqual(len(lines), 2)
-        repo = self.repo("launchd")
-        zsh = [shutil.which("zsh")] if shutil.which("zsh") else []
-        for shell in ("/bin/bash", *zsh, "/bin/bash"):  # the first makes it, the others find it
-            result = self.run_in([shell, "-c", "\n".join(['REPO="$PWD"', *lines])], repo)
-            self.assertEqual((result.returncode, result.stderr), (0, ""))
-        logs = repo / ".ralph-trio/log/overnight"
-        (logs / "launchd.stdout.log").write_text("x")
-        self.assertEqual(self.added(repo), [])
-        self.assertEqual(logs.stat().st_mode & 0o777, 0o700)
+        for name in ("bash", "zsh"):
+            if not shutil.which(name):
+                continue
+            with self.subTest(shell=name):
+                repo = self.repo(f"launchd-{name}")
+                for _ in range(2):  # the second time the folder is there
+                    result = self.run_in([shutil.which(name), "-c", "\n".join(['REPO="$PWD"', *lines])], repo)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                logs = repo / ".ralph-trio/log/overnight"
+                (logs / "launchd.stdout.log").write_text("x")
+                self.assertEqual(self.added(repo), [])
+                self.assertEqual(logs.stat().st_mode & 0o777, 0o700)
 
 
 if __name__ == "__main__":

@@ -107,8 +107,8 @@ Before you start, know that:
 - **The coding loops in ralph-trio and spec-trio edit and commit code.** Run
   them on a separate branch or worktree.
 - **Transcripts are saved inside your project by default.** The plugins keep the
-  folders they create for them out of Git. That leaves three cases: folders made
-  before [dev-trio 0.8.107](./dev-trio/README.md#logs),
+  folders they create for them out of Git. That leaves three cases: folders that
+  were there before a run, such as those made before [dev-trio 0.8.107](./dev-trio/README.md#logs),
   [debate-conductor 0.5.95](./debate-conductor/README.md#logs),
   [ralph-trio 0.5.49](./ralph-trio/README.md#workspace-artifacts),
   [spec-trio 0.3.41](./spec-trio/README.md#workspace-artifacts) or

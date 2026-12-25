@@ -51,13 +51,15 @@ detect_team() {
 # (a link, or a workspace set to a source tree), and `*` would hide their files.
 # The last mkdir, without -p, tells the two apart: with a look before it, a path
 # such as missing/../DIR or a caller's readonly variable gave the wrong answer.
-# Known limit: a run killed before the write leaves a DIR that no later run adds
-# the file to.
+# Known limits, both between the mkdir and the write: a run killed there leaves a
+# DIR that no later run adds the file to, and a second run can already use DIR.
 ralph_make_run_dir() {
   [ ! -d "$1" ] || return 0
   mkdir -p "${1%/*}" || return
-  # Not created here: another run was first, or mkdir -p says what is wrong.
-  mkdir "$1" 2>/dev/null || { mkdir -p "$1"; return; }
+  if ! mkdir "$1" 2>/dev/null; then
+    [ ! -d "$1" ] || return 0  # another run was first
+    mkdir "$1" || return  # says what is wrong
+  fi
   # noclobber keeps a file that is there. The inner subshell's stdout is the file,
   # because after a failed write Bash 3.2 prints the text again on whatever stdout is.
   ( umask 077; set -C; ( printf '*\n' ) > "$1/.gitignore" ) 2>/dev/null || true
