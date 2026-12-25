@@ -58,10 +58,12 @@ def test_the_graph_does_not_work_while_sigchld_is_ignored(tmp_path: Path):
             signal.signal(signal.SIGCHLD, original)
 
     refused(lambda: graph.invoke(initial(workspace, spec), config=config))
-    assert runner.roles == []
-    graph.invoke(initial(workspace, spec), config=config)
+    assert runner.roles == [] and graph.get_state(config).next == ("context",)
+    resume_graph(graph, config)
+    assert graph.get_state(config).next == ("approval",)
     refused(lambda: graph.invoke(Command(resume="approve"), config=config))
-    assert graph.get_state(config).values["status"] == "running"
+    paused = graph.get_state(config)
+    assert paused.values["status"] == "running" and paused.next == ("publish",)
     resume_graph(graph, config)
     assert graph.get_state(config).values["status"] == "approved"
 

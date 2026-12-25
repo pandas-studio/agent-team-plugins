@@ -52,7 +52,8 @@ def require_exit_statuses() -> None:
 
     The kernel can then discard the exit status of a child, and subprocess reports 0:
     a failed test command passed the gate, and a failed git call an attestation (#533).
-    The command line tool restores the default in signal_handlers.
+    The command line tool restores the default in signal_handlers. A caller that
+    changes the disposition while a step runs is not covered.
     """
     if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
         raise RuntimeError("this process ignores SIGCHLD, so the exit status of a command is not "
