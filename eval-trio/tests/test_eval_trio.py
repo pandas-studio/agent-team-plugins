@@ -1,12 +1,15 @@
 """Contract tests use an exact-result reviewer stub, never live model CLIs."""
 
+import errno
 import json
 import importlib.util
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -322,6 +325,19 @@ class EvalTrioTests(unittest.TestCase):
         self.assertIn("expected_base requires baseline", report["reason"])
         self.assertFalse(marker.exists())
 
+    def test_documented_command_takes_paths_that_start_with_a_dash(self):
+        (self.case_dir / "-case.json").write_text(json.dumps(self.case))
+        for host in ("claude", "codex"):
+            skill = (ROOT / f"eval-trio/{host}-skills/evaluate/SKILL.md").read_text()
+            command = next(line for line in skill.splitlines() if "/bin/eval-trio' run " in line)
+            command = command.replace("<case.json>", "-case.json")
+            command = command.replace("<fresh-private-dir>", f"-out-{host}")
+            # words: the PM host assignment, the executable, then the arguments
+            argv = [str(CLI), *shlex.split(command.strip("`."))[2:], "--checks-only"]
+            proc = subprocess.run(argv, cwd=self.case_dir, capture_output=True, text=True)
+            report = json.loads((self.case_dir / f"-out-{host}" / "report.json").read_text())
+            self.assertEqual((proc.returncode, report["reason"]), (2, "review_skipped"), proc.stderr)
+
     def test_duplicate_check_ids_rejected_before_execution(self):
         self.case["checks"].append(dict(self.case["checks"][0]))
         report, _ = self.assert_status("ERROR")
@@ -448,6 +464,145 @@ class EvalTrioTests(unittest.TestCase):
         self.case["checks"][0]["files"][0]["target"] = "answer.txt"
         report, _ = self.assert_status("ERROR")
         self.assertIn("overwrite submission", report["reason"])
+
+
+class ProcessGroupTests(unittest.TestCase):
+    """macOS refuses to signal a group that holds only exited processes (#483)."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("eval_trio_groups", ROOT / "eval-trio/lib/eval_trio.py")
+        cls.impl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.impl)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="eval-trio-group-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.killpg = os.killpg
+        self.refused = []
+
+    LEAVES_A_CHILD = ("import subprocess; q = subprocess.DEVNULL; "
+                      "subprocess.Popen(['sleep', '30'], stdout=q, stderr=q)")
+
+    def refuse_exited(self, pid, signum):
+        """End the group, wait until its leader is a zombie, then answer as macOS does."""
+        try:
+            self.killpg(pid, signum)
+        except PermissionError:
+            pass
+        deadline = time.monotonic() + 10
+        while not subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                                 text=True, timeout=5).stdout.strip().startswith("Z"):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.refused.append(pid)
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    def run_check(self, code, timeout=5):
+        return self.impl.run_check([sys.executable, "-c", code], self.root, self.root / "scratch",
+                                   timeout, 1000)[0]
+
+    def test_a_refused_kill_of_an_exited_group_keeps_the_outcome(self):
+        for outcome, code, timeout in (
+                ("output-limit", "print('x' * 5000)", 5),
+                ("timeout", "import time; time.sleep(30)", 0.2),
+                ("timeout", "import os, time; os.close(1); os.close(2); time.sleep(30)", 1)):
+            self.refused.clear()
+            with self.subTest(outcome=outcome, code=code), \
+                    mock.patch.object(os, "killpg", self.refuse_exited):
+                self.assertEqual(self.run_check(code, timeout)["outcome"], outcome)
+                self.assertEqual(len(self.refused), 1)
+
+    def deny(self, pid, signum):
+        """End the group so nothing is left running, but report a real denial."""
+        self.killpg(pid, signum)
+        self.refused.append(pid)
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    def test_a_denied_cleanup_keeps_why_the_check_was_stopped(self):
+        with mock.patch.object(os, "killpg", self.deny), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+            for outcome, code, timeout in (("timeout", "import time; time.sleep(30)", 0.2),
+                                           ("output-limit", "print('x' * 5000)", 5),
+                                           ("process-error", self.LEAVES_A_CHILD, 5)):
+                with self.subTest(outcome=outcome):
+                    result = self.run_check(code, timeout)
+                    self.assertEqual(result["outcome"], outcome)
+                    self.assertIn("Operation not permitted", result["error"])
+        self.assertTrue(self.refused)
+
+    def test_the_report_names_a_denied_cleanup(self):
+        for name in ("task.md", "criteria.md", "answer.txt"):
+            (self.root / name).write_text("x\n")
+        case = {"schema_version": 1, "preset": "generic", "task": "task.md", "criteria": "criteria.md",
+                "submission": {"kind": "file", "path": "answer.txt"},
+                "checks": [{"id": "slow", "argv": ["sleep", "30"], "timeout_seconds": 1}]}
+        (self.root / "case.json").write_text(json.dumps(case))
+        argv = ["eval-trio", "run", f"--case={self.root}/case.json", f"--output-dir={self.root}/out",
+                "--allow-execution", "--checks-only"]
+        with mock.patch.object(os, "killpg", self.deny), mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(self.impl.signal, "signal"), mock.patch("builtins.print"), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True):
+            self.assertEqual(self.impl.main(), 3)
+        report = json.loads((self.root / "out/report.json").read_text())
+        self.assertEqual(report["status"], "ERROR")
+        self.assertRegex(report["reason"], "check slow head: timeout .*Operation not permitted")
+        self.assertIn("Operation not permitted", report["checks"][0]["runs"]["head"]["error"])
+
+    def test_a_child_left_by_a_finished_check_is_killed(self):
+        with mock.patch.object(os, "killpg", side_effect=self.killpg) as killpg:
+            result = self.run_check(self.LEAVES_A_CHILD)
+        self.assertEqual(result["outcome"], "exit")
+        killpg.assert_called_once()
+        deadline = time.monotonic() + 10
+        while self.impl.group_has_live_member(killpg.call_args.args[0]):
+            self.assertLess(time.monotonic(), deadline, "the child is still running")
+            time.sleep(0.01)
+
+    def test_a_denied_cleanup_does_not_replace_an_interrupt(self):
+        with mock.patch.object(os, "killpg", self.deny), \
+                mock.patch.object(self.impl, "group_has_live_member", return_value=True), \
+                mock.patch.object(self.impl.selectors.DefaultSelector, "select",
+                                  side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_check("print('x', flush=True); import time; time.sleep(30)")
+        self.assertEqual(len(self.refused), 1)
+
+    def test_a_refusal_while_a_member_lives_is_reported(self):
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        denied = PermissionError(errno.EPERM, "Operation not permitted")
+        with mock.patch.object(os, "killpg", side_effect=denied):
+            with self.assertRaises(PermissionError):
+                self.impl.kill_group(proc)
+            # An error path stays bounded and does not replace the first error.
+            with mock.patch.object(proc, "wait", side_effect=subprocess.TimeoutExpired("sleep", 5)) as wait:
+                self.impl.abandon(proc)
+            wait.assert_called_once_with(timeout=5)
+
+    def test_an_unreadable_process_list_does_not_hide_a_refusal(self):
+        with mock.patch.object(subprocess, "run", side_effect=OSError("no ps")):
+            self.assertTrue(self.impl.group_has_live_member(123))
+        for stdout, stderr, live in (("123 Z\n9 S\n", "", False), ("123 Z\n123 S\n", "", True),
+                                     ("123 Z\n123\n", "", True), ("", "", True), ("9 S\n", "warning", True)):
+            listed = subprocess.CompletedProcess([], 0, stdout, stderr)
+            with self.subTest(stdout=stdout, stderr=stderr), \
+                    mock.patch.object(subprocess, "run", return_value=listed):
+                self.assertIs(self.impl.group_has_live_member(123), live)
+
+    def test_a_review_that_times_out_is_reported_as_that(self):
+        wrapper = self.root / "wrapper"
+        wrapper.write_text("#!/bin/sh\nexec sleep 30\n")
+        wrapper.chmod(0o755)
+        real = subprocess.Popen.wait
+        with mock.patch.object(os, "killpg", self.refuse_exited), \
+                mock.patch.object(subprocess.Popen, "wait", lambda proc, timeout=None:
+                                  real(proc, 0.2 if timeout == 600 else timeout)):
+            with self.assertRaisesRegex(self.impl.EvalError, "judge invocation failed.*timed out"):
+                self.impl.review(wrapper, "judge", "stub", self.root, self.root, self.root, self.root, "x")
+        self.assertEqual(len(self.refused), 1)
 
 
 if __name__ == "__main__":
