@@ -1,5 +1,9 @@
 # Contributing
 
+Bug reports, ideas and pull requests are welcome. Report a security problem
+[privately](./SECURITY.md), not in an issue. The
+[code of conduct](./CODE_OF_CONDUCT.md) applies everywhere in this project.
+
 ## Develop locally
 
 ```bash
