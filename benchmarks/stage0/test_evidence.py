@@ -251,7 +251,8 @@ class Claude(Home):
     def test_an_effort_of_null_is_not_an_effort(self):
         path = self.home / ".claude" / "projects" / "effort" / "s1.jsonl"
         for recorded, expected in (([], None), ([None], None), (["high"], "high"), (["high", "high"], "high"),
-                                   (["high", None], "high, null"), (["low", "high"], "high, low")):
+                                   (["high", None], "high, null"), (["low", "high"], "high, low"),
+                                   (["null"], "null"), ([""], None), (["", None], None)):
             with self.subTest(recorded=recorded):
                 lines = [dict(claude_line("m%d" % at), effort=effort) for at, effort in enumerate(recorded)]
                 write_lines(path, lines or [claude_line("m0")])
