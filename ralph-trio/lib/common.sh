@@ -35,7 +35,7 @@ unset _NAMESPACE_LIB
 # Override: set RALPH_TRIO_WORKSPACE to point anywhere else (e.g., on a fast
 # disk for heavy worktree runs). Add .ralph-trio/ to .gitignore.
 ralph_workspace_root() {
-  echo "${RALPH_TRIO_WORKSPACE:-$PWD/.ralph-trio}"
+  printf '%s\n' "${RALPH_TRIO_WORKSPACE:-$PWD/.ralph-trio}"
 }
 
 detect_team() {
@@ -48,7 +48,7 @@ init_log_dir() {
   local d
   d="$(ralph_workspace_root)/log/$TEAM"
   (umask 077; mkdir -p "$d")
-  echo "$d"
+  printf '%s\n' "$d"
 }
 
 # ralph_state_dir — requires TEAM in env. Echoes the workspace-scoped state dir.
@@ -57,7 +57,7 @@ ralph_state_dir() {
   local d
   d="$(ralph_workspace_root)/state/$TEAM"
   mkdir -p "$d"
-  echo "$d"
+  printf '%s\n' "$d"
 }
 
 # check_promise FILE — rc=0 if the completion marker stands on a line of its
@@ -136,7 +136,7 @@ with_worktree() {
     ralph_log "ERROR: git worktree add failed for $br (iter $iter)"
     return 1
   fi
-  echo "$wt"
+  printf '%s\n' "$wt"
 }
 
 # worktree_branch WT ITER — echo the branch with_worktree created for WT: the
@@ -252,7 +252,7 @@ pop_top_task() {
     return 2
   fi
   # strip leading "- [ ] " from text for caller convenience
-  echo "$text" | LC_ALL=C sed -E 's/^[[:space:]]*-[[:space:]]*\[[ x]\][[:space:]]+//'
+  printf '%s\n' "$text" | LC_ALL=C sed -E 's/^[[:space:]]*-[[:space:]]*\[[ x]\][[:space:]]+//'
 }
 
 # append_to_backlog FILE LINE — adds a new pending task to the bottom.
@@ -277,7 +277,7 @@ build_fix_plan_excerpt() {
   # Strip our own closing fence so untrusted fix_plan content (possibly written
   # by a prior compromised iteration) can't escape <fix_plan_md> boundary.
   body="${body//<\/fix_plan_md>/[STRIPPED-CLOSING-TAG]}"
-  echo "$body"
+  printf '%s\n' "$body"
 }
 
 # awk: secret(s) returns the key name when s holds a key name, "=" or ":", and a value of 16

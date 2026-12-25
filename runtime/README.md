@@ -251,6 +251,10 @@ graph itself. Then these are yours to do:
 - pass a `checkpointer`, and an `artifact_root` without links (on macOS `/tmp` is
   one)
 - make sure only one process works on a thread. The CLI's lock is not in the graph
+- do not ignore `SIGCHLD` in the process, and do not change it during a run. A failed
+  command could then look as if it had passed. The graph checks this when a step starts
+  and raises an error. Set the default again and continue with `resume_graph`; an
+  approval you already gave still counts
 - continue a stopped thread with `resume_graph(graph, config)`. A plain
   `graph.invoke` does not reuse finished calls
 - compare the digest before you approve. The graph does not ask for it

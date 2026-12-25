@@ -37,11 +37,27 @@ def signal_handlers(cancellation: Cancellation) -> Iterator[None]:
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(signum) is not signal.SIG_IGN:
             previous[signum] = signal.signal(signum, cancel)
+    # An ignored SIGCHLD is different: see require_exit_statuses.
+    if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        previous[signal.SIGCHLD] = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     try:
         yield
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+
+
+def require_exit_statuses() -> None:
+    """Refuse to work while this process ignores SIGCHLD.
+
+    The kernel can then discard the exit status of a child, and subprocess reports 0:
+    a failed test command passed the gate, and a failed git call an attestation (#533).
+    The command line tool restores the default in signal_handlers. A caller that
+    changes the disposition while a step runs is not covered.
+    """
+    if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        raise RuntimeError("this process ignores SIGCHLD, so the exit status of a command is not "
+                           "reliable; set it to SIG_DFL and continue the run")
 
 
 @dataclass(frozen=True)

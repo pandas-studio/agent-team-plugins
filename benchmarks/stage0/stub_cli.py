@@ -84,7 +84,7 @@ def main():
         os.makedirs(record_dir, exist_ok=True)
         with open(os.path.join(record_dir, "session.json"), "w", encoding="utf-8") as handle:
             json.dump({"model": behaviour.get("model", model_argument(argv)),
-                       "usage": {"input_characters": len(prompt)}}, handle)
+                       "usage": {"input_tokens": len(prompt)}}, handle)
 
     record = os.environ.get("STAGE0_STUB_RECORD")
     if record:

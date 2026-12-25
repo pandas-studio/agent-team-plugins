@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import select
 import selectors
 import shutil
 import signal
@@ -25,6 +28,8 @@ MAX_TOTAL = 64 * 1024 * 1024
 MAX_FILES = 4096
 MAX_TEXT = 128 * 1024
 MAX_OUTPUT = 64 * 1024
+EXIT_GRACE = 1  # seconds for an exiting process to stop being listed as alive
+EPERM_FOR_EXITED_GROUP = sys.platform == "darwin"
 EXIT = {"PASS": 0, "FAIL": 1, "HOLD": 2, "ERROR": 3}
 
 
@@ -310,26 +315,105 @@ def overlay(prepared: list[tuple[Path, Path, bytes]], target: Path) -> list[dict
     return entries
 
 
+def group_has_live_member(pgid: int) -> bool:
+    """Whether ps shows a member that is not a zombie. True when ps cannot tell."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
+                                stdin=subprocess.DEVNULL, text=True, errors="replace", timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    rows = [line.split() for line in listed.stdout.splitlines()]
+    if listed.stderr.strip() or not rows or any(len(row) != 2 or not row[0].isdecimal() for row in rows):
+        return True
+    return any(row[0] == str(pgid) and not row[1].startswith("Z") for row in rows)
+
+
+def wait_exited(proc: subprocess.Popen, timeout: float) -> None:
+    """Wait until PROC has exited, without reaping it.
+
+    Its process id, which names its group, stays reserved until it is reaped. So
+    the order is always wait_exited(), kill_group(), then proc.wait().
+    """
+    if hasattr(select, "kqueue"):  # macOS, whose Python has no os.waitid before 3.13
+        with contextlib.closing(select.kqueue()) as queue:
+            watch = select.kevent(proc.pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
+            try:
+                events = queue.control([watch], 1, timeout)
+            except ProcessLookupError:
+                return  # it exited before the watch began
+            if not events:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            if events[0].flags & select.KQ_EV_ERROR and events[0].data not in (0, errno.ESRCH):
+                raise OSError(events[0].data, os.strerror(events[0].data))
+        return
+    deadline = time.monotonic() + timeout
+    while os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        time.sleep(min(remaining, 0.02))
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the process group PROC leads. A group with nothing left to kill is not an error."""
+    if proc.returncode is not None:
+        return  # reaped: the id can belong to someone else by now
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS answers EPERM for a group that holds only exited processes (#483). On
+        # Linux a refusal is always real, and ps may not list a process of another user.
+        if not EPERM_FOR_EXITED_GROUP:
+            raise
+        # One that is just exiting can still be listed as alive for a moment.
+        deadline = time.monotonic() + EXIT_GRACE
+        while group_has_live_member(proc.pid):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def abandon(proc: subprocess.Popen) -> str:
+    """Best-effort end of PROC's group while another error is being handled.
+
+    Returns what went wrong with it, to append to that error, or nothing.
+    """
+    problem = ""
+    try:
+        kill_group(proc)
+    except OSError as exc:
+        problem = f"; its processes may still run: {exc}"
+    try:
+        proc.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        problem = problem or f"; its processes may still run: {exc}"
+    return problem
+
+
 def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
               output_cap: int) -> tuple[dict[str, Any], bytes, bytes]:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch / "home"),
            "TMPDIR": str(scratch / "tmp"), "LANG": "C.UTF-8"}
     Path(env["HOME"]).mkdir(mode=0o700, parents=True, exist_ok=True)
     Path(env["TMPDIR"]).mkdir(mode=0o700, parents=True, exist_ok=True)
+    output = {"stdout": bytearray(), "stderr": bytearray()}
+    outcome = "exit"
+    error = None
     started = time.monotonic()
+    sel = selectors.DefaultSelector()
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except OSError as exc:
+        sel.close()
         return {"outcome": "spawn-error", "error": str(exc), "env_keys": sorted(env)}, b"", b""
-    sel = selectors.DefaultSelector()
-    output = {"stdout": bytearray(), "stderr": bytearray()}
-    for name, pipe in (("stdout", proc.stdout), ("stderr", proc.stderr)):
-        assert pipe is not None
-        os.set_blocking(pipe.fileno(), False)
-        sel.register(pipe, selectors.EVENT_READ, name)
-    outcome = "exit"
     try:
+        for name, pipe in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+            assert pipe is not None
+            os.set_blocking(pipe.fileno(), False)
+            sel.register(pipe, selectors.EVENT_READ, name)
         while sel.get_map():
             remaining = timeout - (time.monotonic() - started)
             if remaining <= 0:
@@ -347,43 +431,22 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
                     break
             if outcome != "exit":
                 break
-        if outcome != "exit":
+        if outcome == "exit":
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            rc = proc.wait(timeout=5)
-        else:
-            remaining = timeout - (time.monotonic() - started)
-            try:
-                rc = proc.wait(timeout=max(0, remaining))
+                wait_exited(proc, max(0, timeout - (time.monotonic() - started)))
             except subprocess.TimeoutExpired:
                 outcome = "timeout"
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                rc = proc.wait(timeout=5)
         # A check can exit after starting a child that closed inherited pipes.
         # It still belongs to this process group and must not outlive the run.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_group(proc)
+        rc = proc.wait(timeout=5)
     except KeyboardInterrupt:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
+        abandon(proc)
         raise
-    except (OSError, subprocess.TimeoutExpired):
-        outcome = "process-error"
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        # A failed cleanup does not change why the check was stopped, but is reported.
+        outcome = "process-error" if outcome == "exit" else outcome
+        error = f"{exc}{abandon(proc)}"
         rc = proc.returncode
     finally:
         sel.close()
@@ -395,6 +458,8 @@ def run_check(argv: list[str], cwd: Path, scratch: Path, timeout: float,
             "stderr": bytes(output["stderr"][:output_cap]).decode("utf-8", "replace"),
             "stdout_sha256": digest(output["stdout"]), "stderr_sha256": digest(output["stderr"]),
             "env_keys": sorted(env)}
+    if error is not None:
+        result["error"] = error
     return result, bytes(output["stdout"]), bytes(output["stderr"])
 
 
@@ -518,21 +583,20 @@ def review(wrapper: Path, role: str, model: str, workspace: Path, spec: Path,
     else:
         env.pop("REVIEWER_ROLE_FILE", None)
     cmd = [str(wrapper), "--with-spec", str(spec), "--with-context", str(context), focus]
+    problem = ""
     try:
         proc = subprocess.Popen(cmd, cwd=workspace, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         try:
-            rc = proc.wait(timeout=600)
-        except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
+            wait_exited(proc, 600)
+            kill_group(proc)  # a child of the wrapper must not outlive the review
+            rc = proc.wait(timeout=5)
+        except (KeyboardInterrupt, OSError, subprocess.TimeoutExpired):
+            problem = abandon(proc)
             raise
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise EvalError(f"{role} invocation failed: {exc}") from exc
+        raise EvalError(f"{role} invocation failed: {exc}{problem}") from exc
     require(receipt.is_file(), f"{role} receipt missing (rc={rc})")
     pointers = json.loads(read_regular(receipt, MAX_TEXT))
     require(isinstance(pointers, dict), f"{role} receipt must be an object")
@@ -666,7 +730,8 @@ def evaluate(args: argparse.Namespace, report: dict[str, Any], case: dict[str, A
                                      "output_files": output_files,
                                      "workspace_manifest_sha256": digest(json.dumps(manifest, sort_keys=True).encode())}
             if outcome["outcome"] != "exit" or outcome["rc"] < 0:
-                raise EvalError(f"check {check_id} {label}: {outcome['outcome']} rc={outcome.get('rc')}")
+                detail = f" ({outcome['error']})" if outcome.get("error") else ""
+                raise EvalError(f"check {check_id} {label}: {outcome['outcome']} rc={outcome.get('rc')}{detail}")
             if label == "head" and outcome["rc"] != 0:
                 report.update(status="FAIL", reason=f"head_check_failed:{check_id}")
             if label == "base":
@@ -754,6 +819,9 @@ def main() -> int:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupted)
+    # A caller can hand down an ignored SIGCHLD. Linux then discards the exit status
+    # of every child, and a failed check looked like one that exited with 0.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     parser = argparse.ArgumentParser(prog="eval-trio")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="evaluate a frozen local submission")
@@ -767,15 +835,19 @@ def main() -> int:
         parser.error("unknown command")
     try:
         parent = args.output_dir.absolute().parent.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
         print(f"eval-trio: output parent unavailable: {exc}", file=sys.stderr)
         return EXIT["ERROR"]
     run_dir = parent / args.output_dir.name
-    if run_dir.exists() or run_dir.is_symlink():
-        print(f"eval-trio: output directory already exists: {run_dir}", file=sys.stderr)
+    try:
+        if run_dir.exists() or run_dir.is_symlink():
+            print(f"eval-trio: output directory already exists: {run_dir}", file=sys.stderr)
+            return EXIT["ERROR"]
+        run_dir.mkdir(mode=0o700)
+        run_dir.chmod(0o700)
+    except OSError as exc:
+        print(f"eval-trio: cannot create the output directory: {exc}", file=sys.stderr)
         return EXIT["ERROR"]
-    run_dir.mkdir(mode=0o700)
-    run_dir.chmod(0o700)
     args.output_dir = run_dir
     report: dict[str, Any] = {"schema_version": 1, "complete": False, "mode": None,
                               "status": "ERROR", "reason": "not_started", "inputs": {},
@@ -795,14 +867,21 @@ def main() -> int:
         report.update(status="ERROR", reason="interrupted")
     except Exception as exc:
         report.update(status="ERROR", reason=f"unexpected {type(exc).__name__}: {exc}")
+
+    def spoiled(reason: str) -> None:
+        """A failed recheck makes the run an error, and does not hide an earlier one."""
+        if report["status"] == "ERROR":
+            reason = f"{report['reason']}; {reason}"
+        report.update(status="ERROR", reason=reason)
+
     if sub is not None and "source_sha256_before" in report["inputs"]:
         try:
             after = source_fingerprint(sub, case_dir)
             report["inputs"]["source_sha256_after"] = after
             if after != report["inputs"]["source_sha256_before"]:
-                report.update(status="ERROR", reason="submitted source changed during evaluation")
+                spoiled("submitted source changed during evaluation")
         except Exception as exc:
-            report.update(status="ERROR", reason=f"source recheck failed: {exc}")
+            spoiled(f"source recheck failed: {exc}")
     if "case_sha256" in report["inputs"]:
         try:
             require(digest(read_regular(Path(args.case).absolute(), MAX_TEXT)) == report["inputs"]["case_sha256"],
@@ -812,12 +891,16 @@ def main() -> int:
                 require(digest(read_regular(path, MAX_TEXT)) == report["inputs"][f"{label}_sha256"],
                         f"{label} changed during evaluation")
         except Exception as exc:
-            report.update(status="ERROR", reason=str(exc))
+            spoiled(str(exc))
     report["complete"] = True
     report["exit_code"] = EXIT[report["status"]]
     markdown = f"# Eval Trio result\n\nStatus: **{report['status']}** ({report['mode']})\n\nReason: {report['reason']}\n\nSee report.json for authoritative evidence.\n"
-    atomic_bytes(run_dir / "report.md", markdown.encode())
-    atomic_json(run_dir / "report.json", report)
+    try:
+        atomic_bytes(run_dir / "report.md", markdown.encode())
+        atomic_json(run_dir / "report.json", report)
+    except OSError as exc:
+        print(f"eval-trio: cannot write the report ({report['status']} — {report['reason']}): {exc}", file=sys.stderr)
+        return EXIT["ERROR"]
     print(f"{report['status']} — {report['reason']} ({run_dir / 'report.json'})")
     return report["exit_code"]
 

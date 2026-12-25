@@ -102,6 +102,12 @@ def validity(attempt, evidence, evidence_state):
         return False, "model not verified: the CLI's records name none"
     if observed != approved:
         return False, "model mismatch: approved %s, observed %s" % (approved, observed)
+    # Codex names the model in its records before the vendor has answered, so with a refused
+    # key only the token count shows that no model was reached.
+    usage = evidence.get("usage")
+    if not isinstance(usage, dict) or not any(name.endswith("_tokens") and _is_int(count) and count > 0
+                                              for name, count in usage.items()):
+        return False, "model not verified: the CLI's records count no tokens"
     return True, "model %s" % observed
 
 

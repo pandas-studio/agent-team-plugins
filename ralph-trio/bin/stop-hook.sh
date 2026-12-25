@@ -58,6 +58,9 @@ set -uo pipefail
   echo "stop-hook: IFS is readonly; refusing to run" >&2 || :; exit 1
 }
 IFS=$' \t\n'
+# Print text as written: a caller can turn xpg_echo on (BASH_ENV, BASHOPTS), and
+# echo would then act on a backslash in a path or a task (#435).
+shopt -u xpg_echo
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
