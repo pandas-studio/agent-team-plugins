@@ -138,9 +138,12 @@ class EvalTrioTests(unittest.TestCase):
         if latin1 is None:
             self.skipTest("no Latin-1 locale is installed")
         for utf8 in ({}, {"PYTHONUTF8": "1"}):
-            with self.subTest(utf8):
-                report, _ = self.assert_status("HOLD", flags=["--checks-only"], env={"LC_ALL": latin1, **utf8})
-                self.assertEqual(report["reason"], "review_skipped")
+            with self.subTest(utf8), mock.patch.dict(os.environ):
+                os.environ.pop("PYTHONUTF8", None)
+                os.environ.pop("PYTHONIOENCODING", None)
+                proc, _, _ = self.run_case(flags=["--checks-only"], env={"LC_ALL": latin1, **utf8})
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertTrue(proc.stdout.startswith("HOLD — review_skipped ("), proc.stdout)
 
     def test_unreadable_directory_aborts_freeze(self):
         hidden = self.submission / "unreadable"
