@@ -535,9 +535,11 @@ dev_trio_prepare_team_log_dir() {
 # snapshot block, by DEV_TRIO_SNAPSHOT_DEADLINE (#138): the same rule as
 # call_timeout in workspace_snapshot.py. Once the deadline has passed, Git is
 # not started and the probe returns 124, as a timed-out one does.
+# Inline Python in this file needs -I: with a plain `python3 -c`, the current
+# directory, which is the project under review, comes first on the import path.
 dev_trio_git_bounded() {
   local repo="$1"; shift
-  python3 -c '
+  python3 -I -c '
 import math, os, signal, subprocess, sys, time
 def main():
     repo = sys.argv[1]
@@ -617,7 +619,7 @@ dev_trio_workspace_root() {
 dev_trio_git_outside_root() {
   local root="$1" dirs=""
   dirs="$(dev_trio_git_bounded "$root" rev-parse --absolute-git-dir --git-common-dir)" || return 0
-  python3 -c '
+  python3 -I -c '
 import os, sys
 root, out = sys.argv[1], sys.argv[2].split("\n")
 if len(out) != 2 or not all(out):
@@ -919,7 +921,7 @@ dev_trio_extract_git_range() {
 # value means 30). The clock is system-wide, so every later process in the
 # block compares against the same value. Prints nothing when python3 fails.
 dev_trio_snapshot_deadline() {
-  python3 -c '
+  python3 -I -c '
 import math, os, time
 try:
     budget = float(os.environ.get("DEV_TRIO_SNAPSHOT_TIMEOUT", "30"))
@@ -935,7 +937,7 @@ print(repr(time.clock_gettime(time.CLOCK_MONOTONIC) + budget))
 # failure to tell counts as passed, so a snapshot is never injected on a guess.
 dev_trio_snapshot_in_time() {
   [ -n "${DEV_TRIO_SNAPSHOT_DEADLINE:-}" ] || return 1
-  python3 -c '
+  python3 -I -c '
 import sys, time
 sys.exit(0 if time.clock_gettime(time.CLOCK_MONOTONIC) < float(sys.argv[1]) else 1)
 ' "$DEV_TRIO_SNAPSHOT_DEADLINE" 2>/dev/null

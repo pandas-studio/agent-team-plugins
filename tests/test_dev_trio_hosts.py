@@ -3951,6 +3951,49 @@ exit 0
         )
         self.assertEqual(result.returncode, 125, result.stderr)
 
+    def plant_python_modules(self):
+        """Fill the workspace with modules that record being imported."""
+        marker = self.root / "imported"
+        for name in ("json", "math", "os", "re", "signal", "subprocess", "sys", "time"):
+            (self.workspace / f"{name}.py").write_text(
+                f"open({str(marker)!r}, 'a').write({name + chr(10)!r})\n"
+                f"raise ImportError({name!r})\n")
+        return marker
+
+    def test_inline_python_imports_nothing_from_the_project(self):
+        self._init_git_workspace()
+        marker = self.plant_python_modules()
+        # The control: these modules do run under a plain `python3 -c`.
+        process_group.run(["python3", "-c", "import math"], cwd=self.workspace, env=self.env,
+                          capture_output=True, timeout=10)
+        self.assertEqual(marker.read_text(), "math\n")
+        marker.unlink()
+        root = os.path.realpath(self.workspace)
+        for call, stdout in (
+            ("dev_trio_git_bounded . rev-parse --show-toplevel", re.escape(root)),
+            ('dev_trio_git_outside_root "$PWD"', ""),
+            ("dev_trio_snapshot_deadline", r"[0-9.]+"),
+            ('DEV_TRIO_SNAPSHOT_DEADLINE="$SOON" dev_trio_snapshot_in_time', ""),
+        ):
+            with self.subTest(call=call):
+                marker.unlink(missing_ok=True)
+                result = process_group.run(
+                    ["bash", "-c", f'. "$P/lib/host.sh"; {call}'],
+                    cwd=self.workspace, text=True, capture_output=True, timeout=10,
+                    env=self.env | {"P": str(self.plugin), "SOON": self.deadline_in(60)},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(result.stdout.strip(), f"^{stdout}$")
+                self.assertFalse(marker.exists(), "a module of the project was imported")
+
+    def test_agy_review_imports_nothing_from_the_project(self):
+        self._init_git_workspace()
+        marker = self.plant_python_modules()
+        result = self.run_cli(DEV_TRIO_REVIEWER_MODEL="agy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists(), "a module of the project was imported")
+        self.assertIn("subprocess.py", self.fenced(self.sent_prompt(), "workspace_snapshot"))
+
     def test_snapshot_ls_files_slow_reap_is_still_a_timeout(self):
         # A killed ls-files that is slow to reap was classified git-failed.
         self._init_git_workspace()
