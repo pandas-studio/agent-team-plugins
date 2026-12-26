@@ -181,7 +181,8 @@ fi
 # The prompt and excerpt go to python as file paths, not as argv: one argument
 # is capped at 128 KiB on Linux. The response is built before the counter moves,
 # so a failure here allows the stop without consuming an iteration.
-RESPONSE=$(python3 - "$PROMPT_FILE" "$NEXT_ITER" "$MAX_ITER" "$FIX_PLAN_FILE" "$FP_TMP" <<'PY'
+# -I: without it, Python imports from the current directory, the project.
+RESPONSE=$(python3 -I - "$PROMPT_FILE" "$NEXT_ITER" "$MAX_ITER" "$FIX_PLAN_FILE" "$FP_TMP" <<'PY'
 import json, sys
 prompt_file, iter_num, max_iter, fix_plan, fp_file = sys.argv[1:6]
 

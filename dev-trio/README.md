@@ -40,7 +40,7 @@ DEV_TRIO_PM_HOST=codex /absolute/path/to/dev-trio/bin/dev-trio-doctor.sh
 DEV_TRIO_PM_HOST=codex /absolute/path/to/dev-trio/bin/dev-trio-doctor.sh --research
 DEV_TRIO_PM_HOST=codex /absolute/path/to/dev-trio/bin/ask-researcher.sh "research question" </dev/null
 DEV_TRIO_PM_HOST=codex /absolute/path/to/dev-trio/bin/ask-reviewer.sh "review focus" </dev/null
-python3 /absolute/path/to/dev-trio/bin/install-pm.py --host codex
+python3 -I /absolute/path/to/dev-trio/bin/install-pm.py --host codex
 ```
 
 `DEV_TRIO_PM_HOST` accepts `claude` (default) or `codex` and applies only to that
