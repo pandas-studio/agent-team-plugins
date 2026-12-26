@@ -60,7 +60,7 @@ LOGS="$REPO/.ralph-trio/log/overnight"
 
 mkdir -p "$HOME/Library/LaunchAgents"
 [ -d "$LOGS" ] || (umask 077; mkdir -p "${LOGS%/*}" && mkdir "$LOGS" && echo '*' > "$LOGS/.gitignore")
-"$RENDERER" \
+python3 -I "$RENDERER" \
   --repo "$REPO" \
   --ralph-solo-bin "$RALPH_SOLO_BIN" \
   --test-cmd "$TEST_CMD" \

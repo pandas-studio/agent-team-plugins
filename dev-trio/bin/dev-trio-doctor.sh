@@ -177,7 +177,8 @@ if [ "$RESEARCH_ONLY" = true ]; then
       standard=true
     fi
   fi
-  exec python3 -I "$PLUGIN_ROOT/lib/research_doctor.py" "$model" "$binary" "$standard" \
+  # -I ignores PYTHONUTF8 and PYTHONIOENCODING; the report has non-ASCII text.
+  exec python3 -I -X utf8 "$PLUGIN_ROOT/lib/research_doctor.py" "$model" "$binary" "$standard" \
     "$HOME/.gemini/antigravity-cli/settings.json"
 fi
 

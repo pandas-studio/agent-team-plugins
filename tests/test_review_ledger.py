@@ -192,6 +192,21 @@ def summary_doc(result=None, stem=STEM, log_root="/var/log/fixture", model="code
 
 
 class LedgerCase(unittest.TestCase):
+    def ascii_env(self):
+        """An environment whose python3 starts without UTF-8 mode in the C locale.
+
+        The wrapper passes -I, which ignores PYTHONUTF8, so a shim gives the option."""
+        shim = self.root / "ascii python"
+        shim.mkdir()
+        python3 = shim / "python3"
+        python3.write_text(f"#!/bin/bash\nexec {shlex.quote(sys.executable)} -X utf8=0 \"$@\"\n")
+        python3.chmod(0o755)
+        env = dict(self.env, LC_ALL="C", LANG="C", PATH=f"{shim}{os.pathsep}{self.env['PATH']}")
+        probe = process_group.run(["python3", "-I", "-c", "import sys; print(sys.stdout.encoding)"],
+                                  env=env, text=True, capture_output=True, timeout=30)
+        self.assertIn(probe.stdout.strip().lower(), ("ascii", "us-ascii", "ansi_x3.4-1968"))
+        return env
+
     def setUp(self):
         git_isolation.isolate(self)
         # The ledger refuses a group- or other-writable ancestor, and fixtures
@@ -1984,7 +1999,7 @@ class OutputTests(LedgerCase):
         self.assertEqual(stored["void"]["reason"], "reason" + nasty)
         # With Python's own UTF-8 mode and locale coercion off, only the module's
         # choice of encoding is left to make these bytes the same.
-        hostile = dict(self.env, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        hostile = self.ascii_env()
         plain = raw("recall", "--include-void", "--", "real", env=hostile)
         self.assertEqual(plain.returncode, 0, plain.stderr)
         self.assertEqual(plain.stdout, outputs["recall"].stdout)
@@ -2331,7 +2346,7 @@ class RefusalTests(LedgerCase):
         self.recorded(self.finding_summary("b.py:1 — 한글 needle"))
         # Python's own UTF-8 mode and locale coercion are off: on Linux it then
         # decodes arguments as ASCII with escapes, and the module has to undo it.
-        hostile = dict(self.env, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        hostile = self.ascii_env()
         recall = self.cmd("recall", "--", "한글", env=hostile)
         self.assertEqual(recall.returncode, 0, recall.stderr)
         self.assertIn("findings matched 1", recall.stdout)
