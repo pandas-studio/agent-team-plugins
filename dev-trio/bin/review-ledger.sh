@@ -48,4 +48,4 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "review-ledger: python3 is required" >&2
   exit 2
 fi
-exec python3 "$PLUGIN_ROOT/lib/review_ledger.py" "$@"
+exec python3 -I "$PLUGIN_ROOT/lib/review_ledger.py" "$@"

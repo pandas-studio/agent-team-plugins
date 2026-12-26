@@ -177,7 +177,7 @@ if [ "$RESEARCH_ONLY" = true ]; then
       standard=true
     fi
   fi
-  exec python3 "$PLUGIN_ROOT/lib/research_doctor.py" "$model" "$binary" "$standard" \
+  exec python3 -I "$PLUGIN_ROOT/lib/research_doctor.py" "$model" "$binary" "$standard" \
     "$HOME/.gemini/antigravity-cli/settings.json"
 fi
 

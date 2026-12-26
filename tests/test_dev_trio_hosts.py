@@ -3952,47 +3952,73 @@ exit 0
         self.assertEqual(result.returncode, 125, result.stderr)
 
     def plant_python_modules(self):
-        """Fill the workspace with modules that record being imported."""
-        marker = self.root / "imported"
-        for name in ("json", "math", "os", "re", "signal", "subprocess", "sys", "time"):
+        """Modules in the workspace that record being imported, and a python3
+        on PATH that records its first argument."""
+        marker, starts = self.root / "imported", self.root / "python starts"
+        for name in ("json", "math", "planted_control", "re", "signal", "subprocess"):
             (self.workspace / f"{name}.py").write_text(
                 f"open({str(marker)!r}, 'a').write({name + chr(10)!r})\n"
                 f"raise ImportError({name!r})\n")
-        return marker
+        shim = self.root / "python shim"
+        shim.mkdir()
+        python3 = shim / "python3"
+        python3.write_text(
+            f"#!/bin/bash\nprintf '%s\\n' \"$1\" >> {shlex.quote(str(starts))}\n"
+            f"exec {shlex.quote(sys.executable)} \"$@\"\n")
+        python3.chmod(0o755)
+        self.env["PATH"] = f"{shim}{os.pathsep}{self.env['PATH']}"
+        self.env.pop("PYTHONSAFEPATH", None)
+        return marker, starts
 
-    def test_inline_python_imports_nothing_from_the_project(self):
+    def test_helpers_import_nothing_from_the_project(self):
         self._init_git_workspace()
-        marker = self.plant_python_modules()
-        # The control: these modules do run under a plain `python3 -c`.
-        process_group.run(["python3", "-c", "import math"], cwd=self.workspace, env=self.env,
-                          capture_output=True, timeout=10)
-        self.assertEqual(marker.read_text(), "math\n")
-        marker.unlink()
-        root = os.path.realpath(self.workspace)
-        for call, stdout in (
-            ("dev_trio_git_bounded . rev-parse --show-toplevel", re.escape(root)),
-            ('dev_trio_git_outside_root "$PWD"', ""),
-            ("dev_trio_snapshot_deadline", r"[0-9.]+"),
-            ('DEV_TRIO_SNAPSHOT_DEADLINE="$SOON" dev_trio_snapshot_in_time', ""),
+        marker, starts = self.plant_python_modules()
+        env = self.env | {
+            "P": str(self.plugin), "SOON": self.deadline_in(60),
+            # The empty first entry is the current directory.
+            "PYTHONPATH": f"{os.pathsep}{self.root / 'none'}",
+        }
+
+        def run(command):
+            marker.unlink(missing_ok=True)
+            starts.unlink(missing_ok=True)
+            return process_group.run(["bash", "-c", command], cwd=self.workspace, env=env,
+                                     text=True, capture_output=True, timeout=20)
+
+        run("python3 -c 'import planted_control'")
+        self.assertEqual(marker.read_text(), "planted_control\n", "the control was not imported")
+        host = '. "$P/lib/host.sh"; '
+        for command, stdout in (
+            (host + "dev_trio_git_bounded . rev-parse --is-inside-work-tree", "true"),
+            # The workspace's git directory is outside this root.
+            (host + 'dev_trio_git_outside_root "$PWD/.git/hooks"', r".*/\.git"),
+            (host + "dev_trio_snapshot_deadline", r"[0-9.]+"),
+            (host + 'DEV_TRIO_SNAPSHOT_DEADLINE="$SOON" dev_trio_snapshot_in_time', ""),
+            (host + 'dev_trio_workspace_snapshot . working-tree "" 65536 ""', r"(?s).*subprocess\.py.*"),
+            ('"$P/bin/review-ledger.sh" --help', r"(?s)usage: .*"),
+            ('"$P/bin/dev-trio-doctor.sh" --research || true', r"(?s).+"),
         ):
-            with self.subTest(call=call):
-                marker.unlink(missing_ok=True)
-                result = process_group.run(
-                    ["bash", "-c", f'. "$P/lib/host.sh"; {call}'],
-                    cwd=self.workspace, text=True, capture_output=True, timeout=10,
-                    env=self.env | {"P": str(self.plugin), "SOON": self.deadline_in(60)},
-                )
+            with self.subTest(command=command):
+                result = run(command)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertRegex(result.stdout.strip(), f"^{stdout}$")
+                self.assertRegex(result.stdout.strip(), f"^(?:{stdout})$" if "(?s)" not in stdout else stdout)
                 self.assertFalse(marker.exists(), "a module of the project was imported")
+                self.assertEqual(set(starts.read_text().splitlines()), {"-I"})
 
-    def test_agy_review_imports_nothing_from_the_project(self):
+    def test_agy_calls_import_nothing_from_the_project(self):
         self._init_git_workspace()
-        marker = self.plant_python_modules()
-        result = self.run_cli(DEV_TRIO_REVIEWER_MODEL="agy")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(marker.exists(), "a module of the project was imported")
-        self.assertIn("subprocess.py", self.fenced(self.sent_prompt(), "workspace_snapshot"))
+        marker, starts = self.plant_python_modules()
+        # The recording CLI is Python too, and is not what is tested here.
+        self.env["PYTHONPATH"] = ""
+        for script, args in (("ask-reviewer.sh", ()), ("ask-researcher.sh", ("question",))):
+            with self.subTest(script=script):
+                marker.unlink(missing_ok=True)
+                starts.unlink(missing_ok=True)
+                result = self.run_cli(script, *args, DEV_TRIO_REVIEWER_MODEL="agy",
+                                      DEV_TRIO_RESEARCHER_MODEL="agy")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(marker.exists(), "a module of the project was imported")
+                self.assertEqual(set(starts.read_text().splitlines()), {"-I"})
 
     def test_snapshot_ls_files_slow_reap_is_still_a_timeout(self):
         # A killed ls-files that is slow to reap was classified git-failed.

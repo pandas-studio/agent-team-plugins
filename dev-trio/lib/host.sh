@@ -535,8 +535,9 @@ dev_trio_prepare_team_log_dir() {
 # snapshot block, by DEV_TRIO_SNAPSHOT_DEADLINE (#138): the same rule as
 # call_timeout in workspace_snapshot.py. Once the deadline has passed, Git is
 # not started and the probe returns 124, as a timed-out one does.
-# Inline Python in this file needs -I: with a plain `python3 -c`, the current
-# directory, which is the project under review, comes first on the import path.
+# Every python3 that dev-trio starts needs -I. Without it, the current directory,
+# which is the project under review, is on the import path: always for `-c`, and
+# for a script file when PYTHONPATH has an empty or relative entry.
 dev_trio_git_bounded() {
   local repo="$1"; shift
   python3 -I -c '
@@ -949,5 +950,5 @@ dev_trio_workspace_snapshot() {
   local repo="$1" scope="$2" target="$3" budget="$4" log_dir="$5" label="${6:-}"
   local plugin_root
   plugin_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-  python3 "$plugin_root/lib/workspace_snapshot.py" "$repo" "$scope" "$target" "$budget" "${log_dir:-}" "$label" 2>/dev/null
+  python3 -I "$plugin_root/lib/workspace_snapshot.py" "$repo" "$scope" "$target" "$budget" "${log_dir:-}" "$label" 2>/dev/null
 }
