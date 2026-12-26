@@ -1385,6 +1385,25 @@ class VerificationTests(unittest.TestCase):
     def pending(self, expected=True):
         self.assertEqual("[ ]" in (self.repo / "BACKLOG.md").read_text(), expected)
 
+    def backlog_stub(self, name, action):
+        """Replace command `name`. A call on the temporary backlog runs `action`, which can use
+        `tmp` and `real()`; any other call runs the real command."""
+        (self.bin / name).write_text(
+            "#!/usr/bin/env python3\nimport os,signal,subprocess,sys\nfrom pathlib import Path\n"
+            f"COMMAND = [{shutil.which(name)!r}] + sys.argv[1:]\n"
+            "tmp = next((Path(a) for a in sys.argv[1:] if Path(a).name.startswith('BACKLOG.md.spec-trio.')), None)\n"
+            "if tmp is None: os.execv(COMMAND[0], COMMAND)\n"
+            "def real(): subprocess.run(COMMAND, check=True)\n"
+            "assert tmp.exists()\n"
+            f"Path({str(self.state / 'temp-backlog')!r}).write_text(str(tmp))\n" + action
+        )
+        (self.bin / name).chmod(0o755)
+
+    def assert_temp_backlog_removed(self):
+        tmp = Path((self.state / "temp-backlog").read_text())
+        self.assertEqual(tmp.parent, self.repo)
+        self.assertEqual([p.name for p in self.repo.glob("*.spec-trio.*")], [])
+
     def manifests(self, variant="code"):
         return [
             json.loads(p.read_text())
@@ -1487,17 +1506,104 @@ class VerificationTests(unittest.TestCase):
         )
 
     def test_atomic_backlog_write_failure_leaves_task_pending(self):
-        (self.bin / "mv").write_text(
-            "#!/usr/bin/env python3\nimport os,sys\n"
-            'if any(".spec-trio." in a for a in sys.argv[1:]): sys.exit(1)\n'
-            + f'os.execv({shutil.which("mv")!r}, ["mv"] + sys.argv[1:])\n'
+        # Another run's file, made here: one that is there from the start fails the scope gate.
+        other = self.repo / "BACKLOG.md.spec-trio.other1"
+        self.backlog_stub(
+            "mv", f'Path({str(other)!r}).write_text("another run\\n")\nsys.exit(1)\n'
         )
-        (self.bin / "mv").chmod(0o755)
         self.run_driver("--autoship")
         self.rc(1)
         self.pending()
         self.assertIn("completed=0", self.result.stderr)
         self.assertTrue(self.manifests("review"))
+        # Only this run's own file is removed (#540).
+        self.assertEqual(other.read_text(), "another run\n")
+        other.unlink()
+        self.assert_temp_backlog_removed()
+
+    def test_backlog_copy_failure_removes_the_temporary_file(self):
+        self.backlog_stub("cp", "sys.exit(1)\n")
+        self.run_driver("--autoship")
+        self.rc(1)
+        self.pending()
+        self.assert_temp_backlog_removed()
+
+    def test_backlog_edit_during_the_update_removes_the_temporary_file(self):
+        self.backlog_stub(
+            "cp", 'real()\nPath(sys.argv[-2]).write_text("- [ ] external edit\\n")\n'
+        )
+        self.run_driver("--autoship")
+        self.rc(4)
+        self.assertEqual((self.repo / "BACKLOG.md").read_text(), "- [ ] external edit\n")
+        self.assert_temp_backlog_removed()
+
+    def test_failed_temporary_file_does_not_delete_what_it_printed(self):
+        kept = self.base / "kept"
+        kept.write_text("mine\n")
+        (self.bin / "mktemp").write_text(
+            '#!/bin/sh\ncase "$*" in *BACKLOG.md.spec-trio.*) '
+            f": > {shlex.quote(str(self.state / 'mktemp-called'))}; "
+            f"printf '%s\\n' {shlex.quote(str(kept))}; exit 1 ;; esac\n"
+            f'exec {shlex.quote(shutil.which("mktemp"))} "$@"\n'
+        )
+        (self.bin / "mktemp").chmod(0o755)
+        self.run_driver("--autoship")
+        self.rc(1)
+        self.pending()
+        self.assertTrue((self.state / "mktemp-called").exists())
+        self.assertEqual(kept.read_text(), "mine\n")
+
+    def check_signal_during_backlog_update(self, sig):
+        self.backlog_stub(
+            "mv",
+            "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+            f"Path({str(self.state / 'ready')!r}).touch()\nsignal.pause()\n",
+        )
+        with self.start_driver("--autoship") as driver:
+            driver.wait_ready(self.state / "ready")
+            driver.proc.signal_group(sig)
+            self.result = driver.wait("interrupt")
+        self.rc(130)
+        self.pending()
+        self.assert_temp_backlog_removed()
+
+    def test_interrupt_during_the_update_removes_the_temporary_file(self):
+        self.check_signal_during_backlog_update(signal.SIGINT)
+
+    def test_termination_during_the_update_removes_the_temporary_file(self):
+        self.check_signal_during_backlog_update(signal.SIGTERM)
+
+    def test_inherited_temporary_name_is_not_deleted(self):
+        kept = self.base / "kept"
+        kept.write_text("mine\n")
+        self.env["SPEC_BACKLOG_TMP"] = str(kept)
+        self.run_driver("--dry-run", test=False)
+        self.rc(0)
+        self.assertEqual(kept.read_text(), "mine\n")
+
+    def test_inherited_integer_attribute_does_not_delete_a_file(self):
+        # Under declare -i an empty value is stored as 0.
+        kept = self.repo / "0"
+        kept.write_text("mine\n")
+        bash_env = self.base / "bash-env"
+        bash_env.write_text("SPEC_BACKLOG_TMP=1; declare -i SPEC_BACKLOG_TMP\n")
+        self.env["BASH_ENV"] = str(bash_env)
+        self.run_driver("--dry-run", test=False)
+        self.rc(0)
+        self.assertEqual(kept.read_text(), "mine\n")
+
+    def test_readonly_temporary_name_is_refused(self):
+        kept = self.base / "kept"
+        kept.write_text("mine\n")
+        bash_env = self.base / "bash-env"
+        self.env["BASH_ENV"] = str(bash_env)
+        for value in (str(kept), ""):
+            with self.subTest(value=value):
+                bash_env.write_text(f"readonly SPEC_BACKLOG_TMP={shlex.quote(value)}\n")
+                self.run_driver("--dry-run", test=False)
+                self.rc(1)
+                self.assertIn("SPEC_BACKLOG_TMP is readonly", self.result.stderr)
+                self.assertEqual(kept.read_text(), "mine\n")
 
     def test_requires_test_before_mutation(self):
         for command in (None, "", "  "):
@@ -1787,6 +1893,17 @@ class VerificationTests(unittest.TestCase):
         self.assertIn("reason=coverage-persistence-failed", self.result.stderr)
         self.assertEqual(backlog.read_text(), "- [x] already complete\n")
         self.assertNotIn("status=completed", self.result.stderr)
+        self.assertEqual([p.name for p in self.repo.glob("*.spec-trio.*")], [])
+
+    def test_coverage_requeue_rename_failure_removes_the_temporary_file(self):
+        backlog = self.repo / "BACKLOG.md"
+        backlog.write_text("- [x] already complete\n")
+        self.backlog_stub("mv", "sys.exit(1)\n")
+        self.run_driver("--coverage-requeue")
+        self.rc(1)
+        self.assertIn("reason=coverage-persistence-failed", self.result.stderr)
+        self.assertEqual(backlog.read_text(), "- [x] already complete\n")
+        self.assert_temp_backlog_removed()
 
     def test_standalone_coverage_propagates_append_failure(self):
         destination = self.base / "read-only-backlog"
@@ -1915,16 +2032,16 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(decoy.read_text(), content)
 
     def test_post_publication_edit_is_not_adopted_as_expected_content(self):
-        real_mv = shutil.which("mv")
-        (self.bin / "mv").write_text(
-            "#!/usr/bin/env python3\nimport sys,subprocess\nfrom pathlib import Path\n"
-            + f"subprocess.run([{real_mv!r}] + sys.argv[1:], check=True)\n"
-            + 'if any(".spec-trio." in a for a in sys.argv[1:]):\n'
-            + '    Path(sys.argv[-1]).write_text("external replacement\\n")\n'
+        # The old temporary name is no longer this run's: a new file there stays.
+        self.backlog_stub(
+            "mv",
+            'real()\nPath(sys.argv[-1]).write_text("external replacement\\n")\n'
+            'tmp.write_text("new file\\n")\n',
         )
-        (self.bin / "mv").chmod(0o755)
         self.run_driver("--autoship")
         self.rc(4)
+        tmp = Path((self.state / "temp-backlog").read_text())
+        self.assertEqual(tmp.read_text(), "new file\n")
         self.assertEqual(
             (self.repo / "BACKLOG.md").read_text(), "external replacement\n"
         )
