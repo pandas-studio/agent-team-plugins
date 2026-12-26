@@ -56,7 +56,10 @@ RENDERER="$(command -v render-launchd-plist.py)"
 PLIST="$HOME/Library/LaunchAgents/com.user.ralph.plist"
 TEST_CMD='false # replace-with-your-fast-unit-test-command'
 
-mkdir -p "$HOME/Library/LaunchAgents" "$REPO/.ralph-trio/log/overnight"
+LOGS="$REPO/.ralph-trio/log/overnight"
+
+mkdir -p "$HOME/Library/LaunchAgents"
+[ -d "$LOGS" ] || (umask 077; mkdir -p "${LOGS%/*}" && mkdir "$LOGS" && echo '*' > "$LOGS/.gitignore")
 "$RENDERER" \
   --repo "$REPO" \
   --ralph-solo-bin "$RALPH_SOLO_BIN" \
@@ -64,6 +67,9 @@ mkdir -p "$HOME/Library/LaunchAgents" "$REPO/.ralph-trio/log/overnight"
   --output "$PLIST"
 plutil -lint "$PLIST"
 ```
+
+launchd needs the log folder before the first run, so the block makes it, with a
+`.gitignore` that keeps it out of Git.
 
 The renderer requires absolute paths and replaces an existing output file
 atomically while preserving its file mode. It rejects an output path that is a
@@ -296,17 +302,16 @@ On exit 3 the audit path is still printed, and some items may already be in the 
 
 ## Workspace artifacts
 
-Logs and state both land in `$PWD/.ralph-trio/` (override with `RALPH_TRIO_WORKSPACE=/path/elsewhere`). Add this to your `.gitignore`:
+Logs and state both land in `$PWD/.ralph-trio/` (override with `RALPH_TRIO_WORKSPACE=/path/elsewhere`).
 
-```
-.ralph-trio/
-```
+A run that **creates** `log/<team>/` or `state/<team>/` puts a one-line `.gitignore` (`*`) in it, so `git add -A` does not take the transcripts. A folder that was there before, such as one made before 0.5.49, is left alone, because it could hold files of yours. Files that Git already tracks stay tracked. If the file cannot be written, that run prints a warning and goes on, and later runs do not try again. To cover all of these, add `.ralph-trio/` to your ignore rules. `ralph-debate.sh` also writes to debate-conductor's [log folder](../debate-conductor/README.md#logs).
 
 Structure (per team):
 
 ```
 $PWD/.ralph-trio/
 ├── log/<team>/
+│   ├── .gitignore                                 one line: *
 │   ├── ralph-solo-<TS>.log                        per-run summary
 │   ├── ralph-solo-<TS>-iter-N.log                 per-iter claude output
 │   ├── ralph-solo-<TS>-iter-N.manifest.json       RFC 0004 typed manifest
@@ -317,6 +322,7 @@ $PWD/.ralph-trio/
 │   ├── latest-ralph-{solo,trio,debate}.log        symlinks to most-recent
 │   └── latest-ralph.log                           symlink to most-recent any-variant
 └── state/<team>/
+    ├── .gitignore                                 one line: *
     ├── iter                                       Stop-hook iteration counter
     ├── consecutive-blocks                         Stop-hook blocks since your last message
     └── prompt.sha256                              Stop-hook tamper detection

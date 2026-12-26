@@ -23,6 +23,7 @@
 # Provides:
 #   ralph_workspace_root       -> echo $RALPH_TRIO_WORKSPACE (default $PWD/.ralph-trio)
 #   detect_team                -> echo team name
+#   ralph_make_run_dir DIR     -> create DIR; a new one is kept out of Git
 #   init_log_dir               -> create + echo log dir for current $TEAM
 #   ralph_state_dir            -> echo state dir for current $TEAM
 #   check_promise FILE         -> rc=0 if <promise>COMPLETE</promise> present
@@ -47,7 +48,7 @@ unset _NAMESPACE_LIB
 # ~/.claude/plugins/...), so logs and state must live in the user's workspace.
 # Default: $PWD/.ralph-trio (mirrors dev-trio's $PWD/.dev-trio).
 # Override: set RALPH_TRIO_WORKSPACE to point anywhere else (e.g., on a fast
-# disk for heavy worktree runs). Add .ralph-trio/ to .gitignore.
+# disk for heavy worktree runs).
 ralph_workspace_root() {
   printf '%s\n' "${RALPH_TRIO_WORKSPACE:-$PWD/.ralph-trio}"
 }
@@ -63,12 +64,36 @@ detect_team() {
   agent_team_detect_team
 }
 
+# ralph_make_run_dir DIR — mkdir -p for a path that holds a slash, and a DIR that
+# this call creates is kept out of Git by a .gitignore holding `*`, which covers
+# itself too. Without it `git add -A` takes the transcripts, and a reviewer told to
+# read every untracked file reads them.
+# A DIR that was there before is left alone, empty or not: it may be the user's
+# (a link, or a workspace set to a source tree), and `*` would hide their files.
+# The last mkdir, without -p, tells the two apart: with a look before it, a path
+# such as missing/../DIR or a caller's readonly variable gave the wrong answer.
+# Known limits, both between the mkdir and the write: a run killed there leaves a
+# DIR that no later run adds the file to, and a second run can already use DIR.
+ralph_make_run_dir() {
+  [ ! -d "$1" ] || return 0
+  mkdir -p "${1%/*}" || return
+  if ! mkdir "$1" 2>/dev/null; then
+    [ ! -d "$1" ] || return 0  # another run was first
+    mkdir "$1" || return  # says what is wrong
+  fi
+  # noclobber keeps a file that is there. The inner subshell's stdout is the file,
+  # because after a failed write Bash 3.2 prints the text again on whatever stdout is.
+  ( umask 077; set -C; ( printf '*\n' ) > "$1/.gitignore" ) 2>/dev/null || true
+  # The run works without the file, so this is only a warning.
+  [ -s "$1/.gitignore" ] || printf '%s: could not write %q; Git may list the files of this run\n' "${0##*/}" "$1/.gitignore" >&2 || true
+}
+
 # init_log_dir — requires TEAM in env. Echoes the workspace-scoped path.
 init_log_dir() {
   : "${TEAM:?init_log_dir: TEAM not set}"
   local d
   d="$(ralph_workspace_root)/log/$TEAM"
-  (umask 077; mkdir -p "$d")
+  (umask 077; ralph_make_run_dir "$d")
   printf '%s\n' "$d"
 }
 
@@ -77,7 +102,7 @@ ralph_state_dir() {
   : "${TEAM:?ralph_state_dir: TEAM not set}"
   local d
   d="$(ralph_workspace_root)/state/$TEAM"
-  mkdir -p "$d"
+  ralph_make_run_dir "$d"
   printf '%s\n' "$d"
 }
 
@@ -215,7 +240,8 @@ merge_or_discard_worktree() {
   worktree_on_own_branch "$wt" "$iter" || return 1
   br=$(worktree_branch "$wt" "$iter")
   if [ "$passed" = "1" ]; then
-    if ! git -C "$orig" merge --ff-only "$br" >&2; then
+    # Without the option a file in the branch replaces an ignored one, such as a transcript.
+    if ! git -C "$orig" merge --ff-only --no-overwrite-ignore "$br" >&2; then
       # Keep the worktree too: callers record it as the recovery location.
       ralph_log "merge --ff-only failed for $br; leaving worktree $wt and its branch for inspection"
       return 1
@@ -427,6 +453,6 @@ spec_init_log_dir() {
   : "${TEAM:?spec_init_log_dir: TEAM not set}"
   local d
   d="$(spec_workspace_root)/log/$TEAM"
-  (umask 077; mkdir -p "$d")
+  (umask 077; ralph_make_run_dir "$d")
   printf '%s\n' "$d"
 }

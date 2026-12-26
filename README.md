@@ -106,11 +106,12 @@ Before you start, know that:
   which can allow writing ([#265](https://github.com/pandas-studio/agent-team-plugins/issues/265)).
 - **The coding loops in ralph-trio and spec-trio edit and commit code.** Run
   them on a separate branch or worktree.
-- **Transcripts are saved inside your project by default.** dev-trio,
-  debate-conductor and langgraph-conductor keep the folders they create out of
-  Git. That leaves four cases: ralph-trio and spec-trio, which do not do this yet;
-  folders made before [dev-trio 0.8.107](./dev-trio/README.md#logs),
-  [debate-conductor 0.5.95](./debate-conductor/README.md#logs) or
+- **Transcripts are saved inside your project by default.** The plugins keep the
+  folders they create for them out of Git. That leaves three cases: folders that
+  were there before a run, such as those made before [dev-trio 0.8.107](./dev-trio/README.md#logs),
+  [debate-conductor 0.5.95](./debate-conductor/README.md#logs),
+  [ralph-trio 0.5.49](./ralph-trio/README.md#workspace-artifacts),
+  [spec-trio 0.3.41](./spec-trio/README.md#workspace-artifacts) or
   [langgraph-conductor 0.1.21](./runtime/README.md#what-the-run-saves); context
   files in `.debate-conductor/log/`; and a write that failed with a warning. To
   cover all of them, exclude the folders in your clone:

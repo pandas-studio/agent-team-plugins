@@ -1,6 +1,6 @@
 {
   "name": "ralph-trio",
-  "version": "0.5.48",
+  "version": "0.5.49",
   "description": "Antigravity-conducted Ralph loops with selectable planner, coder, reviewer, and researcher models.",
   "author": {
     "name": "pandas-studio"
