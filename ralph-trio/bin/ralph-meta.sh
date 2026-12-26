@@ -267,9 +267,11 @@ print_brief() {
     done
   fi
 }
-# Built in memory, so that the one write tells whether the whole brief is there.
+# Built in memory, so that the one write tells whether the whole brief is there. In a
+# subshell, here and for the audit: after a failed write Bash 3.2 prints the text again
+# on whatever stdout is, and there that is still the file.
 BRIEF=$(print_brief)
-printf '%s\n' "$BRIEF" > "$META_LOG" || { echo "ralph-meta: could not write the audit brief: $META_LOG" >&2; exit 2; }
+( printf '%s\n' "$BRIEF" ) > "$META_LOG" || { echo "ralph-meta: could not write the audit brief: $META_LOG" >&2; exit 2; }
 
 ralph_log "audit brief written: $META_LOG"
 ralph_log "calling ask-reviewer.sh ..."
@@ -283,8 +285,8 @@ FOCUS="Audit the ralph run since $SINCE for team $TEAM. <remote_context> lists i
 # stdout: {body, retries} for an audit that can be used, else {bad: reason}.
 # The reason never quotes the answer. The answer itself is parsed once, by
 # dev-trio; this only checks what its three lists hold.
-#   - Every list ends with `- END OF LIST`. That alone finds a missing, cut,
-#     repeated or reordered section, which the parsed lists do not show.
+#   - Every list ends with `- END OF LIST`. That finds a missing or cut list,
+#     wherever its section stands, which the parsed lists do not show.
 #   - The lists hold the brief's commits, each in one list, and nothing else.
 audit_from_result() {
   jq -cn --argjson logs "$1" '
@@ -292,7 +294,7 @@ audit_from_result() {
       map(sub("[ \t]+$"; ""))
       | if length > 0 and .[-1] == "- END OF LIST" then .[:-1]
         else error("the \($name) list is missing or cut short") end
-      | map((capture("^- (?<id>[0-9a-f]{40,64}|no-commit) (?<what>.*[^ \t].*) — (?<why>.*[^ \t].*)$")
+      | map((capture("^- (?<id>[0-9a-f]{40,64}|no-commit) (?<what>.*\\S.*) — (?<why>.*\\S.*)$")
              | .text = "\(.what) — \(.why)")
             // error("an item of the \($name) list does not have the required form"));
     def ids: map(.id) | unique;
@@ -360,8 +362,8 @@ fi
 publish_audit() {
   local tmp
   tmp=$(mktemp "$LOG_DIR/.ralph-meta-audit.XXXXXX") || return 1
-  if printf '# Ralph meta audit — %s @ %s\n\nSource: `%s`\nCodex output: `%s`\nask-reviewer final: `%s`\n\n---\n\n%s\n' \
-       "$TEAM" "$TS" "$META_LOG" "$CODEX_OUT" "$REVIEW_FINAL" "$AUDIT_BODY" > "$tmp" \
+  if ( printf '# Ralph meta audit — %s @ %s\n\nSource: `%s`\nCodex output: `%s`\nask-reviewer final: `%s`\n\n---\n\n%s\n' \
+       "$TEAM" "$TS" "$META_LOG" "$CODEX_OUT" "$REVIEW_FINAL" "$AUDIT_BODY" ) > "$tmp" \
      && [ ! -d "$AUDIT_MD" ] && mv -f "$tmp" "$AUDIT_MD" && [ -f "$AUDIT_MD" ]; then
     return 0
   fi

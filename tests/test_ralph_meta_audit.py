@@ -195,6 +195,7 @@ class NoAudit(MetaCase):
              f"## Verdict\nNEEDS-FIX — x\n\n## Findings\n### Blocker\n{END}\n### Minor\n- {keep}\n{END}\n### Major\n- {a} t — c",
              "the retry list"),
             ("no context", answer("NEEDS-FIX", retry=[f"{a} task — "], shipped=[keep]), "the retry list does not have"),
+            ("a context of blanks", answer("NEEDS-FIX", retry=[f"{a} task — \u00a0"], shipped=[keep]), "the retry list does not have"),
             ("a hash and nothing else", answer("NEEDS-FIX", retry=[a], shipped=[keep]), "the retry list does not have"),
             ("a short hash", good.replace(a, a[:12]), "the retry list does not have"),
             ("a commit left out", answer("NEEDS-FIX", retry=[redo]), f"commits in no list: {b}"),
@@ -252,11 +253,24 @@ class NoAudit(MetaCase):
         self.executable("mv", '#!/bin/sh\ncase "$*" in */.ralph-meta-audit.*) exit 1 ;; esac\nexec /bin/mv "$@"\n')
         self.assert_no_audit(self.meta(PATH=f"{self.bin}:{self.env['PATH']}"), "the audit file could not be written")
 
+    def test_a_partial_write_does_not_print_the_text(self):
+        # A file size limit makes the brief's write fail partway. Bash 3.2 keeps the text of a
+        # failed printf and prints it on whatever stdout is next.
+        self.run_log()
+        (self.logs / "ralph-solo-20260101-000000.log").write_text("PRIVATE-LINE\n" * 400)
+        self.backlog.write_bytes(BACKLOG)
+        r = process_group.run(["/bin/bash", "-c", 'trap "" XFSZ; ulimit -f 1; exec "$@"', "_", "/bin/bash", str(META),
+                               "--since", "1 hour ago", "--rewrite-backlog", str(self.backlog)], cwd=self.repo,
+                              env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assert_no_audit(r, "could not write the audit brief", rc=2)
+        self.assertNotIn("PRIVATE-LINE", r.stdout + r.stderr)
+
     def test_a_check_that_cannot_run(self):
         jq = subprocess.run(["which", "jq"], check=True, capture_output=True, text=True).stdout.strip()
-        for body in ("exit 5", "exit 0"):
-            with self.subTest(body):
-                self.executable("jq", f'#!/bin/sh\ncase "$*" in *"END OF LIST"*) cat >/dev/null; {body} ;; esac\nexec {jq} "$@"\n')
+        for call, body in (("END OF LIST", "exit 5"), ("END OF LIST", "exit 0"),
+                           ("-r .retries //", "echo cut; exit 5"), ("-r .body //", "echo cut; exit 5")):
+            with self.subTest(call=call, body=body):
+                self.executable("jq", f'#!/bin/sh\ncase "$*" in *"{call}"*) cat >/dev/null; {body} ;; esac\nexec {jq} "$@"\n')
                 self.assert_no_audit(self.meta(PATH=f"{self.bin}:{self.env['PATH']}"), "could not be checked")
 
     def test_setup_errors_come_before_the_reviewer(self):
