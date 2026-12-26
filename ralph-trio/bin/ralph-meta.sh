@@ -210,9 +210,14 @@ RALPH_COMMITS=()
 COMMITS=$(git log --no-show-signature ${GIT_RANGE_ARGS[@]+"${GIT_RANGE_ARGS[@]}"} --since="$SINCE" --pretty=tformat:'%H %s' --grep='^ralph') \
   || { echo "ralph-meta: git log failed in $PWD; run this inside the repo to audit" >&2; exit 2; }
 # --grep also matches a line of the body; only the subject makes a ralph commit.
-while IFS= read -r line; do
+# Split in memory: a pipe that ends early would leave commits out of the brief and
+# out of the check on the answer alike.
+rest="$COMMITS"$'\n'
+while [ -n "$rest" ]; do
+  line="${rest%%$'\n'*}"
+  rest="${rest#*$'\n'}"
   case "${line#* }" in ralph*) RALPH_COMMITS+=("$line") ;; esac
-done < <(printf '%s\n' "$COMMITS")
+done
 
 ralph_log "scope: $TEAM, since=$SINCE, variant=${VARIANT:-any}, base-ref=${BASE_REF:-<none>}"
 ralph_log "  ralph logs found: ${#RALPH_LOGS[@]}"
