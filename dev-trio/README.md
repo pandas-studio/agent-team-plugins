@@ -47,6 +47,13 @@ python3 -I /absolute/path/to/dev-trio/bin/install-pm.py --host codex
 invocation; it never rewrites shared role bindings. Codex resolves scripts from
 the loaded skill path instead of assuming automatic `bin/` PATH registration.
 When piping research context, replace `</dev/null` with that input pipe.
+`ask-researcher.sh` reads a stdin that is not a terminal to its end. When no byte
+arrives for 60 seconds and the stdin is still open, it exits 2 without starting
+the model or writing a log, also when a part had arrived.
+`DEV_TRIO_STDIN_TIMEOUT` sets another number of seconds (at most 6 digits), and `0`
+removes the limit. A writer that keeps sending is never cut off, and without a working
+`python3` there is no limit. A closed stdin counts as no context.
+Context is text: NUL bytes are dropped.
 
 `ask-reviewer.sh` runs whichever model the **reviewer** role resolves to; the
 filename names the role, not the CLI, and so do its logs (`reviewer-*.log`,
@@ -338,7 +345,7 @@ model-free regression coverage from actual host/model behavior verification.
 If research fails, the wrapper prints the selected model, exit code, exact run
 log (when the run got as far as creating one) and a read-only doctor command.
 After a failed Claude login check it prints how to rerun with host approval
-instead. Both research skills run that check and explain recovery. Preserve any per-call model, registry and CLI overrides when
+instead, and when stdin went silent or could not be read, only what to change about it. Both research skills run that check and explain recovery. Preserve any per-call model, registry and CLI overrides when
 running the printed command yourself. The plugin does not change vendor
 settings or retry the question automatically.
 
