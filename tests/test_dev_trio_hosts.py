@@ -3986,24 +3986,26 @@ exit 0
                                      text=True, capture_output=True, timeout=20)
 
         run("python3 -c 'import planted_control'")
-        self.assertEqual(marker.read_text(), "planted_control\n", "the control was not imported")
+        # Python 3.13 and later import `re` from the project as well here.
+        self.assertIn("planted_control", marker.read_text().splitlines())
+        (self.workspace / ".git" / "hooks").mkdir(exist_ok=True)
         host = '. "$P/lib/host.sh"; '
-        for command, stdout in (
-            (host + "dev_trio_git_bounded . rev-parse --is-inside-work-tree", "true"),
+        for command, starts_expected, stdout in (
+            (host + "dev_trio_git_bounded . rev-parse --is-inside-work-tree", 1, "true"),
             # The workspace's git directory is outside this root.
-            (host + 'dev_trio_git_outside_root "$PWD/.git/hooks"', r".*/\.git"),
-            (host + "dev_trio_snapshot_deadline", r"[0-9.]+"),
-            (host + 'DEV_TRIO_SNAPSHOT_DEADLINE="$SOON" dev_trio_snapshot_in_time', ""),
-            (host + 'dev_trio_workspace_snapshot . working-tree "" 65536 ""', r"(?s).*subprocess\.py.*"),
-            ('"$P/bin/review-ledger.sh" --help', r"(?s)usage: .*"),
-            ('"$P/bin/dev-trio-doctor.sh" --research || true', r"(?s).+"),
+            (host + 'dev_trio_git_outside_root "$PWD/.git/hooks"', 2, r".*/\.git"),
+            (host + "dev_trio_snapshot_deadline", 1, r"[0-9.]+"),
+            (host + 'DEV_TRIO_SNAPSHOT_DEADLINE="$SOON" dev_trio_snapshot_in_time', 1, ""),
+            (host + 'dev_trio_workspace_snapshot . working-tree "" 65536 ""', 1, r"(?s).*subprocess\.py.*"),
+            ('"$P/bin/review-ledger.sh" --help', 1, r"(?s)usage: .*"),
+            ('"$P/bin/dev-trio-doctor.sh" --research || true', 1, r"(?s).+"),
         ):
             with self.subTest(command=command):
                 result = run(command)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertRegex(result.stdout.strip(), f"^(?:{stdout})$" if "(?s)" not in stdout else stdout)
                 self.assertFalse(marker.exists(), "a module of the project was imported")
-                self.assertEqual(set(starts.read_text().splitlines()), {"-I"})
+                self.assertEqual(starts.read_text().splitlines(), ["-I"] * starts_expected)
 
     def test_agy_calls_import_nothing_from_the_project(self):
         self._init_git_workspace()
