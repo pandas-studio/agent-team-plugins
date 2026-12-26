@@ -167,10 +167,10 @@ class FileDigestTests(unittest.TestCase):
         # Only the workspace: with the spec under such a path too, both digests had the backslash.
         for tool in DIGEST_TOOLS:
             with self.subTest(tool=tool):
-                repo, r = self.spec_trio(tool, workspace=r"a\qb")
+                repo, r = self.spec_trio(tool, workspace=tool + r"\qb")
                 self.assertNotIn("\\", str(repo))
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertTrue(list((self.root / r"a\qb").glob("log/x/contract-*/spec.md")), r.stderr)
+                self.assertTrue(list((self.root / (tool + r"\qb")).glob("log/x/contract-*/spec.md")), r.stderr)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 000")
     def test_spec_trio_names_an_input_it_cannot_read(self):
