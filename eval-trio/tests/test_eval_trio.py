@@ -102,6 +102,49 @@ class EvalTrioTests(unittest.TestCase):
         self.assertTrue(report["complete"])
         return report, output
 
+    def test_a_module_of_the_current_directory_is_not_imported(self):
+        project = self.root / "project"
+        project.mkdir()
+        marker = self.root / "imported"
+        (project / "json.py").write_text(
+            f"open({str(marker)!r}, 'a').close()\nraise ImportError('planted')\n")
+        # The empty first entry is the current directory.
+        env = os.environ | {"PYTHONPATH": f"{os.pathsep}{self.root / 'none'}"}
+        control = self.root / "control.py"
+        control.write_text("import json\n")
+        subprocess.run([sys.executable, str(control)], cwd=project, env=env, capture_output=True, timeout=30)
+        self.assertTrue(marker.exists(), "the control was not imported")
+        marker.unlink()
+        proc = subprocess.run([str(CLI), "--help"], cwd=project, env=env, capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(marker.exists(), "a file of the current directory was imported")
+
+    def test_python_starts_isolated_and_in_utf8_mode(self):
+        # Without a Latin-1 locale, nothing else here notices a missing -X utf8.
+        shim = self.root / "shim"
+        shim.mkdir()
+        python3 = shim / "python3"
+        python3.write_text("#!/bin/bash\nprintf '%s\\n' \"$@\"\n")
+        python3.chmod(0o755)
+        proc = subprocess.run([str(CLI), "--help"], capture_output=True, text=True, timeout=30,
+                              env=os.environ | {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"})
+        self.assertEqual(proc.stdout.splitlines(),
+                         ["-I", "-X", "utf8", str(ROOT / "eval-trio/lib/eval_trio.py"), "--help"], proc.stderr)
+
+    def test_the_verdict_is_printed_in_a_latin1_locale(self):
+        names = subprocess.run(["locale", "-a"], capture_output=True, timeout=30).stdout.decode("ascii", "replace")
+        latin1 = next((n for n in names.split() if n.lower().replace("-", "").endswith(".iso88591")), None)
+        if latin1 is None:
+            self.skipTest("no Latin-1 locale is installed")
+        for utf8 in ({}, {"PYTHONUTF8": "1"}):
+            with self.subTest(utf8), mock.patch.dict(os.environ):
+                os.environ.pop("PYTHONUTF8", None)
+                os.environ.pop("PYTHONIOENCODING", None)
+                proc, _, _ = self.run_case(flags=["--checks-only"], env={"LC_ALL": latin1, **utf8})
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertTrue(proc.stdout.startswith("HOLD — review_skipped ("), proc.stdout)
+
     def test_unreadable_directory_aborts_freeze(self):
         hidden = self.submission / "unreadable"
         hidden.mkdir()
