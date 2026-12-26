@@ -686,7 +686,11 @@ pathlib.Path(os.environ["DEBATE_RECEIPT"]).chmod(0o600)
     def test_continuation_override_is_rejected_even_in_value_position(self):
         for args in (("--continue-from", "/other", "topic"),
                      ("--continue-from=/other", "topic"),
-                     ("-n", "--continue-from", "topic")):
+                     ("-n", "--continue-from", "topic"),
+                     # The engine takes this `--` as the value of --context (#307).
+                     ("--context", "--", "--continue-from=/other", "topic"),
+                     ("--", "--continue-from=/other"),
+                     ("--", "--continue-from")):
             with self.subTest(args=args):
                 ctx = self.prepare()
                 result = self.run_context(ctx, "--", *args)

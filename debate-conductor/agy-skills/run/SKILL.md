@@ -25,7 +25,7 @@ does not waive it. Only `present` permits saying the current panes are ready.
 Do not skip this reply to save a message.
 
 ```bash
-'<plugin-root>/bin/run-debate.sh' --host=agy --context '<exact context_file>' -- -n '<rounds>' [flags] '<topic>' ['<context-file.md>']
+'<plugin-root>/bin/run-debate.sh' --host=agy --context '<exact context_file>' -- -n '<rounds>' [flags] -- '<topic>' ['<context-file.md>']
 ```
 
 Each substituted value, the resolved path included, is one single-quoted

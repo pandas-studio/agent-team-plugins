@@ -11,6 +11,7 @@
 #   debate.sh "topic"                          # 4 rounds (gen → crit → gen → crit)
 #   debate.sh -n 5 "topic"                     # 5 rounds
 #   debate.sh "topic" context.md               # extra context file → round 1 gen
+#   debate.sh -n 2 -- "-topic"                 # -- ends the options
 #   debate.sh --primary-gen=claude "topic"     # claude as generator
 #   debate.sh --rotate "topic"                 # role rotation ON
 #   debate.sh --until-converged "topic"        # stop early when Critic verdict = STRENGTHEN
@@ -180,7 +181,7 @@ Usage: $(basename "$0") [-n ROUNDS] [--rotate] [--until-converged] \\
          [--primary-gen=MODEL | --gen=MODEL | --generator=MODEL] \\
          [--primary-crit=MODEL | --crit=MODEL | --critic=MODEL] \\
          [--context=FILE] [--continue-from=DIR] \\
-         "topic" [context-file.md]
+         [--] "topic" [context-file.md]
 
 Run an N-round Generator vs Critic debate. Defaults to 4 rounds with no rotation.
 Claude PM defaults to generator=agy, critic=codex; Codex PM defaults to
@@ -193,9 +194,18 @@ pair/rotation unless this invocation explicitly overrides them. A debate whose
 first round never completed resumes at round 1, reusing the context file saved
 with it; a context-file argument replaces that saved context.
 
+A -- ends the options: the topic and the context file follow it, and either may
+start with a dash.
+
 With --until-converged (-c), stop as soon as a Critic round emits the canonical
 \`Verdict: STRENGTHEN\` line; -n is then the upper bound (default cap 6).
 EOF
+}
+
+take_positional() {
+  if [ -z "$TOPIC" ]; then TOPIC="$1"
+  elif [ -z "$CONTEXT_FILE" ]; then CONTEXT_FILE="$1"
+  else echo "extra arg: $1" >&2; exit 2; fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -229,12 +239,12 @@ while [ "$#" -gt 0 ]; do
     --continue-from=*) CONTINUE_FROM="${1#--continue-from=}"; shift ;;
     --continue-from) CONTINUE_FROM="${2:?--continue-from requires a directory}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
+    --)
+      # End of options: a topic or context file may start with a dash (#307).
+      shift
+      while [ "$#" -gt 0 ]; do take_positional "$1"; shift; done ;;
     -*) echo "unknown flag: $1" >&2; usage >&2; exit 2 ;;
-    *)
-      if [ -z "$TOPIC" ]; then TOPIC="$1"; shift
-      elif [ -z "$CONTEXT_FILE" ]; then CONTEXT_FILE="$1"; shift
-      else echo "extra arg: $1" >&2; exit 2; fi
-      ;;
+    *) take_positional "$1"; shift ;;
   esac
 done
 
@@ -909,9 +919,10 @@ write_model_metadata
 CONTEXT_BLOCK=""
 if [ "$START_ROUND" -eq 1 ]; then
   if [ -n "$CONTEXT_FILE" ]; then
-    CONTEXT_BLOCK="$(cat "$CONTEXT_FILE")"
+    # By redirection: cat reads a name that starts with a dash as an option or stdin.
+    CONTEXT_BLOCK="$(cat < "$CONTEXT_FILE")"
     CONTEXT_TMP="$(umask 077 && mktemp "$DEBATE_DIR/.context.md.XXXXXX")" \
-      && cat "$CONTEXT_FILE" > "$CONTEXT_TMP" \
+      && cat < "$CONTEXT_FILE" > "$CONTEXT_TMP" \
       && mv -f "$CONTEXT_TMP" "$DEBATE_DIR/context.md" \
       || { rm -f "${CONTEXT_TMP:-}"; echo "debate: could not save context to $DEBATE_DIR/context.md" >&2; exit 1; }
   elif [ -n "$CONTINUE_FROM" ] && [ -f "$DEBATE_DIR/context.md" ]; then
