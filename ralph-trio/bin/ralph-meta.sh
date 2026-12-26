@@ -142,7 +142,8 @@ PATTERN_GLOB="ralph-*-*.log"
 #   absolute: "YYYY-MM-DD [HH:MM[:SS]]"
 #   relative: "N {seconds,minutes,hours,days,weeks} ago"
 # (--since-latest-run already normalises to the absolute form upstream.)
-CUTOFF=$(python3 - "$SINCE" <<'PY'
+# -I: without it, Python imports from the current directory, the project.
+CUTOFF=$(python3 -I - "$SINCE" <<'PY'
 import re, sys
 from datetime import datetime, timedelta
 spec = sys.argv[1].strip()
