@@ -178,7 +178,9 @@ _role_source() {
   # Echo a human label for where a role binding currently comes from.
   local key="$1" envname bound
   envname="$(_registry_role_envname "$key")"
-  if [ -n "$envname" ] && [ -n "${!envname:-}" ]; then
+  if _legacy_generator "$key"; then
+    printf 'env DEBATE_PRIMARY_GEN'
+  elif [ -n "$envname" ] && [ -n "${!envname:-}" ]; then
     printf 'env %s' "$envname"
   elif ! bound="$(registry_config_role "$key")"; then
     printf '?'
@@ -187,6 +189,58 @@ _role_source() {
   else
     printf 'built-in default'
   fi
+}
+
+# The model a role runs when no flag names one: registry_resolve_role plus the
+# two rules debate-conductor adds to it (its lib/host.sh; not loaded here, since
+# this CLI also ships in dev-trio): the legacy DEBATE_PRIMARY_GEN, and the two
+# aliases of a model id. The host-dependent defaults are not applied: this CLI
+# mostly runs in a terminal, where no host is known. _role_label names them.
+_role_model() {
+  local key="$1" model
+  if _legacy_generator "$key"; then
+    model="$DEBATE_PRIMARY_GEN"
+  else
+    model="$(registry_resolve_role "${key%.*}" "${key#*.}" "")" || return 3
+  fi
+  case "$key:$model" in
+    debate-conductor.*:antigravity) registry_model_exists "$model" 2>/dev/null || model=agy ;;
+    debate-conductor.*:kimi)
+      if ! registry_model_exists "$model" 2>/dev/null && registry_model_exists kimi-code 2>/dev/null; then
+        model=kimi-code
+      fi ;;
+  esac
+  printf '%s\n' "$model"
+}
+
+_legacy_generator() {
+  [ "$1" = debate-conductor.generator ] && [ -z "${DEBATE_GENERATOR_MODEL:-}" ] &&
+    [ -n "${DEBATE_PRIMARY_GEN:-}" ]
+}
+
+# _role_source, with the hosts under which a built-in default is another model
+# (#493). A test compares this table with what the plugins' resolvers answer.
+_role_label() {
+  local src
+  src="$(_role_source "$1")"
+  if [ "$src" = "built-in default" ]; then
+    case "$1" in
+      dev-trio.reviewer) src="$src; Codex host: claude" ;;
+      debate-conductor.generator) src="$src; Antigravity host: claude" ;;
+      debate-conductor.critic) src="$src; varies by host and generator, see below" ;;
+      ralph-trio.planner|spec-trio.planner) src="$src; Codex host: codex-plan" ;;
+      ralph-trio.worker|ralph-trio.coder|spec-trio.coder) src="$src; Codex host: codex-write" ;;
+    esac
+  fi
+  printf '%s' "$src"
+}
+
+_critic_defaults() {
+  echo
+  echo "  debate-conductor.critic, built-in default by host:"
+  echo "    Claude host: codex, or agy when the generator is codex"
+  echo "    Codex host: claude, or agy when the generator is claude or claude-write"
+  echo "    Antigravity host: codex, or claude when the generator is codex"
 }
 
 cmd_list() {
@@ -221,14 +275,14 @@ cmd_list() {
   done
   echo
   echo "Roles:"
-  local key plugin role resolved src
+  local key resolved src critic_default=0
   while IFS= read -r key; do
-    plugin="${key%.*}"
-    role="${key#*.}"
-    resolved="$(registry_resolve_role "$plugin" "$role" "" 2>/dev/null || echo '?')"
-    src="$(_role_source "$key")"
+    resolved="$(_role_model "$key" 2>/dev/null || echo '?')"
+    src="$(_role_label "$key")"
+    case "$key:$src" in debate-conductor.critic:built-in*) critic_default=1 ;; esac
     printf '  %-30s -> %-12s (%s)\n' "$key" "$resolved" "$src"
   done < <(registry_known_roles)
+  [ "$critic_default" = 0 ] || _critic_defaults
 }
 
 cmd_show() {
@@ -288,12 +342,11 @@ cmd_doctor() {
 
   echo
   echo "3. Roles"
-  local key plugin role resolved src
+  local key resolved src critic_default=0
   while IFS= read -r key; do
-    plugin="${key%.*}"
-    role="${key#*.}"
-    resolved="$(registry_resolve_role "$plugin" "$role" "" 2>/dev/null || echo '')"
-    src="$(_role_source "$key")"
+    resolved="$(_role_model "$key" 2>/dev/null || echo '')"
+    src="$(_role_label "$key")"
+    case "$key:$src" in debate-conductor.critic:built-in*) critic_default=1 ;; esac
     if [ -z "$resolved" ]; then
       echo "  [FAIL] $key does not resolve to any model"; failed=1; continue
     fi
@@ -303,6 +356,7 @@ cmd_doctor() {
       printf '  [FAIL] %s -> %s (%s) — no such model\n' "$key" "$resolved" "$src"; failed=1
     fi
   done < <(registry_known_roles)
+  [ "$critic_default" = 0 ] || _critic_defaults
 
   echo
   if [ "$failed" = "1" ]; then
