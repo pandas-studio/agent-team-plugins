@@ -197,20 +197,34 @@ _role_source() {
 # aliases of a model id. The host-dependent defaults are not applied: this CLI
 # mostly runs in a terminal, where no host is known. _role_label names them.
 _role_model() {
-  local key="$1" model
+  local key="$1" model known=0
   if _legacy_generator "$key"; then
     model="$DEBATE_PRIMARY_GEN"
   else
     model="$(registry_resolve_role "${key%.*}" "${key#*.}" "")" || return 3
   fi
-  case "$key:$model" in
-    debate-conductor.*:antigravity) registry_model_exists "$model" 2>/dev/null || model=agy ;;
-    debate-conductor.*:kimi)
-      if ! registry_model_exists "$model" 2>/dev/null && registry_model_exists kimi-code 2>/dev/null; then
-        model=kimi-code
-      fi ;;
+  # Keyed on the plugin first: an unknown id may itself hold a ":".
+  case "$key" in
+    debate-conductor.*)
+      case "$model" in
+        antigravity) _model_absent "$model" || known=$?; [ "$known" != 0 ] || model=agy ;;
+        kimi)
+          _model_absent "$model" || known=$?
+          if [ "$known" = 0 ]; then
+            # Without the preset the name stays, and is reported as unknown.
+            _model_absent kimi-code || known=$?
+            [ "$known" != 1 ] || model=kimi-code
+          fi ;;
+      esac
+      [ "$known" != 3 ] || return 3 ;;
   esac
   printf '%s\n' "$model"
+}
+
+# rc 0 absent, 1 present, 3 when the registry cannot tell.
+_model_absent() {
+  registry_model_exists "$1" 2>/dev/null || case $? in 1) return 0 ;; *) return 3 ;; esac
+  return 1
 }
 
 _legacy_generator() {

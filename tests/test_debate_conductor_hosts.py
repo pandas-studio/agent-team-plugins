@@ -221,6 +221,8 @@ class DebateHostTests(unittest.TestCase):
     def test_the_engine_separator_keeps_the_argument_errors(self):
         for args, message in ((("--", "-topic", "-context", "-third"), "extra arg: -third"),
                               (("topic", "--", "context", "--rotate"), "extra arg: --rotate"),
+                              (("--", "", "notes.md"), "empty topic or context file after --"),
+                              (("--", "topic", "", "notes.md"), "empty topic or context file after --"),
                               (("-n", "1", "--"), "Usage: ")):
             with self.subTest(args=args):
                 result, _ = self.dispatch(*args)

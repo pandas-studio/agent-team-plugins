@@ -242,7 +242,11 @@ while [ "$#" -gt 0 ]; do
     --)
       # End of options: a topic or context file may start with a dash (#307).
       shift
-      while [ "$#" -gt 0 ]; do take_positional "$1"; shift; done ;;
+      while [ "$#" -gt 0 ]; do
+        # An empty one would leave its slot to the next: a context file as topic.
+        [ -n "$1" ] || { echo "empty topic or context file after --" >&2; exit 2; }
+        take_positional "$1"; shift
+      done ;;
     -*) echo "unknown flag: $1" >&2; usage >&2; exit 2 ;;
     *) take_positional "$1"; shift ;;
   esac
