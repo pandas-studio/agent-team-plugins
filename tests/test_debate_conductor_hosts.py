@@ -171,6 +171,84 @@ class DebateHostTests(unittest.TestCase):
         critic = self.workspace / ".debate-conductor/log/host-test/latest-debate/round-2-crit.md"
         self.assertIn("crit codex", critic.read_text())
 
+    def dispatch(self, *args, runner=()):
+        prepared = self.run_cli("team-3pane.sh", "--view=none")
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        context = json.loads(prepared.stdout)["context_file"]
+        result = self.run_cli("run-debate.sh", "--host=claude", "--context", context, *runner, "--", *args)
+        if result.returncode:
+            return result, None
+        read = self.run_cli("run-debate.sh", "--read-receipt", "--context", context)
+        self.assertEqual(read.returncode, 0, read.stderr)
+        return result, json.loads(read.stdout)
+
+    def prompts(self):
+        return [call[call.index("<stdin>") + 1] for call in self.recorded() if "<stdin>" in call]
+
+    def test_a_topic_after_the_engine_separator_may_start_with_a_dash(self):
+        # Through the real runner and engine: a new debate, then a continuation (#307).
+        for topic in ("--help", "--", "-topic with 'quotes' and spaces"):
+            with self.subTest(topic=topic):
+                self.calls.unlink(missing_ok=True)
+                result, receipt = self.dispatch("-n", "2", "--gen=codex", "--crit=claude", "--", topic)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                debate = Path(receipt["debate_dir"])
+                self.assertEqual(receipt["last_round"], 2)
+                self.assertEqual((debate / "topic.txt").read_text(), topic + "\n")
+                models = json.loads((debate / "models.json").read_text())
+                self.assertEqual((models["generator"], models["critic"]), ("codex", "claude"))
+                result, receipt = self.dispatch("-n", "1", "--", topic, runner=("--continue-from", str(debate)))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((receipt["debate_dir"], receipt["last_round"]), (str(debate), 3))
+                prompts = self.prompts()
+                self.assertEqual(len(prompts), 3)
+                for prompt in prompts:
+                    self.assertIn(f"Topic: {topic}. ", prompt)
+
+    def test_a_context_file_may_start_with_a_dash(self):
+        # cat would read the first name as options and the second as stdin.
+        for name in ("-notes.md", "-"):
+            (self.workspace / name).write_text(f"context body of {name}\n")
+            for args in (("--", "topic", name), ("--context=" + name, "--", "-topic"), ("--context", name, "topic")):
+                with self.subTest(name=name, args=args):
+                    self.calls.unlink(missing_ok=True)
+                    result, receipt = self.dispatch("-n", "1", *args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((Path(receipt["debate_dir"]) / "context.md").read_text(),
+                                     f"context body of {name}\n")
+                    self.assertIn(f"context body of {name}", self.prompts()[0])
+
+    def test_the_engine_separator_keeps_the_argument_errors(self):
+        for args, message in ((("--", "-topic", "-context", "-third"), "extra arg: -third"),
+                              (("topic", "--", "context", "--rotate"), "extra arg: --rotate"),
+                              (("--", "", "notes.md"), "empty topic or context file after --"),
+                              (("--", "topic", "", "notes.md"), "empty topic or context file after --"),
+                              (("-n", "1", "--"), "Usage: ")):
+            with self.subTest(args=args):
+                result, _ = self.dispatch(*args)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertTrue(result.stderr.startswith(message), result.stderr)
+                self.assertEqual(self.recorded(), [])
+
+    def test_documented_dispatches_end_the_options_before_the_topic(self):
+        commands = {}
+        for path in [*self.plugin.glob("*-skills/*/SKILL.md"), self.plugin / "lib/view-workflow.md"]:
+            for line in path.read_text().splitlines():
+                if "run-debate.sh" in line and "--host=" in line and " -- " in line:
+                    commands.setdefault(str(path.relative_to(self.plugin)), []).append(line)
+        self.assertEqual({path: len(lines) for path, lines in commands.items()}, {
+            "claude-skills/run/SKILL.md": 4, "claude-skills/continue/SKILL.md": 1,
+            "codex-skills/run/SKILL.md": 1, "codex-skills/continue/SKILL.md": 1,
+            "agy-skills/run/SKILL.md": 1, "agy-skills/continue/SKILL.md": 1,
+            "lib/view-workflow.md": 2})
+        for path, lines in commands.items():
+            for line in lines:
+                with self.subTest(path=path, line=line):
+                    parts = line.split(" -- ")
+                    self.assertEqual(len(parts), 3)
+                    self.assertRegex(parts[1], r"^(-n |--until-converged)")
+                    self.assertRegex(parts[2], r"^'<(topic|read topic-file|the user)")
+
     def test_agy_pm_dispatch_and_continue_keep_external_roles(self):
         prepared = self.run_cli("team-3pane.sh", "--view=none")
         self.assertEqual(prepared.returncode, 0, prepared.stderr)

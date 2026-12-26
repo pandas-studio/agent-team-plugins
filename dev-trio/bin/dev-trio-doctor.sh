@@ -347,9 +347,10 @@ if [ "$FAILED" = "1" ]; then
   warn "skipping registry smoke — prior checks failed"
 else
   # Neutralize ambient role overrides so config-binding resolution is observable.
-  # Every name in registry.sh's _registry_role_envname: its doctor checks all roles.
+  # Every name in registry.sh's _registry_role_envname, and the legacy generator
+  # variable agent-team-models honors: its doctor checks all roles.
   unset DEV_TRIO_RESEARCHER_MODEL DEV_TRIO_REVIEWER_MODEL \
-        DEBATE_GENERATOR_MODEL DEBATE_CRITIC_MODEL \
+        DEBATE_GENERATOR_MODEL DEBATE_PRIMARY_GEN DEBATE_CRITIC_MODEL \
         LANGGRAPH_CONDUCTOR_PLANNER_MODEL LANGGRAPH_CONDUCTOR_CODER_MODEL \
         LANGGRAPH_CONDUCTOR_RESEARCHER_MODEL LANGGRAPH_CONDUCTOR_REVIEWER_MODEL 2>/dev/null || true
   ATM="$PLUGIN_ROOT/bin/agent-team-models.sh"
