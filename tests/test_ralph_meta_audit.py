@@ -59,6 +59,8 @@ class MetaCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="ralph-meta-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        # dev-trio refuses a log directory under a group-writable one that a caller's umask 002 makes.
+        self.addCleanup(os.umask, os.umask(0o022))
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.bin = self.root / "bin"
