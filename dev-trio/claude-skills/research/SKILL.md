@@ -36,8 +36,8 @@ Single Bash call. `ask-researcher.sh` is on the plugin's `bin/` PATH while the p
 Most calls finish in under a minute, but not all: over 54 measured agy calls the median was about 30 seconds, one in ten took more than 2 minutes, and the longest took almost 6. That reaches past the Bash tool's default timeout (2 minutes), so **run the call with `run_in_background: true`** and wait for its completion notice instead of polling.
 
 ```bash
-ask-researcher.sh -- '<the user'\''s question, verbatim>'
-ask-researcher.sh --model 'codex' -- '<question>'    # the argument string began with --model codex or -m codex
+ask-researcher.sh -- '<the user'\''s question, verbatim>' </dev/null
+ask-researcher.sh --model 'codex' -- '<question>' </dev/null    # the argument string began with --model codex or -m codex
 ```
 
 Always put `--` before the question, so a question such as `--help` is researched instead of being read as an option.
@@ -73,6 +73,10 @@ On success, use `cat` or `Read` on this invocation's sibling `.final.md`.
 The full output is in the pane and on disk; don't paste it back.
 
 ### Recovery after a nonzero exit
+
+Exit 2 with a line that starts `ask-researcher: nothing arrived on stdin`,
+`ask-researcher: could not read stdin` or `ask-researcher: DEV_TRIO_STDIN_TIMEOUT`:
+nothing was started. Correct that as the message says and skip the check below.
 
 With the default Claude host and no overrides, run `dev-trio-doctor.sh --research`
 from the same workspace. Preserve any explicit host, model, registry and CLI

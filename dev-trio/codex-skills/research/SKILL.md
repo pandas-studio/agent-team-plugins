@@ -119,6 +119,10 @@ would probe the login again from the same sandbox). Follow the one-attempt
 host approval rule in the [review skill](../review/SKILL.md#host-permission-for-a-claude-reviewer)
 for this wrapper instead.
 
+Exit 2 with a line that starts `ask-researcher: nothing arrived on stdin`,
+`ask-researcher: could not read stdin` or `ask-researcher: DEV_TRIO_STDIN_TIMEOUT`:
+nothing was started. Correct that as the message says; the setup check does not apply.
+
 Otherwise run the read-only setup check from the same workspace, preserving the
 model, registry and CLI overrides used for the failed call. The doctor has no
 `--model`; translate one to `DEV_TRIO_RESEARCHER_MODEL='<id>'` (the wrapper's
