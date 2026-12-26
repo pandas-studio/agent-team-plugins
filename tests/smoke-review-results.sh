@@ -1017,13 +1017,17 @@ interrupt_review() {
   set +m
   interrupted_log="$TMP/log/review-test/$(readlink "$TMP/log/review-test/latest-reviewer.log")"
 }
-# ralph-meta.sh's own reader, loaded from the script: both artifact paths out of
-# this wrapper's stderr. The response body then comes out of the log, by a copy of
-# its awk. An interrupted run does not replay its transcript to stdout; it names
-# its artifacts, and this is the consumer that makes that enough.
-META_READER=$(sed -n '/^read_artifact_paths() {$/,/^}$/p' "$ROOT/ralph-trio/bin/ralph-meta.sh")
-check "ralph-meta's artifact reader is found" test -n "$META_READER"
-eval "$META_READER"
+# A caller's reader: both artifact paths out of this wrapper's closing stderr line,
+# and the response body out of the log it names. An interrupted run does not replay
+# its transcript to stdout; it names its artifacts, and that has to be enough.
+read_artifact_paths() { # <stderr file>: sets DEV_CODEX_LOG and DEV_CODEX_FINAL
+  local line
+  line=$(grep '^(log: .*, rc=[0-9]*)$' "$1" | tail -n 1)
+  line="${line#(log: }"
+  DEV_CODEX_LOG="${line%%, final: *}"
+  line="${line#*, final: }"
+  DEV_CODEX_FINAL="${line%, rc=*}"
+}
 meta_response_body() {
   awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$1" 2>/dev/null
 }

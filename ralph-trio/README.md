@@ -290,15 +290,20 @@ ralph-meta.sh --since "2026-05-10 22:00" --variant solo
 ralph-meta.sh --since "2 hours ago" --rewrite-backlog BACKLOG.md
 ```
 
-Inspects ralph commits + log manifests since the cutoff, calls `ask-reviewer.sh` once with a focused audit brief, and writes a categorised audit Markdown to `$PWD/.ralph-trio/log/<team>/ralph-meta-<TS>.md`.
+Inspects ralph commits + log manifests since the cutoff, calls `ask-reviewer.sh` once with the audit role in `lib/roles/auditor.md`, and writes a categorised audit Markdown to `$PWD/.ralph-trio/log/<team>/ralph-meta-<TS>-<PID>.md`. The audit is written only when the reviewer's answer is whole: every ralph commit in the window is in exactly one of shipped, revert and retry-with-context, no list is cut short, and the verdict agrees with the lists. This checks the form of the answer, not whether its judgement is right.
 
 | Exit | Meaning |
 | :--- | :--- |
-| `0` | The script reached its end and no requested backlog update failed. Without `--rewrite-backlog` this does not say that the reviewer answered: read the audit. |
-| `2` | Usage or setup error, including an option without its value. No audit was made. |
-| `3` | The script reached its end, but `--rewrite-backlog` failed: the target is not an existing regular file, there was no review text, the review or its retry items could not be read, or a write to the target failed. |
+| `0` | The audit was written, and a requested backlog update succeeded. |
+| `2` | Usage or setup error, including an option without its value, a missing `jq` or a dev-trio without `lib/review-result.sh`, a directory where `git log` fails, and a brief that could not be written. The reviewer was not called. |
+| `3` | The audit was written, but `--rewrite-backlog` failed: the target is not an existing regular file, or a write to it failed. |
+| `4` | No usable audit: the reviewer failed, its answer is incomplete or contradicts itself, it could not judge every commit (`DISCUSS`), or the audit file could not be written. The backlog was not touched. |
 
-On exit 3 the audit path is still printed, and some items may already be in the backlog. Copy the missing ones from the audit's `## Retry-with-context` section, or from the `final:` file named in `ralph-meta-<TS>-codex.log` if the audit file itself is incomplete: running the command again makes a new audit and appends a new section, which can repeat items. Before ralph-trio 0.5.43 a failed update returned 0; a job that treats every nonzero status as "the audit failed" should now handle 3 on its own. `--help` also returns 0, and a run whose last line cannot be printed, for example with stderr closed, returns 1 unless the backlog update failed.
+On exit 4 no `audit:` path is printed. The message gives the reason and names the reviewer's output and, when the review result has it, the path of the final answer. If the reviewer wrote one, you can still read it there. A sound audit in the wrong format also ends here; running the command again makes a new one.
+
+On exit 3 the audit path is printed, and some items may already be in the backlog. Copy the missing ones from the audit's `## Retry-with-context` section, without the leading commit hash: running the command again makes a new audit and appends a new section, which can repeat items. `--help` also returns 0, and a run whose last line cannot be printed, for example with stderr closed, returns 1 unless the status is 3 or 4.
+
+**Upgrading to 0.5.50.** A job that reads the exit status needs to know 4. Before, a failed or cut-short audit returned 0, and `--rewrite-backlog` could append items from it; with that option, a missing or unreadable review returned 3. A failing `git log`, a brief that cannot be written and a missing `jq` now return 2 before the reviewer is called. File names carry the PID. `ralph-meta.sh` always uses its own role, so an exported `REVIEWER_ROLE_FILE` no longer applies to it, and the reviewer's logs are under `log/<team>/meta/<team>/` in ralph-trio's folder instead of `.dev-trio/`; dev-trio refuses to log below a folder that others can write to ([the exact rules](../dev-trio/README.md#logs)), which then ends in exit 4.
 
 ## Workspace artifacts
 
@@ -318,7 +323,8 @@ $PWD/.ralph-trio/
 │   ├── ralph-trio-<TS>{,-iter-N-{plan,code,review,research}.log}
 │   ├── ralph-trio-<TS>-iter-N-{plan,code,review,research}.manifest.json
 │   ├── ralph-debate-<TS>.log
-│   ├── ralph-meta-<TS>.{log,md,codex.log}
+│   ├── ralph-meta-<TS>-<PID>{.log,.md,-codex.log}  audit brief, audit, reviewer output
+│   ├── meta/<team>/                               the reviewer's own logs for those audits
 │   ├── latest-ralph-{solo,trio,debate}.log        symlinks to most-recent
 │   └── latest-ralph.log                           symlink to most-recent any-variant
 └── state/<team>/
@@ -361,7 +367,8 @@ ralph-trio/
 │   ├── manifest.sh               # RFC 0004 run manifest helper (vendored from core/lib/)
 │   └── roles/
 │       ├── planner.md            # trio Stage 1 role prompt
-│       └── worker.md             # trio Stage 2 + solo role prompt
+│       ├── worker.md             # trio Stage 2 + solo role prompt
+│       └── auditor.md            # ralph-meta role prompt
 ├── prompts/                      # workspace seed templates (copied by bootstrap skill)
 │   ├── PROMPT.md.template
 │   ├── BACKLOG.md.template

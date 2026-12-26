@@ -921,9 +921,8 @@ ORIGINAL_LOG_FD=8
 # ends before the freeze below skips the replay on an empty bound rather than
 # reading an unset variable under `set -u`.
 TRANSCRIPT_END=""
-# The transcript replay is this wrapper's stdout. ralph-meta.sh tees it to a
-# file it names in its audit and falls back to in prose when it cannot locate
-# the log — it reads the review itself from the artifacts, not from here. The
+# The transcript replay is this wrapper's stdout. Callers such as ralph-meta.sh
+# keep it as raw output and read the review from the artifacts, not from here. The
 # replay is emitted once, after the review is published, from the frozen range,
 # and a replay that fails must not disturb a review that already exists in
 # $FINAL/$RESULT.
@@ -935,8 +934,7 @@ transcript_range() {
   tail -c "+$((TRANSCRIPT_OFFSET + 1))" "$TRANSCRIPT_PATH" \
     | head -c "$((TRANSCRIPT_END - TRANSCRIPT_OFFSET))"
 }
-# This wrapper's stdout is the transcript — ralph-meta keeps it as the raw-output
-# artifact it falls back to when it cannot locate the log. It is replayed once,
+# This wrapper's stdout is the transcript. It is replayed once,
 # after the review is published, and a replay that fails must not disturb a
 # review that already exists in $FINAL/$RESULT. Both call sites run after the
 # range is frozen; a run that ends before that names its artifacts instead.
@@ -1044,8 +1042,7 @@ run_mark_model_end
 # transcript would be worse than none — and it does not put the partial
 # transcript on stdout either. It names its artifacts instead, in the same
 # `(log: ...)` shape the successful path ends with, because that is what a
-# caller actually reads: measured against ralph-meta.sh's own extraction
-# (`:248`, `:256`), the artifact line alone recovers the identical partial body
+# caller can read: the artifact line alone recovers the identical partial body
 # from the log, where a replayed stdout reaches only a caller that captured it
 # and left the pipe open. `result:` is absent because no review was published.
 # Printing it here rather than from the EXIT trap is deliberate: a trap firing
