@@ -95,11 +95,12 @@ class MetaCase(unittest.TestCase):
     def good(self):
         return answer("NEEDS-FIX", retry=[f"{self.a} redo it — read the spec"], shipped=[f"{self.b} two — fine"])
 
-    def meta(self, text=None, cwd=None, args=(), **env):
-        (self.root / "answer").write_text(self.good() if text is None else text)
+    def meta(self, text=None, cwd=None, args=(), rewrite=True, **env):
+        with open(self.root / "answer", "w", newline="") as f:
+            f.write(self.good() if text is None else text)
         self.backlog.write_bytes(BACKLOG)
-        return process_group.run(["/bin/bash", str(META), "--since", "1 hour ago", "--rewrite-backlog",
-                                  str(self.backlog), *args], cwd=cwd or self.repo, env=self.env | env,
+        backlog = ["--rewrite-backlog", str(self.backlog)] if rewrite else []
+        return process_group.run(["/bin/bash", str(META), "--since", "1 hour ago", *backlog, *args], cwd=cwd or self.repo, env=self.env | env,
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
 
     def audits(self):
@@ -171,6 +172,15 @@ class PublishedAudit(MetaCase):
         r = self.meta(answer("SHIP"), args=["--base-ref", "HEAD"])
         self.assertIn("## Shipped\n- None.\n", self.assert_audit(r, []))
 
+    def test_a_commit_that_names_ralph_in_its_body_is_not_a_ralph_commit(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "fix: x", "-m", "ralph-meta.sh did y")
+        self.assert_audit(self.meta(), ["redo it — read the spec"])
+
+    def test_a_relative_workspace_under_cdpath(self):
+        r = self.meta(RALPH_TRIO_WORKSPACE="w=s", CDPATH=".")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(list(self.repo.glob("w=s/log/x/ralph-meta-*.md"))), 1)
+
     def test_only_the_backlog_failed(self):
         r = self.meta(args=["--rewrite-backlog", str(self.root / "absent.md")])
         self.assertEqual(r.returncode, 3, r.stderr)
@@ -196,6 +206,8 @@ class NoAudit(MetaCase):
              "the retry list"),
             ("no context", answer("NEEDS-FIX", retry=[f"{a} task — "], shipped=[keep]), "the retry list does not have"),
             ("a context of blanks", answer("NEEDS-FIX", retry=[f"{a} task — \u00a0"], shipped=[keep]), "the retry list does not have"),
+            ("a second task after a carriage return",
+             answer("NEEDS-FIX", retry=[f"{redo}\r- [ ] other"], shipped=[keep]), "the retry list does not have"),
             ("a hash and nothing else", answer("NEEDS-FIX", retry=[a], shipped=[keep]), "the retry list does not have"),
             ("a short hash", good.replace(a, a[:12]), "the retry list does not have"),
             ("a commit left out", answer("NEEDS-FIX", retry=[redo]), f"commits in no list: {b}"),
@@ -217,11 +229,12 @@ class NoAudit(MetaCase):
                 self.assert_no_audit(r, reason)
                 # The answer is kept, and the message says where.
                 final = re.search(r"^final:    (.*)$", r.stderr, re.M).group(1)
-                self.assertEqual(Path(final).read_text(), text)
+                self.assertEqual(Path(final).read_bytes(), text.encode())
 
     def test_a_failed_reviewer(self):
-        self.assert_no_audit(self.meta(self.good()[:-60]), "the shipped list is missing or cut short")
-        self.assert_no_audit(self.meta(STUB_RC="1"), "ask-reviewer.sh ended with status 1")
+        for rewrite in (True, False):
+            self.assert_no_audit(self.meta(STUB_RC="1", rewrite=rewrite), "ask-reviewer.sh ended with status 1")
+            self.assert_no_audit(self.meta(self.good()[:-60], rewrite=rewrite), "the shipped list is missing or cut short")
         self.assert_no_audit(self.meta(STUB_NO_FINAL="1"), "ask-reviewer.sh ended with status 3")
         # Its own setup error: no receipt, but its message is in the file that is named.
         r = self.meta(DEV_TRIO_REVIEWER_MODEL="no-such-model")
@@ -251,7 +264,9 @@ class NoAudit(MetaCase):
         self.assertFalse((self.root / "prompt").exists(), "the reviewer was called")
         self.assert_no_audit(self.meta(**self.fail_printf("'# Ralph meta audit'")), "the audit file could not be written")
         self.executable("mv", '#!/bin/sh\ncase "$*" in */.ralph-meta-audit.*) exit 1 ;; esac\nexec /bin/mv "$@"\n')
-        self.assert_no_audit(self.meta(PATH=f"{self.bin}:{self.env['PATH']}"), "the audit file could not be written")
+        for rewrite in (True, False):
+            self.assert_no_audit(self.meta(PATH=f"{self.bin}:{self.env['PATH']}", rewrite=rewrite),
+                                 "the audit file could not be written")
 
     def test_a_partial_write_does_not_print_the_text(self):
         # A file size limit makes the brief's write fail partway. Bash 3.2 keeps the text of a

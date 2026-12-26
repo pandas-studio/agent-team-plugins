@@ -209,12 +209,10 @@ RALPH_COMMITS=()
 # not "no commits": outside a repository there is nothing to audit.
 COMMITS=$(git log --no-show-signature ${GIT_RANGE_ARGS[@]+"${GIT_RANGE_ARGS[@]}"} --since="$SINCE" --pretty=tformat:'%H %s' --grep='^ralph') \
   || { echo "ralph-meta: git log failed in $PWD; run this inside the repo to audit" >&2; exit 2; }
-rest="$COMMITS"$'\n'
-while [ -n "$rest" ]; do
-  line="${rest%%$'\n'*}"
-  rest="${rest#*$'\n'}"
-  [ -z "$line" ] || RALPH_COMMITS+=("$line")
-done
+# --grep also matches a line of the body; only the subject makes a ralph commit.
+while IFS= read -r line; do
+  case "${line#* }" in ralph*) RALPH_COMMITS+=("$line") ;; esac
+done < <(printf '%s\n' "$COMMITS")
 
 ralph_log "scope: $TEAM, since=$SINCE, variant=${VARIANT:-any}, base-ref=${BASE_REF:-<none>}"
 ralph_log "  ralph logs found: ${#RALPH_LOGS[@]}"
@@ -294,7 +292,8 @@ audit_from_result() {
       map(sub("[ \t]+$"; ""))
       | if length > 0 and .[-1] == "- END OF LIST" then .[:-1]
         else error("the \($name) list is missing or cut short") end
-      | map((capture("^- (?<id>[0-9a-f]{40,64}|no-commit) (?<what>.*\\S.*) — (?<why>.*\\S.*)$")
+      | map((select(test("[\r\n]") | not)
+             | capture("^- (?<id>[0-9a-f]{40,64}|no-commit) (?<what>.*\\S.*) — (?<why>.*\\S.*)$")
              | .text = "\(.what) — \(.why)")
             // error("an item of the \($name) list does not have the required form"));
     def ids: map(.id) | unique;
@@ -327,11 +326,12 @@ audit_from_result() {
 # The reviewer's logs go under ralph's, as ralph-trio.sh puts them. In dev-trio's
 # reviewer channel the dashboard would count each shipped commit as a finding.
 CODEX_OUT="$LOG_DIR/ralph-meta-$TS-codex.log"
-META_REVIEW_ROOT="$(cd "$LOG_DIR" && pwd)/meta" || { echo "ralph-meta: cannot use the log directory: $LOG_DIR" >&2; exit 2; }
-RECEIPT=$(review_receipt_create "$META_LOG") || { echo "ralph-meta: could not create a review receipt in $LOG_DIR" >&2; exit 2; }
+# CDPATH: with it, cd prints the directory it found for a relative one.
+META_DIR=$(CDPATH='' cd -- "$LOG_DIR" && pwd) || { echo "ralph-meta: cannot use the log directory: $LOG_DIR" >&2; exit 2; }
+RECEIPT=$(review_receipt_create "$META_DIR/receipt") || { echo "ralph-meta: could not create a review receipt in $LOG_DIR" >&2; exit 2; }
 unset DEV_TRIO_REVIEW_PROFILE  # auditor.md uses the default verdicts
 REVIEW_RC=0
-AGENT_TEAM="$TEAM" DEV_TRIO_LOG_DIR="$META_REVIEW_ROOT" DEV_TRIO_REVIEW_RECEIPT="$RECEIPT" \
+AGENT_TEAM="$TEAM" DEV_TRIO_LOG_DIR="$META_DIR/meta" DEV_TRIO_REVIEW_RECEIPT="$RECEIPT" \
   REVIEWER_ROLE_FILE="$AUDITOR_ROLE" \
   "$ASK_REVIEWER" --with-context "$META_LOG" "$FOCUS" </dev/null >"$CODEX_OUT" 2>&1 || REVIEW_RC=$?
 REVIEW_DATA=$(review_result_from_receipt "$RECEIPT" "$REVIEW_RC") || REVIEW_DATA=""
@@ -347,7 +347,7 @@ else
   if [ "$REVIEW_RC" -ne 0 ]; then
     NO_AUDIT="ask-reviewer.sh ended with status $REVIEW_RC"
   elif ! AUDIT_DATA=$({ printf '%s\n' "$REVIEW_DATA"
-                        printf '%s\n' "$COMMITS" | jq -Rn '[inputs | select(. != "") | split(" ")[0]]'
+                        printf '%s\n' ${RALPH_COMMITS[@]+"${RALPH_COMMITS[@]}"} | jq -Rn '[inputs | select(. != "") | split(" ")[0]]'
                       } | audit_from_result "${#RALPH_LOGS[@]}") \
     || ! NO_AUDIT=$(printf '%s\n' "$AUDIT_DATA" | jq -r '.bad // ""') \
     || ! RETRIES=$(printf '%s\n' "$AUDIT_DATA" | jq -r '.retries // [] | .[]') \

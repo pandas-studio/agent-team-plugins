@@ -299,7 +299,7 @@ Inspects ralph commits + log manifests since the cutoff, calls `ask-reviewer.sh`
 | `3` | The audit was written, but `--rewrite-backlog` failed: the target is not an existing regular file, or a write to it failed. |
 | `4` | No usable audit: the reviewer failed, its answer is incomplete or contradicts itself, it could not judge every commit (`DISCUSS`), or the audit file could not be written. The backlog was not touched. |
 
-On exit 4 no `audit:` path is printed. The message gives the reason and names the reviewer's output, and its final answer when there is one, which you can still read. A sound audit in the wrong format also ends here; running the command again makes a new one.
+On exit 4 no `audit:` path is printed. The message gives the reason and names the reviewer's output, and its final answer when the review result names one, which you can still read. A sound audit in the wrong format also ends here; running the command again makes a new one.
 
 On exit 3 the audit path is printed, and some items may already be in the backlog. Copy the missing ones from the audit's `## Retry-with-context` section, without the leading commit hash: running the command again makes a new audit and appends a new section, which can repeat items. `--help` also returns 0, and a run whose last line cannot be printed, for example with stderr closed, returns 1 unless the status is 3 or 4.
 
