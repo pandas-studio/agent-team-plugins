@@ -1488,6 +1488,211 @@ _dev_trio_check_log_ancestors "$CHECK_PATH" '' "$CHECK_UID" -1
         contexts = [i for i in json.loads(read.stdout)["inputs"] if i["kind"] == "context"]
         self.assertEqual(contexts, [{"kind": "context", **self.digest(held)}])
 
+    def researcher_on(self, stdin, *args, redirect="", preexec_fn=None, blocking=True, **env):
+        """ask-researcher.sh with `stdin`: None for a closed descriptor, or a function that
+        gets the write end of a pipe. That end stays open until the wrapper has exited, or
+        15 s have passed since the function returned, unless it closes it (#510)."""
+        reader = None
+        if stdin is None:
+            redirect += " <&-"
+        else:
+            reader, writer = (open(fd, mode, buffering=0)
+                              for fd, mode in zip(os.pipe(), ("rb", "wb")))
+            self.addCleanup(reader.close)
+            self.addCleanup(writer.close)
+            os.set_blocking(reader.fileno(), blocking)
+        command = ["bash", "-c", f'exec "$@" {redirect}', "_",
+                   str(self.plugin / "bin/ask-researcher.sh"), *args, "research question"]
+        # Files, not pipes: nothing here reads them while the wrapper runs.
+        with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+            process = subprocess.Popen(
+                command, cwd=self.workspace, stdin=reader, stdout=out, stderr=err,
+                env=self.env | {"DEV_TRIO_RESEARCHER_MODEL": "claude"} | env,
+                start_new_session=True, preexec_fn=preexec_fn)
+            try:
+                if reader is not None:
+                    reader.close()
+                    stdin(writer)
+                process_group.wait_exited(process, 15)
+            finally:
+                process_group.end(process)
+            out.seek(0)
+            err.seek(0)
+            return subprocess.CompletedProcess(command, process.returncode, out.read(), err.read())
+
+    def python_shim(self, prelude):
+        """PATH whose python3 runs `prelude` before the wrapper's stdin reader, and is the
+        real one for every other call, the wrapper's own check of python3 included."""
+        shim = self.root / "python shim"
+        shim.mkdir()
+        (shim / "python3").write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] == ['-I', '-c'] and 'os.read(0' in args[2]:\n"
+            f"    args[2] = {prelude!r} + args[2]\n"
+            "os.execv(sys.executable, [sys.executable, *args])\n")
+        (shim / "python3").chmod(0o755)
+        return f"{shim}{os.pathsep}{self.env['PATH']}"
+
+    def test_researcher_takes_a_closed_stdin_as_no_context(self):
+        result = self.researcher_on(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("\n<user_context>\n", self.sent_prompt())
+
+    def test_researcher_stops_on_a_stdin_that_goes_quiet(self):
+        def block_alarm():
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+
+        for name, feed, preexec_fn in (
+                ("nothing arrives", lambda pipe: None, None),
+                ("a part arrives", lambda pipe: pipe.write(b"half of the"), None),
+                ("SIGALRM is blocked", lambda pipe: None, block_alarm)):
+            with self.subTest(name):
+                result = self.researcher_on(feed, preexec_fn=preexec_fn, DEV_TRIO_STDIN_TIMEOUT="1")
+                self.assert_untouched(result, 2)
+                self.assertIn("nothing arrived on stdin for 1 s", result.stderr)
+                self.assertIn("</dev/null", result.stderr)
+                self.assertIn("DEV_TRIO_STDIN_TIMEOUT", result.stderr)
+
+    def test_researcher_stdin_failures_exit_2_with_stderr_closed(self):
+        for limit in ("abc", "1"):
+            with self.subTest(limit=limit):
+                self.assert_untouched(self.researcher_on(
+                    lambda pipe: None, redirect="2>&-", DEV_TRIO_STDIN_TIMEOUT=limit), 2)
+
+    def test_researcher_reads_a_nonblocking_stdin(self):
+        empty = self.root / "found nothing yet"
+        path = self.python_shim(
+            "import os\n"
+            "_read = os.read\n"
+            "def _noting(fd, size):\n"
+            "    try:\n"
+            "        return _read(fd, size)\n"
+            "    except BlockingIOError:\n"
+            f"        open({str(empty)!r}, 'w').close()\n"
+            "        raise\n"
+            "os.read = _noting\n")
+
+        def late(pipe):
+            deadline = time.monotonic() + 10
+            while not empty.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(empty.exists(), "the reader met no BlockingIOError")
+            pipe.write(b"context")
+            pipe.close()
+
+        result = self.researcher_on(late, blocking=False, PATH=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fenced(self.sent_prompt(), "user_context"), "context")
+        self.calls.unlink()
+        shutil.rmtree(self.workspace / ".dev-trio")
+        result = self.researcher_on(lambda pipe: None, blocking=False, DEV_TRIO_STDIN_TIMEOUT="1")
+        self.assert_untouched(result, 2)
+        self.assertIn("nothing arrived on stdin for 1 s", result.stderr)
+
+    def test_researcher_stdin_limit_counts_silence_not_the_whole_read(self):
+        ready = self.root / "first read"
+        path = self.python_shim(
+            "import os\n"
+            "_read = os.read\n"
+            "def _noting(fd, size):\n"
+            "    data = _read(fd, size)\n"
+            f"    open({str(ready)!r}, 'w').close()\n"
+            "    return data\n"
+            "os.read = _noting\n")
+        sent = []
+
+        def feed(pipe):
+            def send():
+                sent.append(f"line {len(sent)}")
+                pipe.write(f"{sent[-1]}\n".encode())
+
+            send()
+            deadline = time.monotonic() + 10
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(ready.exists(), "the bounded reader read nothing")
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                send()
+                time.sleep(0.2)
+            pipe.close()
+
+        result = self.researcher_on(feed, PATH=path, DEV_TRIO_STDIN_TIMEOUT="3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fenced(self.sent_prompt(), "user_context"), "\n".join(sent))
+
+    def test_researcher_reads_stdin_with_the_limit_off(self):
+        result = self.run_cli("ask-researcher.sh", "research question", stdin="context",
+                              DEV_TRIO_STDIN_TIMEOUT="0", DEV_TRIO_RESEARCHER_MODEL="claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fenced(self.sent_prompt(), "user_context"), "context")
+
+    def test_researcher_stdin_limit_zero_sets_no_alarm(self):
+        alarms = self.root / "alarms"
+        path = self.python_shim(
+            "import signal\n"
+            "_alarm = signal.alarm\n"
+            "def _noting(seconds):\n"
+            f"    with open({str(alarms)!r}, 'a') as log: log.write(f'{{seconds}}\\n')\n"
+            "    return _alarm(seconds)\n"
+            "signal.alarm = _noting\n")
+        for limit, expected in (("0", {"0"}), ("7", {"0", "7"})):
+            with self.subTest(limit=limit):
+                self.calls.unlink(missing_ok=True)
+                alarms.unlink(missing_ok=True)
+                result = self.run_cli("ask-researcher.sh", "research question", stdin="context",
+                                      PATH=path, DEV_TRIO_STDIN_TIMEOUT=limit,
+                                      DEV_TRIO_RESEARCHER_MODEL="claude")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.fenced(self.sent_prompt(), "user_context"), "context")
+                self.assertEqual(set(alarms.read_text().split()), expected)
+
+    def test_researcher_refuses_a_stdin_limit_that_is_not_a_number(self):
+        for limit in ("abc", "1.5", "-1", " 5", "1234567"):
+            with self.subTest(limit=limit):
+                result = self.run_cli("ask-researcher.sh", "research question",
+                                      DEV_TRIO_STDIN_TIMEOUT=limit)
+                self.assert_untouched(result, 2)
+                self.assertIn("DEV_TRIO_STDIN_TIMEOUT", result.stderr)
+
+    def test_researcher_stdin_reader_ignores_modules_in_the_workspace(self):
+        # claude has no workspace argument, so no other python3 of the wrapper runs here.
+        ran = self.root / "workspace module ran"
+        (self.workspace / "signal.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
+        result = self.run_cli("ask-researcher.sh", "research question", stdin="context",
+                              DEV_TRIO_RESEARCHER_MODEL="claude")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fenced(self.sent_prompt(), "user_context"), "context")
+        self.assertFalse(ran.exists())
+
+    def test_researcher_does_not_go_on_with_a_part_when_the_reader_fails(self):
+        path = self.python_shim("import os, sys\nos.write(1, os.read(0, 4))\nsys.exit(1)\n")
+        result = self.run_cli("ask-researcher.sh", "research question", stdin="context",
+                              PATH=path, DEV_TRIO_RESEARCHER_MODEL="claude")
+        self.assert_untouched(result, 2)
+        self.assertIn("could not read stdin", result.stderr)
+
+    def test_researcher_reads_stdin_without_a_usable_python3(self):
+        shim = self.root / "odd python"
+        shim.mkdir()
+        python3 = shim / "python3"
+        for name, body in (
+                # It reads stdin first: the wrapper's check must not hand it the context.
+                ("fails", "cat >/dev/null\nexit 1\n"),
+                ("succeeds and runs nothing", "exit 0\n"),
+                ("prints a banner", f'echo banner\nexec {shlex.quote(sys.executable)} "$@"\n')):
+            with self.subTest(name):
+                python3.write_text("#!/bin/sh\n" + body)
+                python3.chmod(0o755)
+                self.calls.unlink(missing_ok=True)
+                result = self.run_cli("ask-researcher.sh", "research question", stdin="context",
+                                      PATH=f"{shim}{os.pathsep}{self.env['PATH']}",
+                                      DEV_TRIO_RESEARCHER_MODEL="claude")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.fenced(self.sent_prompt(), "user_context"), "context")
+
     def test_input_helpers_record_exact_text_off_argv(self):
         big = "é" * 70000 + "y" * 1000  # 141,000 bytes
         (self.root / "big").write_text(big)
