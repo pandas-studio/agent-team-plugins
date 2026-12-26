@@ -150,6 +150,8 @@ class XpgEchoTests(unittest.TestCase):
         stubs.mkdir()
         (stubs / "ask-reviewer.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
         (stubs / "ask-reviewer.sh").chmod(0o755)
+        (self.root / "lib").mkdir()
+        (self.root / "lib/review-result.sh").write_text((ROOT / "dev-trio/lib/review-result.sh").read_text())
         work = self.root / r"w\cs"
         r = self.run_in([ROOT / "ralph-trio/bin/ralph-meta.sh", "--since", "1 hour ago", "--variant", r"v\cw"],
                         cwd=repo, AGENT_TEAM="x", BASH_ENV=str(self.on), DEV_TRIO_BIN=str(stubs),

@@ -2,6 +2,13 @@
 # spec-trio-only contract, test and backlog lifecycle. Shared Ralph helpers
 # intentionally retain their existing semantics.
 
+# The temporary backlog this run made and has not published; spec_finish removes
+# it (#540). A name from the caller must never be deleted: unset drops its value
+# and attributes (under declare -i, "" is stored as 0), and fails on a readonly
+# variable.
+unset -v SPEC_BACKLOG_TMP 2>/dev/null || { echo "spec-trio: SPEC_BACKLOG_TMP is readonly; refusing to run" >&2 || :; return 1; }
+SPEC_BACKLOG_TMP=""
+
 spec_stamp() {
   local path="$1" digest target
   if [ -f "$path" ] && [ -r "$path" ]; then
@@ -115,13 +122,13 @@ spec_resolve_target() {
 
 spec_complete_task() {
   spec_check_or_stop
-  local tmp target
+  local target
   target="$BACKLOG_TARGET"
   # Preserve a supplied backlog symlink while atomically replacing its target.
-  tmp=$(mktemp "$target.spec-trio.XXXXXX") || return 1
-  cp -p "$target" "$tmp" || return 1
-  LC_ALL=C awk -v ln="$TASK_LINE" 'NR == ln { sub(/\[ \]/, "[x]") } { print }' "$BACKLOG_FILE" > "$tmp" || return 1
-  spec_publish_backlog "$tmp" || return 1
+  SPEC_BACKLOG_TMP=$(mktemp "$target.spec-trio.XXXXXX") || { SPEC_BACKLOG_TMP=""; return 1; }
+  cp -p "$target" "$SPEC_BACKLOG_TMP" || return 1
+  LC_ALL=C awk -v ln="$TASK_LINE" 'NR == ln { sub(/\[ \]/, "[x]") } { print }' "$BACKLOG_FILE" > "$SPEC_BACKLOG_TMP" || return 1
+  spec_publish_backlog "$SPEC_BACKLOG_TMP" || return 1
   COMPLETED=$((COMPLETED + 1))
   printf '## iter %d · SHIP (completed)\nTask: %s\nReview: %s\n\n' "$ITER" "$TASK" "$REVIEW_LOG" >> "$FIX_PLAN_FILE" || return 1
 }
@@ -136,23 +143,24 @@ spec_publish_backlog() {
   [ "$(spec_resolve_target "$BACKLOG_FILE")" = "$BACKLOG_TARGET" ] || return 1
   [ -w "$BACKLOG_TARGET" ] || { echo "backlog is not writable: $BACKLOG_FILE" >&2; return 1; }
   mv -f "$tmp" "$BACKLOG_TARGET" || return 1
+  SPEC_BACKLOG_TMP=""
   BACKLOG_STAMP="$expected"
   GUARD_STAMPS[2]="$BACKLOG_STAMP"
   spec_check_or_stop
 }
 
 spec_append_coverage() {
-  local additions="$1" tmp
+  local additions="$1"
   spec_check_or_stop
   [ -s "$additions" ] || return 0
-  tmp=$(mktemp "$BACKLOG_TARGET.spec-trio.XXXXXX") || return 1
-  cp -p "$BACKLOG_TARGET" "$tmp" || return 1
+  SPEC_BACKLOG_TMP=$(mktemp "$BACKLOG_TARGET.spec-trio.XXXXXX") || { SPEC_BACKLOG_TMP=""; return 1; }
+  cp -p "$BACKLOG_TARGET" "$SPEC_BACKLOG_TMP" || return 1
   # Separate additions from a final line lacking a newline.
-  if [ -s "$tmp" ] && [ -n "$(tail -c 1 "$tmp")" ]; then
-    printf '\n' >> "$tmp" || return 1
+  if [ -s "$SPEC_BACKLOG_TMP" ] && [ -n "$(tail -c 1 "$SPEC_BACKLOG_TMP")" ]; then
+    printf '\n' >> "$SPEC_BACKLOG_TMP" || return 1
   fi
-  cat "$additions" >> "$tmp" || return 1
-  spec_publish_backlog "$tmp"
+  cat "$additions" >> "$SPEC_BACKLOG_TMP" || return 1
+  spec_publish_backlog "$SPEC_BACKLOG_TMP"
 }
 
 # Called while the coder manifest is open. Scope failure remains the existing
@@ -210,6 +218,7 @@ spec_retry_verdict() {
 
 spec_finish() {
   local rc="$1" pending status
+  [ -z "$SPEC_BACKLOG_TMP" ] || rm -f -- "$SPEC_BACKLOG_TMP" || :
   trap - EXIT
   if [ "$rc" -ne 0 ] && [ "${STOP_REASON:-running}" = running ]; then STOP_REASON=execution-error; fi
   pending=$(spec_pending_count) || { pending=unknown; rc=1; }
