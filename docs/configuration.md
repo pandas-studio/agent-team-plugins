@@ -48,7 +48,7 @@ Config lives at `$AGENT_TEAM_MODELS_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}
 | `spec-trio.planner` | `claude` from Claude, `codex-plan` from Codex | `SPEC_TRIO_PLANNER_MODEL` |
 | `spec-trio.coder` | `claude-write` from Claude, `codex-write` from Codex | `SPEC_TRIO_CODER_MODEL` |
 
-`agent-team-models list` and `doctor` do not know which host you use. For a role on its built-in default they show the Claude-host model and name the other hosts' defaults beside it, for example `dev-trio.reviewer -> codex (built-in default; Codex host: claude)`.
+`agent-team-models list` and `doctor` do not know which host you use. For a role on its built-in default they show the registry's default and name the other hosts' defaults beside it, for example `dev-trio.reviewer -> codex (built-in default; Codex host: claude)`. The critic also depends on the generator, so its rules follow as a list.
 
 ### Example: route reviews through Kimi Code
 
