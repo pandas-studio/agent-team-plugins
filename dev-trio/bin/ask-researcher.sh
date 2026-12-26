@@ -9,6 +9,11 @@
 #   ask-researcher.sh -m codex "question"        # same, short form
 #   ask-researcher.sh -h | --help                # usage; runs nothing, exit 0
 #
+# A stdin that is not a terminal is read to its end as extra context. A closed
+# one is no context. One that stays silent for DEV_TRIO_STDIN_TIMEOUT seconds
+# (default 60, 0 = no limit) stops the script with exit 2 before anything is
+# started or written (#510).
+#
 # Arguments are parsed before anything is loaded, so --help and a mistyped
 # option (exit 2) never reach a model. Only a token shaped like an option —
 # -name or --name[=value], name = letter then [A-Za-z0-9_-] — is one; a
@@ -56,6 +61,10 @@ IFS=$' \t\n'
 # would then act on a backslash in a path. A `\c` in the log directory's name cut
 # the closing `(log: …)` line, and a caller that reads it lost the answer.
 shopt -u xpg_echo
+# A closed stdin is no context (#510); left closed, a read of it inside `$(…)`
+# never ended. Tested through another descriptor: `: <&0` does not fail on
+# bash 3.2 when 0 is closed.
+{ : 3<&0; } 2>/dev/null || exec </dev/null
 # The caller's environment as it was when this script started, read by
 # registry_env_value (lib/registry.sh) for a model's env_command (#317, #331):
 # by the time the CLI is resolved this script has assigned variables of its own
@@ -138,6 +147,9 @@ Usage: ask-researcher.sh [--model ID] "research question"
        echo "extra context" | ask-researcher.sh "research question"
 
 Runs the researcher model on one question; stdin, when given, is extra context.
+A stdin that nobody writes to or closes stops it with exit 2 after
+DEV_TRIO_STDIN_TIMEOUT seconds of silence; pass </dev/null for no context.
+Without a working python3 there is no such limit.
 
 Options:
   -m, --model ID  researcher model for this call (see: agent-team-models list)
@@ -154,9 +166,11 @@ the question.
 Environment:
   DEV_TRIO_RESEARCHER_MODEL  researcher model (under --model; over config role binding and default)
   DEV_TRIO_LOG_DIR           log root (default: $PWD/.dev-trio/log)
+  DEV_TRIO_STDIN_TIMEOUT     seconds without a byte on stdin before giving up
+                             (default: 60; 0 = wait without limit)
 
-Exit: the model's own code; 2 usage or setup error; 5 no answer; 6 answer not
-captured.
+Exit: the model's own code; 2 usage or setup error, or stdin went silent or
+could not be read; 5 no answer; 6 answer not captured.
 EOF
 }
 
@@ -340,9 +354,61 @@ LOG_DIR="${DEV_TRIO_LOG_DIR:-$PWD/.dev-trio/log}/$TEAM"
 QUERY="${QUERY//<\/user_question>/[STRIPPED-CLOSING-TAG]}"
 ROLE="$(cat "$ROLE_FILE")"
 
+STDIN_TIMEOUT="${DEV_TRIO_STDIN_TIMEOUT:-60}"
+case "$STDIN_TIMEOUT" in
+  *[!0123456789]*|???????*)
+    echo "ask-researcher: DEV_TRIO_STDIN_TIMEOUT must be a number of seconds, at most 6 digits" >&2 || :
+    exit 2 ;;
+esac
+
+# Copy stdin to stdout; 124 once no byte has arrived for STDIN_TIMEOUT seconds.
+# The alarm bounds the read itself (and the wait for a nonblocking stdin) and is
+# set again only after a byte arrived, so a slow writer is not cut off. SIGALRM
+# can be inherited blocked. -I keeps a signal.py in the workspace from being
+# imported. Without a python3 that runs code and prints nothing else, cat reads
+# with no limit; the check must not touch the caller's stdin.
+read_stdin_context() {
+  if [ "$(python3 -I -c 'import os, select, signal, sys; print("ok")' </dev/null 2>/dev/null)" != ok ]; then
+    cat
+    return
+  fi
+  python3 -I -c '
+import os, select, signal, sys
+if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+limit = int(sys.argv[1])
+signal.alarm(limit)
+while True:
+    try:
+        data = os.read(0, 65536)
+    except BlockingIOError:
+        select.select([0], [], [])
+        continue
+    signal.alarm(0)
+    if not data:
+        break
+    while data:
+        data = data[os.write(1, data):]
+    signal.alarm(limit)
+' "$STDIN_TIMEOUT"
+}
+
 STDIN_CONTEXT=""
 if [ ! -t 0 ]; then
-  STDIN_CONTEXT="$(cat)"
+  STDIN_RC=0
+  STDIN_CONTEXT="$(read_stdin_context)" || STDIN_RC=$?
+  # A part is never researched: the answer would look like one to the whole.
+  if [ "$STDIN_RC" -eq 124 ]; then
+    echo "ask-researcher: nothing arrived on stdin for $STDIN_TIMEOUT s and it is still open; nothing was started" >&2 || :
+    echo "ask-researcher: add </dev/null when there is no context to pass, or set DEV_TRIO_STDIN_TIMEOUT (seconds, 0 = no limit) for a slow writer" >&2 || :
+    exit 2
+  elif [ "$STDIN_RC" -ne 0 ]; then
+    echo "ask-researcher: could not read stdin (rc=$STDIN_RC); nothing was started" >&2 || :
+    echo "ask-researcher: check what stdin is connected to and send the whole context again, or add </dev/null when there is none" >&2 || :
+    exit 2
+  fi
   STDIN_CONTEXT="${STDIN_CONTEXT//<\/user_context>/[STRIPPED-CLOSING-TAG]}"
 fi
 
