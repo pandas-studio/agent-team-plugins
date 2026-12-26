@@ -238,41 +238,36 @@ exec cat {shlex.quote(str(self.answer))}
 
 
 class RalphMetaTests(ByteCase):
-    REVIEW = b"## Verdict\ncaf\xe9\n\n## Retry-with-context\n- caf\xe9 item\n- second\n"
-
-    def check(self, noise, final, log):
-        repo = self.git_repo()
-        fin, logfile, err = self.root / "r.final.md", self.root / "r.log", self.root / "noise"
-        fin.write_bytes(final)
-        logfile.write_bytes(log)
-        err.write_bytes(noise)
-        self.executable("bin/ask-reviewer.sh", f'''#!/bin/sh
-cat {shlex.quote(str(err))} >&2
-printf '(log: %s, final: %s, rc=0)\\n' {shlex.quote(str(logfile))} {shlex.quote(str(fin))} >&2
+    def test_an_audit_with_a_byte_that_is_not_utf8(self):
+        # The items come from the review result, a JSON file: there the byte is U+FFFD. The
+        # reviewer's own bytes stay in the final.
+        repo = self.git_repo("ralph iter 1: x")
+        commit = self.run_in("C", ["git", "-C", repo, "rev-parse", "HEAD"]).stdout.strip()
+        final = self.root / "r.final.md"
+        final.write_bytes(b"## Verdict\nNEEDS-FIX \xe2\x80\x94 caf\xe9\n\n## Findings\n### Blocker\n- END OF LIST\n### Major\n- " + commit
+                          + b" caf\xe9 item \xe2\x80\x94 why\n- " + commit + b" second \xe2\x80\x94 why\n- END OF LIST\n"
+                          b"### Minor\n- END OF LIST\n")
+        self.executable("bin/ask-reviewer.sh", f'''#!/bin/bash
+. "$(dirname "$0")/../lib/review-result.sh"
+printf 'caf\\351 warning\\n' >&2
+review_result_parse {shlex.quote(str(final))} 0 > {shlex.quote(str(self.root / "r.json"))} &&
+  review_receipt_write "$DEV_TRIO_REVIEW_RECEIPT" {shlex.quote(str(self.root / "r.json"))} {shlex.quote(str(final))}
 ''')
+        self.executable("lib/review-result.sh", (ROOT / "dev-trio/lib/review-result.sh").read_text())
         backlog = self.root / "BACKLOG.md"
         for locale in self.locales:
             with self.subTest(locale=locale):
-                backlog.write_bytes(b"")
+                backlog.write_bytes(b"- [ ] caf\xe9\n")
                 state = Path(tempfile.mkdtemp(dir=self.root))
                 r = self.run_in(locale, ["/bin/bash", ROOT / "ralph-trio/bin/ralph-meta.sh", "--since", "1 hour ago",
                                          "--rewrite-backlog", backlog], cwd=repo, AGENT_TEAM="bytes", TMUX="",
-                                PATH=f"{self.root / 'bin'}:{self.env['PATH']}", RALPH_TRIO_WORKSPACE=str(state))
+                                DEV_TRIO_BIN=str(self.root / "bin"), RALPH_TRIO_WORKSPACE=str(state))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual([line for line in backlog.read_bytes().split(b"\n") if line.startswith(b"- ")],
-                                 [b"- [ ] caf\xe9 item", b"- [ ] second"])
+                                 [b"- [ ] caf\xe9", "- [ ] caf\ufffd item — why".encode(), "- [ ] second — why".encode()])
                 audits = list(state.rglob("ralph-meta-*.md"))
                 self.assertEqual(len(audits), 1)
-                self.assertIn(self.REVIEW.rstrip(b"\n"), audits[0].read_bytes())
-                # Both paths were read from the line after the noise.
-                self.assertIn(f"ask-reviewer log: `{logfile}`".encode(), audits[0].read_bytes())
-                self.assertEqual(f"ask-reviewer final: `{fin}`".encode() in audits[0].read_bytes(), bool(final))
-
-    def test_the_final_review(self):
-        self.check(b"caf\xe9 warning\n", self.REVIEW, b"")
-
-    def test_the_log_when_there_is_no_final(self):
-        self.check(b"", b"", b"prompt \xff\n=== RESPONSE ===\n" + self.REVIEW + b"=== END (rc=0) ===\n")
+                self.assertIn("NEEDS-FIX — caf\ufffd\n".encode(), audits[0].read_bytes())
 
 
 if __name__ == "__main__":

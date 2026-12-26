@@ -570,11 +570,9 @@ leave a completed run looking live. Legacy logs without run metadata continue
 to show completion as unavailable. This policy covers the final append;
 logging failures during model execution retain their existing behavior.
 
-[ralph-trio's `ralph-meta.sh`](../ralph-trio/bin/ralph-meta.sh) also uses END to
-bound its raw-log fallback when no usable `.final.md` exists. Without END, that
-fallback reads through EOF and can include
-late output from a descendant of the model CLI. It is raw diagnostic text;
-use the invocation's final/result artifacts for the authoritative review.
+Without END, a reader of the raw log cannot tell the answer from late output of
+a descendant of the model CLI. The log is diagnostic text; use the invocation's
+final/result artifacts for the authoritative review.
 
 This final-append policy is specific to dev-trio. The
 [debate-conductor role wrappers](../debate-conductor/README.md#logs) treat a
@@ -604,10 +602,9 @@ review — a result parsed from a partial transcript would be worse than none �
 and puts nothing on stdout. It prints `(log: …, final: …, rc=…)` on stderr and
 exits on the signal's own status (130 for `SIGINT`, 143 for `SIGTERM`, 129 for
 `SIGHUP`), with the run's `*.run.json` recording
-`reason: aborted`. That line is what a caller reads: `ralph-meta.sh` takes the
-log path out of it and recovers the partial transcript from the log itself, so
-naming the artifacts serves it better than replaying bytes onto a stdout it may
-not have captured. `result:` is absent because no review exists.
+`reason: aborted`. A caller can take the log path out of that line and find the
+partial transcript in the log itself, so naming the artifacts serves it better
+than replaying bytes onto a stdout it may not have captured. `result:` is absent because no review exists.
 
 The same holds for a signal that arrives while the call is still being prepared
 (the model's command and arguments, the `stdbuf` choice), before the CLI has
@@ -754,7 +751,7 @@ can create new `0775` ancestors on Linux; `umask 022` affects future
 directories, while existing ones still need repair. Existing team directories
 created as `0775` must have group write removed before reuse (for example,
 `chmod g-w .dev-trio/log/<team>`). The same applies to existing
-`<ralph-or-spec-root>/log/<team>/{agy,codex}/<team>` directories. The wrappers
+`<ralph-or-spec-root>/log/<team>/{agy,codex,meta}/<team>` directories. The wrappers
 do not change their modes. The team-directory rule is deliberately stricter
 than the macOS user-private-group ancestor exception as a conservative policy;
 it does not by itself remove the risk from a group-writable ancestor.
