@@ -20,16 +20,18 @@
 #                                 first commit before SINCE; falls back to HEAD~10)
 #
 # Exit status:
-#   0  reached the end, and no requested backlog update failed; also --help.
-#      Without --rewrite-backlog this does not say that the reviewer answered.
-#   1  the last line could not be printed (stderr closed), and not 3
-#   2  usage or setup error; no audit was made
-#   3  reached the end, but --rewrite-backlog failed: PATH is not an existing
-#      regular file, there was no review text, the review or its retry items
-#      could not be read, or a write to PATH failed. Some items may have been
+#   0  the audit was written, and a requested backlog update succeeded; also
+#      --help
+#   1  the last line could not be printed (stderr closed), and not 3 or 4
+#   2  usage or setup error; the reviewer was not called
+#   3  the audit was written, but --rewrite-backlog failed: PATH is not an
+#      existing regular file, or a write to it failed. Some items may have been
 #      written.
+#   4  no usable audit: the reviewer failed, its answer is incomplete or
+#      contradicts itself, or the audit file could not be written. The backlog
+#      was not touched.
 #
-# Prerequisites: dev-trio plugin (ask-reviewer.sh via DEV_TRIO_BIN, PATH or `claude plugin list`).
+# Prerequisites: jq; dev-trio plugin (ask-reviewer.sh via DEV_TRIO_BIN, PATH or `claude plugin list`).
 
 set -uo pipefail
 # Restore bash's default IFS before anything else runs (#455). A fresh bash
@@ -59,7 +61,8 @@ REWRITE_BACKLOG=""
 BASE_REF=""
 REVIEWER_MODEL_OPT=""
 
-usage() { sed -n '2,32p' "$0" >&2; }
+# The header above, up to its first line that is not a comment.
+usage() { sed -n -e 1d -e '/^#/!q' -e p "$0" >&2; }
 
 needs_value() { echo "$1 needs a value" >&2; exit 2; }
 
@@ -87,6 +90,14 @@ DEP_RC=0
 resolve_plugin_script DEV_TRIO_BIN dev-trio@pandas-studio ask-reviewer.sh || DEP_RC=$?
 [ "$DEP_RC" -eq 0 ] || { plugin_deps_error ralph-meta dev-trio ask-reviewer.sh DEV_TRIO_BIN "$DEP_RC"; exit 2; }
 ASK_REVIEWER="$RESOLVED_SCRIPT"
+command -v jq >/dev/null 2>&1 || { echo "ralph-meta: jq is required" >&2; exit 2; }
+# shellcheck source=/dev/null
+. "$(dirname "$ASK_REVIEWER")/../lib/review-result.sh" || {
+  echo "ralph-meta: update dev-trio; its lib/review-result.sh is required, looked for beside $ASK_REVIEWER" >&2
+  exit 2
+}
+AUDITOR_ROLE="$PLUGIN_ROOT/lib/roles/auditor.md"
+[ -f "$AUDITOR_ROLE" ] || { echo "ralph-meta: auditor role file not found: $AUDITOR_ROLE" >&2; exit 2; }
 
 TEAM=$(detect_team) || exit 2
 LOG_DIR=$(init_log_dir)
@@ -115,7 +126,9 @@ fi
 
 [ -z "$SINCE" ] && { echo "--since (or --since-latest-run) is required" >&2; exit 2; }
 
-TS=$(date +%Y%m%d-%H%M%S)
+# The PID keeps two runs in one second apart: an earlier run's audit must not
+# pass for this one's.
+TS="$(date +%Y%m%d-%H%M%S)-$$"
 META_LOG="$LOG_DIR/ralph-meta-$TS.log"
 AUDIT_MD="$LOG_DIR/ralph-meta-$TS.md"
 
@@ -162,11 +175,11 @@ done < <(
     # stdout sidecars duplicate content already present in the stage log.
     [[ "$f" == *.stdout.log ]] && continue
     [ -f "$f" ] || continue
-    # An earlier run in the same second left a brief under the same name.
-    # Reading it while writing it can grow it until the disk is full: uutils
-    # tail follows its own output. (No apostrophe in this block: bash 3.2 reads
-    # one as a quote inside a process substitution, even in a comment.)
-    [ "$f" != "$META_LOG" ] || continue
+    # Audits are not ralph runs. A brief that reads itself while it is written can
+    # grow until the disk is full: uutils tail follows its own output.
+    # (No apostrophe in this block: bash 3.2 reads one as a quote inside a
+    # process substitution, even in a comment.)
+    [[ "${f##*/}" == ralph-meta-* ]] && continue
     # mtime in epoch seconds, portable across BSD (-f) and GNU (-c).
     # GNU stat -f can emit filesystem data before failing on %m. Discard
     # that output before trying the GNU file-mtime form.
@@ -191,20 +204,25 @@ else
   GIT_RANGE_ARGS=()
 fi
 RALPH_COMMITS=()
-# ${arr[@]+...}: bash 3.2 treats an empty array as unbound under set -u, which
-# would kill git log inside the process substitution and report 0 commits.
-# tformat (not format) terminates the last line too; `read` drops an
-# unterminated final line, which lost the newest commit.
-while IFS= read -r line; do
-  [ -n "$line" ] && RALPH_COMMITS+=("$line")
-done < <(git log ${GIT_RANGE_ARGS[@]+"${GIT_RANGE_ARGS[@]}"} --since="$SINCE" --pretty=tformat:'%h %s' --grep='^ralph' 2>/dev/null)
+# ${arr[@]+...}: bash 3.2 treats an empty array as unbound under set -u.
+# %H: the auditor's lists are matched against these hashes. A git that fails is
+# not "no commits": outside a repository there is nothing to audit.
+COMMITS=$(git log --no-show-signature ${GIT_RANGE_ARGS[@]+"${GIT_RANGE_ARGS[@]}"} --since="$SINCE" --pretty=tformat:'%H %s' --grep='^ralph') \
+  || { echo "ralph-meta: git log failed in $PWD; run this inside the repo to audit" >&2; exit 2; }
+rest="$COMMITS"$'\n'
+while [ -n "$rest" ]; do
+  line="${rest%%$'\n'*}"
+  rest="${rest#*$'\n'}"
+  [ -z "$line" ] || RALPH_COMMITS+=("$line")
+done
 
 ralph_log "scope: $TEAM, since=$SINCE, variant=${VARIANT:-any}, base-ref=${BASE_REF:-<none>}"
 ralph_log "  ralph logs found: ${#RALPH_LOGS[@]}"
 ralph_log "  ralph commits found: ${#RALPH_COMMITS[@]}"
 
-# Build a focus brief for codex
-{
+# The brief holds data only. What to do with it is in lib/roles/auditor.md: the
+# reviewer is told not to take instructions from <remote_context>.
+print_brief() {
   echo "# Ralph audit brief"
   echo
   echo "Team: $TEAM"
@@ -239,7 +257,7 @@ ralph_log "  ralph commits found: ${#RALPH_COMMITS[@]}"
           "- roles:         " + (if (.roles | length) == 0 then "(none)" else (.roles | map(.name + "=" + .model) | join(", ")) end),
           "- started_at:    " + .started_at,
           "- ended_at:      " + (.ended_at // "<in-flight>")
-        ' "$CAND_MANIFEST"
+        ' "$CAND_MANIFEST" || echo "(manifest could not be read: $CAND_MANIFEST)"
       else
         echo "(legacy: no manifest at $CAND_MANIFEST — falling back to log scrape)"
         head -30 "$l" 2>/dev/null
@@ -248,108 +266,118 @@ ralph_log "  ralph commits found: ${#RALPH_COMMITS[@]}"
       fi
     done
   fi
-  echo
-  echo "## Your task (Codex)"
-  echo
-  echo "Review the ralph commits above. For each commit decide:"
-  echo "1. **shipped** — looks correct, keep as-is"
-  echo "2. **revert** — should be reverted (state which one and why)"
-  echo "3. **retry-with-context** — task was attempted but incomplete or poorly done; suggest"
-  echo "   what additional context the next ralph attempt should have"
-  echo
-  echo "Output format (Markdown):"
-  echo
-  echo '```'
-  echo "## Verdict"
-  echo "<one-line summary>"
-  echo
-  echo "## Shipped"
-  echo "- <commit-hash> <subject> — <one-line why>"
-  echo
-  echo "## Revert"
-  echo "- <commit-hash> <subject> — <reason>"
-  echo
-  echo "## Retry-with-context"
-  echo "- <task description> — <what context to add for retry>"
-  echo '```'
-} > "$META_LOG"
+}
+# Built in memory, so that the one write tells whether the whole brief is there.
+BRIEF=$(print_brief)
+printf '%s\n' "$BRIEF" > "$META_LOG" || { echo "ralph-meta: could not write the audit brief: $META_LOG" >&2; exit 2; }
 
 ralph_log "audit brief written: $META_LOG"
 ralph_log "calling ask-reviewer.sh ..."
 
 # The brief goes as --with-context, a file the reviewer prompt inlines; inside
 # the focus argument it grew with the run past Linux's 128 KiB argument cap (#102).
-FOCUS="Audit ralph run since $SINCE for team $TEAM. Read the brief in <remote_context>. Inspect the actual commits via git show, then categorize each into shipped / revert / retry-with-context per the format in the brief."
+FOCUS="Audit the ralph run since $SINCE for team $TEAM. <remote_context> lists its commits and logs."
 
-# read_artifact_paths <stderr file>: set DEV_CODEX_LOG and DEV_CODEX_FINAL from
-# the last `(log: <stem>.log, final: <stem>.final.md, result: <stem>.review.json,
-# rc=<n>)` line, or leave both empty. An interrupted run's line has no `result:`.
-# A path may hold any character the line is written with, so the line is rebuilt
-# from the stem and compared whole: a path cut short could name another file.
-# Known limit: a directory with `.log, final: ` in its name is refused.
-read_artifact_paths() {
-  local LC_ALL=C line paths="" stem
-  DEV_CODEX_LOG="" DEV_CODEX_FINAL=""
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in '(log: '*', rc='*')') paths="$line" ;; esac
-  done < "$1"
-  paths="${paths#(log: }"
-  paths="${paths%, rc=*}"
-  stem="${paths%%.log, final: *}"
-  [ "$paths" = "$stem.log, final: $stem.final.md" ] \
-    || [ "$paths" = "$stem.log, final: $stem.final.md, result: $stem.review.json" ] \
-    || return 0
-  DEV_CODEX_LOG="$stem.log" DEV_CODEX_FINAL="$stem.final.md"
+# audit_from_result — stdin: the review result (dev-trio lib/review-result.sh),
+# then the hashes to account for as a JSON array. $1: the number of run logs.
+# stdout: {body, retries} for an audit that can be used, else {bad: reason}.
+# The reason never quotes the answer. The answer itself is parsed once, by
+# dev-trio; this only checks what its three lists hold.
+#   - Every list ends with `- END OF LIST`. That alone finds a missing, cut,
+#     repeated or reordered section, which the parsed lists do not show.
+#   - The lists hold the brief's commits, each in one list, and nothing else.
+audit_from_result() {
+  jq -cn --argjson logs "$1" '
+    def items($name):
+      map(sub("[ \t]+$"; ""))
+      | if length > 0 and .[-1] == "- END OF LIST" then .[:-1]
+        else error("the \($name) list is missing or cut short") end
+      | map((capture("^- (?<id>[0-9a-f]{40,64}|no-commit) (?<what>.*[^ \t].*) — (?<why>.*[^ \t].*)$")
+             | .text = "\(.what) — \(.why)")
+            // error("an item of the \($name) list does not have the required form"));
+    def ids: map(.id) | unique;
+    def section($title): "", "## \($title)", (if length == 0 then "- None." else .[] | "- \(.id) \(.text)" end);
+    input as $result | input as $commits
+    | try (
+        if $result.status == "ok" and $result.profile == "default" then . else error("the review was not parsed") end
+        | $result.findings
+        | (.minor // [] | items("shipped")) as $shipped
+        | (.blocker // [] | items("revert")) as $revert
+        | (.major // [] | items("retry")) as $retry
+        | (($revert | ids) + ($retry | ids | map(select(. != "no-commit"))) + ($shipped | ids)) as $seen
+        | ($commits - $seen) as $missing
+        | if ($missing | length) > 0 then error("commits in no list: \($missing | join(", "))")
+          elif ($seen - $commits | length) > 0 then error("a list names a commit that is not in the brief")
+          elif ($seen | length) != ($seen | unique | length) then error("a commit is in more than one list")
+          elif $logs == 0 and any($retry[]; .id == "no-commit") then error("a retry without a commit, but there are no run logs")
+          elif $result.verdict == "DISCUSS" then error("the reviewer could not judge every commit (DISCUSS)")
+          elif $result.verdict != (if ($revert + $retry | length) == 0 then "SHIP" else "NEEDS-FIX" end)
+            then error("the verdict contradicts the lists")
+          else . end
+        | {retries: [$retry[].text],
+           body: ([("## Verdict", $result.verdict_line),
+                   ($shipped | section("Shipped")),
+                   ($revert | section("Revert")),
+                   ($retry | section("Retry-with-context"))] | join("\n"))}
+      ) catch {bad: .}'
 }
 
+# The reviewer's logs go under ralph's, as ralph-trio.sh puts them. In dev-trio's
+# reviewer channel the dashboard would count each shipped commit as a finding.
 CODEX_OUT="$LOG_DIR/ralph-meta-$TS-codex.log"
-# ask-reviewer.sh writes the authoritative final review verbatim to a
-# reviewer-<ts>.final.md (via `--output-last-message`) and the full streamed
-# transcript — bracketed by `=== RESPONSE ===` / `=== END (rc=N) ===` markers —
-# to reviewer-<ts>.log, both under the dev-trio plugin's workspace log dir (e.g.
-# $PWD/.dev-trio/log/<team>/). Neither lands on stdout, so we capture ask-reviewer's
-# stderr and read the paths from the closing line it prints there
-# (read_artifact_paths). Prefer the .final.md (clean, and empty when codex died
-# before emitting its review — which is exactly when the streamed transcript
-# degrades into the echoed role prompt); fall back to the === RESPONSE ===
-# section of the log.
-CODEX_STDERR=$(mktemp -t ralph-meta-stderr.XXXXXX)
-( AGENT_TEAM="$TEAM" "$ASK_REVIEWER" --with-context "$META_LOG" "$FOCUS" </dev/null 2>"$CODEX_STDERR" ) | tee "$CODEX_OUT" >/dev/null || true
-cat "$CODEX_STDERR" >> "$CODEX_OUT"
-read_artifact_paths "$CODEX_STDERR"
-rm -f "$CODEX_STDERR"
+META_REVIEW_ROOT="$(cd "$LOG_DIR" && pwd)/meta" || { echo "ralph-meta: cannot use the log directory: $LOG_DIR" >&2; exit 2; }
+RECEIPT=$(review_receipt_create "$META_LOG") || { echo "ralph-meta: could not create a review receipt in $LOG_DIR" >&2; exit 2; }
+unset DEV_TRIO_REVIEW_PROFILE  # auditor.md uses the default verdicts
+REVIEW_RC=0
+AGENT_TEAM="$TEAM" DEV_TRIO_LOG_DIR="$META_REVIEW_ROOT" DEV_TRIO_REVIEW_RECEIPT="$RECEIPT" \
+  REVIEWER_ROLE_FILE="$AUDITOR_ROLE" \
+  "$ASK_REVIEWER" --with-context "$META_LOG" "$FOCUS" </dev/null >"$CODEX_OUT" 2>&1 || REVIEW_RC=$?
+REVIEW_DATA=$(review_result_from_receipt "$RECEIPT" "$REVIEW_RC") || REVIEW_DATA=""
+rm -f "$RECEIPT"
 
-RESPONSE_BODY=""
-REVIEW_READ_FAILED=0
-# LC_ALL=C here and on the retry items below: text is read as bytes, so a byte
-# that is not UTF-8 cannot fail awk (#480).
-if [ -n "$DEV_CODEX_FINAL" ] && [ -s "$DEV_CODEX_FINAL" ]; then
-  RESPONSE_BODY=$(cat "$DEV_CODEX_FINAL") || REVIEW_READ_FAILED=1
-elif [ -n "$DEV_CODEX_LOG" ] && [ -f "$DEV_CODEX_LOG" ]; then
-  RESPONSE_BODY=$(LC_ALL=C awk '/^=== RESPONSE ===/{flag=1; next} /^=== END/{flag=0} flag' "$DEV_CODEX_LOG" 2>/dev/null) || REVIEW_READ_FAILED=1
+# Everything that is taken from the answer is read here, before the audit is
+# published: after this, a failure can only be a write.
+NO_AUDIT="" REVIEW_FINAL="" AUDIT_BODY="" RETRIES=""
+if [ -z "$REVIEW_DATA" ]; then
+  NO_AUDIT="ask-reviewer.sh ended with status $REVIEW_RC and no review result"
+else
+  REVIEW_FINAL=$(printf '%s\n' "$REVIEW_DATA" | jq -r .final_path) || REVIEW_FINAL=""
+  if [ "$REVIEW_RC" -ne 0 ]; then
+    NO_AUDIT="ask-reviewer.sh ended with status $REVIEW_RC"
+  elif ! AUDIT_DATA=$({ printf '%s\n' "$REVIEW_DATA"
+                        printf '%s\n' "$COMMITS" | jq -Rn '[inputs | select(. != "") | split(" ")[0]]'
+                      } | audit_from_result "${#RALPH_LOGS[@]}") \
+    || ! NO_AUDIT=$(printf '%s\n' "$AUDIT_DATA" | jq -r '.bad // ""') \
+    || ! RETRIES=$(printf '%s\n' "$AUDIT_DATA" | jq -r '.retries // [] | .[]') \
+    || ! AUDIT_BODY=$(printf '%s\n' "$AUDIT_DATA" | jq -r '.body // ""') \
+    || [ -z "$NO_AUDIT$AUDIT_BODY" ]; then
+    NO_AUDIT="the review result could not be checked"
+  fi
 fi
 
-{
-  echo "# Ralph meta audit — $TEAM @ $TS"
-  echo
-  echo "Source: \`$META_LOG\`"
-  echo "Codex output: \`$CODEX_OUT\`"
-  if [ -n "$DEV_CODEX_LOG" ]; then
-    echo "ask-reviewer log: \`$DEV_CODEX_LOG\`"
+# publish_audit — write the audit beside its final name and rename it, so a file
+# of that name is always a whole audit. mv would move into a directory there.
+publish_audit() {
+  local tmp
+  tmp=$(mktemp "$LOG_DIR/.ralph-meta-audit.XXXXXX") || return 1
+  if printf '# Ralph meta audit — %s @ %s\n\nSource: `%s`\nCodex output: `%s`\nask-reviewer final: `%s`\n\n---\n\n%s\n' \
+       "$TEAM" "$TS" "$META_LOG" "$CODEX_OUT" "$REVIEW_FINAL" "$AUDIT_BODY" > "$tmp" \
+     && [ ! -d "$AUDIT_MD" ] && mv -f "$tmp" "$AUDIT_MD" && [ -f "$AUDIT_MD" ]; then
+    return 0
   fi
-  if [ -n "$DEV_CODEX_FINAL" ] && [ -s "$DEV_CODEX_FINAL" ]; then
-    echo "ask-reviewer final: \`$DEV_CODEX_FINAL\`"
-  fi
-  echo
-  echo "---"
-  echo
-  if [ -n "$RESPONSE_BODY" ]; then
-    printf '%s\n' "$RESPONSE_BODY"
-  else
-    echo "_(no response body extracted — could not locate ask-reviewer.sh's log file. Inspect \`$CODEX_OUT\` for raw output.)_"
-  fi
-} > "$AUDIT_MD"
+  rm -f "$tmp"
+  return 1
+}
+[ -n "$NO_AUDIT" ] || publish_audit || NO_AUDIT="the audit file could not be written: $AUDIT_MD"
 
+if [ -n "$NO_AUDIT" ]; then
+  echo "no usable audit: $NO_AUDIT" >&2
+  [ -z "$REWRITE_BACKLOG" ] || echo "backlog:  not touched: $REWRITE_BACKLOG" >&2
+  echo "reviewer: $CODEX_OUT" >&2
+  [ -z "$REVIEW_FINAL" ] || echo "final:    $REVIEW_FINAL" >&2
+  echo "summary:  $META_LOG" >&2
+  exit 4
+fi
 ralph_log "audit MD: $AUDIT_MD"
 
 # Optional: rewrite backlog
@@ -358,47 +386,32 @@ if [ -n "$REWRITE_BACKLOG" ]; then
   if [ ! -f "$REWRITE_BACKLOG" ]; then
     echo "warning: --rewrite-backlog target does not exist: $REWRITE_BACKLOG" >&2
     BACKLOG_FAILED=1
-  elif [ "$REVIEW_READ_FAILED" -ne 0 ] || [ -z "$RESPONSE_BODY" ]; then
-    # Without the whole review, "no retry items" is not known. An empty body
-    # covers every cause: no answer, or an answer this script did not find.
-    ralph_log "no complete review to read; no retry items appended"
-    BACKLOG_FAILED=1
+  elif [ -z "$RETRIES" ]; then
+    ralph_log "no retry-with-context items in the audit"
   else
     ralph_log "appending retry items to $REWRITE_BACKLOG"
-    # Pull the "## Retry-with-context" items from the review in memory: the
-    # audit file may be truncated, and awk reads a path like `a=b/x` as an
-    # assignment.
-    if ! RETRIES=$(printf '%s\n' "$RESPONSE_BODY" \
-      | LC_ALL=C awk '/^## Retry-with-context/{flag=1; next} /^## /{flag=0} flag && /^- /'); then
-      ralph_log "  failed to extract the retry items"
+    if ! printf '\n## meta-audit retries (added %s by ralph-meta)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$REWRITE_BACKLOG"; then
+      ralph_log "  failed to write the section header"
       BACKLOG_FAILED=1
-    elif [ -z "$RETRIES" ]; then
-      ralph_log "  no retry-with-context items found in audit"
-    else
-      if ! printf '\n## meta-audit retries (added %s by ralph-meta)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$REWRITE_BACKLOG"; then
-        ralph_log "  failed to write the section header"
-        BACKLOG_FAILED=1
+    fi
+    # Count each item as it is written: RETRIES is model-written text, which
+    # echo can cut short (xpg_echo stops at `\c`). Split it without a
+    # here-string, whose temp file can fail and end the loop early.
+    appended=0 failed=0
+    rest="$RETRIES"$'\n'
+    while [ -n "$rest" ]; do
+      line="${rest%%$'\n'*}"
+      rest="${rest#*$'\n'}"
+      if append_to_backlog "$REWRITE_BACKLOG" "$line"; then
+        appended=$((appended + 1))
+      else
+        failed=$((failed + 1))
       fi
-      # Count each item as it is written: RETRIES is model-written text, which
-      # echo can cut short (xpg_echo stops at `\c`). Split it without a
-      # here-string, whose temp file can fail and end the loop early.
-      appended=0 failed=0
-      rest="$RETRIES"$'\n'
-      while [ -n "$rest" ]; do
-        line="${rest%%$'\n'*}"
-        rest="${rest#*$'\n'}"
-        text="${line#- }"
-        if append_to_backlog "$REWRITE_BACKLOG" "$text"; then
-          appended=$((appended + 1))
-        else
-          failed=$((failed + 1))
-        fi
-      done
-      ralph_log "  appended $appended items"
-      if [ "$failed" -ne 0 ]; then
-        ralph_log "  failed to append $failed items"
-        BACKLOG_FAILED=1
-      fi
+    done
+    ralph_log "  appended $appended items"
+    if [ "$failed" -ne 0 ]; then
+      ralph_log "  failed to append $failed items"
+      BACKLOG_FAILED=1
     fi
   fi
 fi

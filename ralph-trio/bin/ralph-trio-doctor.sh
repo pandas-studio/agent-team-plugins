@@ -100,7 +100,7 @@ echo
 echo "3. Plugin layout"
 for rel in bin/ralph-solo.sh bin/ralph-trio.sh bin/ralph-debate.sh bin/ralph-meta.sh \
            bin/dashboard.sh bin/stop-hook.sh bin/render-launchd-plist.py \
-           lib/common.sh lib/manifest.sh lib/plugin-deps.sh lib/registry.sh lib/model-stage.sh lib/pm.md lib/pm-codex.md lib/roles/planner.md lib/roles/worker.md \
+           lib/common.sh lib/manifest.sh lib/plugin-deps.sh lib/registry.sh lib/model-stage.sh lib/pm.md lib/pm-codex.md lib/roles/planner.md lib/roles/worker.md lib/roles/auditor.md \
            prompts/PROMPT.md.template prompts/BACKLOG.md.template prompts/fix_plan.md.template \
            hooks/settings.snippet.json \
            templates/launchd/com.user.ralph.plist.template \
