@@ -28,7 +28,8 @@
 #                     of 128 KiB or more (MAX_ARG_STRLEN, NUL included) before
 #                     the CLI starts; macOS only caps the total. So registry_run
 #                     refuses such a prompt itself, on every platform, rc 3.
-#                     REGISTRY_ARGV_MAX_BYTES overrides the 131072 limit.
+#                     REGISTRY_ARGV_MAX_BYTES overrides the 131072 limit. The
+#                     CLI's stdin is /dev/null, never the caller's (#548).
 #   "stdin"           the templates carry no {prompt}; the prompt, followed by
 #                     a newline, is the CLI's stdin through a bash here-string
 #                     (bash writes it in full before the CLI starts and removes
@@ -751,9 +752,9 @@ _registry_pick_stdbuf() {
   if command -v gnustdbuf >/dev/null 2>&1; then
     _REGISTRY_STDBUF=gnustdbuf
   elif command -v stdbuf >/dev/null 2>&1; then
-    # stdin from /dev/null: in argv mode registry_run's stdin is the CLI's,
-    # and a probe must not consume it. No deadline: real stdbufs answer at
-    # once, and the CLI call that follows has none either.
+    # stdin from /dev/null: registry_run's stdin is its caller's, and a probe
+    # must not consume it. No deadline: real stdbufs answer at once, and the
+    # CLI call that follows has none either.
     set -- "$(stdbuf --version </dev/null 2>/dev/null || :)"
     case "$1" in
       *uutils*) ;;
@@ -956,12 +957,14 @@ _registry_run_as() {
     printf "registry: model '%s' takes its prompt as one argument, and this prompt is %s bytes; Linux refuses a single argument of %s bytes or more. Bind the role to a model with \"prompt_via\": \"stdin\", or pass less context.\n" "$id" "$bytes" "$limit" >&2
     return 3
   fi
+  # stdin from /dev/null: the prompt is already an argument, and a CLI that also
+  # reads stdin would wait on a terminal or on a pipe nobody closes (#548).
   _registry_pick_stdbuf
   _registry_launch_gate "$id" || return "$?"
   if [ -n "$_REGISTRY_STDBUF" ]; then
-    "$_REGISTRY_STDBUF" -oL "${argv[@]}"
+    "$_REGISTRY_STDBUF" -oL "${argv[@]}" </dev/null
   else
-    command -- "${argv[@]}"
+    command -- "${argv[@]}" </dev/null
   fi
 }
 
