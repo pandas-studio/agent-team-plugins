@@ -27,7 +27,7 @@ HELPERS = [(plugin, "lib/manifest.sh", "_manifest_sha256") for plugin in ("dev-t
     (plugin, "lib/common.sh", "sha256_file") for plugin in ("ralph-trio", "spec-trio")]
 
 # STUB_FAIL and STUB_ALTER name the call that fails without a message, or prints another digest.
-STUB = r'''#!%s
+STUB = r'''#!/usr/bin/env python3
 import hashlib, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a+") as log:
@@ -48,12 +48,11 @@ for a in args or ["-"]:
         data += b"altered"
     escaped = a.replace("\\", "\\\\")
     print(("\\" if escaped != a else "") + hashlib.sha256(data).hexdigest() + "  " + escaped)
-''' % sys.executable
+'''
 
 
 def shells():
-    found = ("/bin/bash", shutil.which("bash"))
-    return tuple(dict.fromkeys(s for s in found if s and os.path.exists(s)))
+    return tuple(dict.fromkeys(s for s in ("/bin/bash", os.path.abspath(shutil.which("bash"))) if os.path.exists(s)))
 
 
 class FileDigestTests(unittest.TestCase):
@@ -66,7 +65,7 @@ class FileDigestTests(unittest.TestCase):
         cls.tools.mkdir()
         (cls.tools / "python3").symlink_to(sys.executable)
         for tool in ("bash", "git", "jq"):
-            (cls.tools / tool).symlink_to(shutil.which(tool))
+            (cls.tools / tool).symlink_to(os.path.abspath(shutil.which(tool)))
         for folder in ("/usr/bin", "/bin"):
             for entry in os.scandir(folder):
                 link = cls.tools / entry.name
@@ -104,14 +103,14 @@ class FileDigestTests(unittest.TestCase):
 
     def test_a_digest_is_the_same_under_any_name(self):
         for name in ("plain", r"a\qb", "-n"):
-            (self.root / name).write_text(name)
+            (self.root / name).write_text("text\n")
             for tool in DIGEST_TOOLS:
                 for shell in shells():
                     for plugin, lib, function in HELPERS:
                         with self.subTest(name=name, tool=tool, shell=shell, plugin=plugin, function=function):
                             r = self.helper(tool, shell, plugin, lib, function, name)
                             self.assertEqual((r.returncode, r.stdout),
-                                             (0, hashlib.sha256(name.encode()).hexdigest() + "\n"), r.stderr)
+                                             (0, hashlib.sha256(b"text\n").hexdigest() + "\n"), r.stderr)
                             self.assertEqual([line.split()[0] for line in self.log.read_text().splitlines()], [tool])
 
     def test_a_missing_file_has_no_digest(self):
@@ -168,8 +167,10 @@ class FileDigestTests(unittest.TestCase):
         # Only the workspace: with the spec under such a path too, both digests had the backslash.
         for tool in DIGEST_TOOLS:
             with self.subTest(tool=tool):
-                _, r = self.spec_trio(tool, workspace=r"a\qb")
+                repo, r = self.spec_trio(tool, workspace=r"a\qb")
+                self.assertNotIn("\\", str(repo))
                 self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(list((self.root / r"a\qb").glob("log/x/contract-*/spec.md")), r.stderr)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 000")
     def test_spec_trio_names_an_input_it_cannot_read(self):
@@ -185,7 +186,7 @@ class FileDigestTests(unittest.TestCase):
         self.assertRegex(r.stderr, r"\Acannot fingerprint the spec snapshot: /.*/contract-\w+/spec\.md\n\Z")
         repo, r = self.spec_trio(STUB_ALTER="2")
         self.assertEqual(r.returncode, 1)
-        self.assertRegex(r.stderr, r"\Athe spec snapshot does not match the spec: /.*/contract-\w+/spec\.md /.*\n\Z")
+        self.assertRegex(r.stderr, r"\Athe spec snapshot does not match the spec as first read: /.*/contract-\w+/spec\.md /.*\n\Z")
         self.assertTrue(r.stderr.endswith(f" {repo / 'spec.md'}\n"), r.stderr)
 
 

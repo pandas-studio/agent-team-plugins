@@ -305,7 +305,7 @@ SNAPSHOT_STAMP=$(spec_stamp "$SPEC_FILE") || {
   printf 'cannot fingerprint the spec snapshot: %s\n' "$SPEC_FILE" >&2; exit 1
 }
 [ "${SOURCE_STAMP##*:}" = "${SNAPSHOT_STAMP##*:}" ] || {
-  printf 'the spec snapshot does not match the spec: %s %s\n' "$SPEC_FILE" "$SPEC_SOURCE" >&2; exit 1
+  printf 'the spec snapshot does not match the spec as first read: %s %s\n' "$SPEC_FILE" "$SPEC_SOURCE" >&2; exit 1
 }
 BACKLOG_STAMP=$(spec_stamp "$BACKLOG_FILE") || {
   printf 'cannot fingerprint the backlog: %s\n' "$BACKLOG_FILE" >&2; exit 1
