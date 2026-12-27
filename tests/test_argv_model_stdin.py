@@ -33,7 +33,7 @@ try:
 except OSError as error:
     stdin = repr(error)
 with open({calls!r}, "a") as calls:
-    calls.write(json.dumps({{"stdin": stdin, "prompt": sys.argv[-1],
+    calls.write(json.dumps({{"stdin": stdin, "template": sys.argv[1], "prompt": sys.argv[-1],
                             "stdbuf": "STDBUF_SHIM" in os.environ}}) + "\\n")
 answer = "## Verdict\\nSHIP: fine\\n\\n## Findings\\nNone\\n"
 if sys.argv[1] == "--final":
@@ -96,13 +96,14 @@ class ArgvModelStdinTests(unittest.TestCase):
         for shell in SHELLS:
             for plugin in REGISTRY_COPIES:
                 lib = shlex.quote(str(ROOT / plugin / "lib/registry.sh"))
-                for call in ("registry_run argv-model hello",
-                             f"registry_run_native argv-model hello {final}"):
+                for call, template in (("registry_run argv-model hello", "-p"),
+                                       (f"registry_run_native argv-model hello {final}", "--final")):
                     for stdbuf, path in paths.items():
                         with self.subTest(shell=shell, plugin=plugin, call=call, stdbuf=stdbuf):
                             calls = self.run_on(False, [shell, "-c", f"set -euo pipefail; . {lib}; {call}"],
                                                 PATH=path)
-                            self.assertEqual(calls, [{"stdin": "", "prompt": "hello", "stdbuf": stdbuf}])
+                            self.assertEqual(calls, [{"stdin": "", "template": template,
+                                                      "prompt": "hello", "stdbuf": stdbuf}])
 
     def test_every_entry_point(self):
         # On a pipe the researcher and the generator read stdin themselves, as
@@ -111,25 +112,25 @@ class ArgvModelStdinTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(work)], check=True)
         (work / "file").write_text("change\n")
         prompt = self.root / "PROMPT.md"
-        prompt.write_text("task\n")
+        prompt.write_text("PROMPT-MARKER\n")
         plan = self.root / "fix_plan.md"
         plan.write_text("\n")
         cases = {
-            "ask-reviewer": (False, "dev-trio/bin/ask-reviewer.sh", "focus"),
-            "ask-critic": (False, "debate-conductor/lib/ask-critic.sh", "topic"),
-            "ask-researcher": (True, "dev-trio/bin/ask-researcher.sh", "question"),
-            "ask-generator": (True, "debate-conductor/lib/ask-generator.sh", "topic"),
-            "ralph-solo": (False, "ralph-trio/bin/ralph-solo.sh", "task"),
+            "ask-reviewer": (False, "dev-trio/bin/ask-reviewer.sh"),
+            "ask-critic": (False, "debate-conductor/lib/ask-critic.sh"),
+            "ask-researcher": (True, "dev-trio/bin/ask-researcher.sh"),
+            "ask-generator": (True, "debate-conductor/lib/ask-generator.sh"),
+            "ralph-solo": (False, "ralph-trio/bin/ralph-solo.sh"),
         }
-        for name, (terminal, script, text) in cases.items():
+        for name, (terminal, script) in cases.items():
             for model in ("plain-model", "argv-model"):
                 args = (["--worker-model", model, "--max-iter", "1", "--prompt", str(prompt),
-                         "--fix-plan", str(plan)] if name == "ralph-solo" else ["--model", model, text])
+                         "--fix-plan", str(plan)] if name == "ralph-solo" else ["--model", model, "PROMPT-MARKER"])
                 with self.subTest(name, model=model):
                     calls = self.run_on(terminal, ["bash", "-c", 'cd "$1" && shift && exec "$@"', "_",
                                                    str(work), str(ROOT / script), *args])
                     self.assertEqual([call["stdin"] for call in calls], [""])
-                    self.assertIn(text, calls[0]["prompt"])
+                    self.assertIn("PROMPT-MARKER", calls[0]["prompt"])
 
 
 if __name__ == "__main__":
