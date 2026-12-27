@@ -121,10 +121,11 @@ if [ "$DRY_RUN" != "1" ]; then
   DEBATE_BIN_DIR=$(dirname "$DEBATE_SH")
   # What the library must define, checked below. Dropped first, so a function
   # inherited from the environment cannot stand in for one an old library lacks.
-  # A readonly one cannot be dropped, nor replaced by the library.
-  DEBATE_LIB_FNS=(debate_receipt_read debate_critic_verdict debate_accepts_end_of_options)
-  unset -f "${DEBATE_LIB_FNS[@]}" 2>/dev/null || {
-    echo "ERROR: a readonly function from the environment has the name of one in debate-conductor's debate-result.sh (${DEBATE_LIB_FNS[*]})" >&2 || :
+  # A readonly one cannot be dropped, nor replaced by the library. The names are
+  # written out here and below: bash 3.2 skips a loop over a variable that the
+  # environment made readonly, and goes on without the check.
+  unset -f debate_receipt_read debate_critic_verdict debate_accepts_end_of_options 2>/dev/null || {
+    echo "ERROR: a readonly function from the environment has the name of one in debate-conductor's debate-result.sh (debate_receipt_read, debate_critic_verdict or debate_accepts_end_of_options)" >&2 || :
     exit 2
   }
   # shellcheck source=/dev/null
@@ -137,12 +138,15 @@ if [ "$DRY_RUN" != "1" ]; then
   # task is popped, rather than read every verdict as UNKNOWN. Likewise one whose
   # debate.sh does not say it ends options at `--`: a topic that looks like an
   # option would fail there, or be dropped for the prompt path.
-  for fn in "${DEBATE_LIB_FNS[@]}"; do
-    declare -F "$fn" >/dev/null || {
-      echo "ERROR: update debate-conductor; debate-result.sh must define $fn" >&2 || :
+  require_debate_fn() {
+    declare -F "$1" >/dev/null || {
+      echo "ERROR: update debate-conductor; debate-result.sh must define $1" >&2 || :
       exit 2
     }
-  done
+  }
+  require_debate_fn debate_receipt_read
+  require_debate_fn debate_critic_verdict
+  require_debate_fn debate_accepts_end_of_options
 fi
 [ "$ROUNDS" -lt 2 ] && { echo "--rounds must be >= 2 (need at least one critic round)" >&2; exit 2; }
 

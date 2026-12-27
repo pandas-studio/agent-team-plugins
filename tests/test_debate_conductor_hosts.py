@@ -234,9 +234,9 @@ class DebateHostTests(unittest.TestCase):
         # ralph-debate trusts this answer instead of probing debate.sh.
         lib = self.plugin / "lib/debate-result.sh"
         answer = process_group.run(
-            ["bash", "-c", '. "$1"; declare -F debate_accepts_end_of_options && debate_accepts_end_of_options',
+            ["bash", "-c", 'unset -f debate_accepts_end_of_options; . "$1" && debate_accepts_end_of_options',
              "bash", str(lib)], env=self.env, input="", text=True, capture_output=True, timeout=20)
-        self.assertEqual((answer.returncode, answer.stdout), (0, "debate_accepts_end_of_options\n"), answer.stderr)
+        self.assertEqual(answer.returncode, 0, answer.stderr)
         engine = self.run_cli("debate.sh", "--", "")
         self.assertEqual(engine.returncode, 2, engine.stdout)
         self.assertIn("empty topic or context file after --", engine.stderr)

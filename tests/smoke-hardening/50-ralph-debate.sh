@@ -471,7 +471,8 @@ assert_eq "$(grep -c '^- \[ \] task mid$' "$DRV/BACKLOG.md")" "1"
 # So is one that does not say its debate.sh ends options at `--`. Only the
 # library can say it: a function of the same name from the environment, or a
 # program of that name on PATH, does not count, and a readonly function that the
-# library could not replace is refused before the library is read. The status is
+# library could not replace is refused before the library is read. Readonly
+# variables do not skip the check (bash 3.2 skips a loop over one). The status is
 # 2 also when the message cannot be written under an inherited errexit.
 RDOLD="$TMP/rddashold"
 mkdir -p "$RDOLD/bin" "$RDOLD/lib" "$RDOLD/path"
@@ -481,7 +482,8 @@ chmod +x "$RDOLD/bin/debate.sh" "$RDOLD/path/debate_accepts_end_of_options"
 printf 'debate_receipt_read() { return 1; }\ndebate_critic_verdict() { :; }\n' > "$RDOLD/lib/debate-result.sh"
 printf 'debate_accepts_end_of_options() { return 0; }\n' > "$RDOLD/inherited.sh"
 printf 'debate_accepts_end_of_options() { return 0; }\nreadonly -f debate_accepts_end_of_options\n' > "$RDOLD/readonly.sh"
-for before in none inherited readonly; do
+printf 'readonly fn=other DEBATE_LIB_FNS=other\n' > "$RDOLD/readonly-vars.sh"
+for before in none inherited readonly readonly-vars; do
   for stderr in open closed; do
     printf -- '- [ ] task dash\n' > "$DRV/BACKLOG.md"
     [ "$before" = none ] && : > "$RDOLD/env.sh" || cp "$RDOLD/$before.sh" "$RDOLD/env.sh"
