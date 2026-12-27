@@ -28,7 +28,7 @@ Codex의 `$debate-conductor:run` 또는 Claude의 `/debate-conductor:run`에
 요청한다. 직접 실행은 [공통 셸 설정](../README.md#직접-셸에서-실행할-때) 후 다음과 같다.
 
 ```bash
-"$PLUGIN_SOURCE/debate-conductor/bin/debate.sh" -n 4 \
+"$PLUGIN_SOURCE/debate-conductor/bin/debate.sh" -n 4 -- \
   "$(cat design-topic.md)"
 ```
 
