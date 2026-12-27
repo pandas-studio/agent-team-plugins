@@ -60,7 +60,9 @@ if [ "$READ" = 1 ]; then
 fi
 [ "$#" -gt 0 ] || { usage >&2; exit 2; }
 # Intentionally reject reserved tokens even in a value position. Do not turn
-# this into position-aware parsing: debate.sh accepts flags at any position.
+# this into position-aware parsing: debate.sh accepts flags at any position. Do
+# not stop at the engine's own `--` either: in `--context -- --continue-from=X`
+# it is the value of --context, and what follows is still an option (#307).
 for arg in "$@"; do
   case "$arg" in --continue-from|--continue-from=*) view_error 'use the runner continuation option, never a forwarded --continue-from'; exit 2 ;; esac
 done

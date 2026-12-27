@@ -140,17 +140,19 @@ Full transcripts on disk remain the record beyond limited pane scrollback.
 ## 4. Dispatch in a SEPARATE long-running tool call
 
 ```sh
-run-debate.sh --host=claude --context '<exact context_file>' -- -n 4 '<topic>'
+run-debate.sh --host=claude --context '<exact context_file>' -- -n 4 -- '<topic>'
 ```
 
 Codex uses `--host=codex`; Antigravity uses `--host=agy`. Both use absolute script paths. Preserve model/mode/context
-engine arguments after `--`. For continuation, use the RUNNER's option:
+engine arguments after the first `--`, which ends the runner's options. The second
+`--` ends the engine's: keep it directly before the topic, so a topic or context
+file that starts with `-` is not read as an option. For continuation, use the RUNNER's option:
 
 ```sh
-run-debate.sh --host=claude --context '<exact context_file>' --continue-from '<physical-debate-dir>' -- -n 2 '<topic>'
+run-debate.sh --host=claude --context '<exact context_file>' --continue-from '<physical-debate-dir>' -- -n 2 -- '<topic>'
 ```
 
-Never forward `--continue-from` after `--`: the runner rejects it before a
+Never forward `--continue-from` after the first `--`: the runner rejects it before a
 dispatch is marked or a model is called. Contexts are single-dispatch; use a
 fresh preparation for another invocation or a host-authorized authentication retry
 (same frozen team/base and engine arguments). Follow the active host skill's
