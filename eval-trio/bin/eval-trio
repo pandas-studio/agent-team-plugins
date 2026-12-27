@@ -10,4 +10,7 @@ set -euo pipefail
 ( IFS=x ) 2>/dev/null || { echo "eval-trio: IFS is readonly; refusing to run" >&2 || :; exit 3; }
 IFS=$' \t\n'
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-exec python3 "$ROOT/lib/eval_trio.py" "$@"
+# -I: otherwise an empty or relative PYTHONPATH entry lets a file of the current
+# directory replace a standard module. -X utf8: -I ignores PYTHONUTF8, and a
+# verdict that cannot be printed would end with exit status 1, which means FAIL.
+exec python3 -I -X utf8 "$ROOT/lib/eval_trio.py" "$@"
