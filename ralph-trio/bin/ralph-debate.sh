@@ -4,7 +4,7 @@
 #
 # Each outer iteration:
 #   1. Pop one task (= one debate topic) from BACKLOG.md
-#   2. Run debate.sh -n $ROUNDS "$topic"
+#   2. Run debate.sh -n $ROUNDS -- "$topic"
 #   3. Parse the LAST round's critic verdict:
 #        STRENGTHEN  → log SHIP to fix_plan.md (proposal accepted as-is)
 #        RECONSIDER  → re-queue to BACKLOG with note
@@ -119,6 +119,14 @@ if [ "$DRY_RUN" != "1" ]; then
   [ "$DEP_RC" -eq 0 ] || { plugin_deps_error ralph-debate debate-conductor debate.sh DEBATE_CONDUCTOR_BIN "$DEP_RC"; exit 2; }
   DEBATE_SH="$RESOLVED_SCRIPT"
   DEBATE_BIN_DIR=$(dirname "$DEBATE_SH")
+  # What the library must define, checked below. Dropped first, so a function
+  # inherited from the environment cannot stand in for one an old library lacks.
+  # A readonly one cannot be dropped, nor replaced by the library.
+  DEBATE_LIB_FNS=(debate_receipt_read debate_critic_verdict debate_accepts_end_of_options)
+  unset -f "${DEBATE_LIB_FNS[@]}" 2>/dev/null || {
+    echo "ERROR: a readonly function from the environment has the name of one in debate-conductor's debate-result.sh (${DEBATE_LIB_FNS[*]})" >&2 || :
+    exit 2
+  }
   # shellcheck source=/dev/null
   . "$DEBATE_BIN_DIR/../lib/debate-result.sh" 2>/dev/null || {
     echo "ERROR: update debate-conductor; shared debate-result.sh is required (looked in $DEBATE_BIN_DIR/../lib, debate.sh via $RESOLVED_SOURCE)" >&2
@@ -126,10 +134,12 @@ if [ "$DRY_RUN" != "1" ]; then
   }
   # The verdict reader moved into the same library (one parser for debate.sh
   # and this loop). An older debate-conductor lacks it: refuse here, before any
-  # task is popped, rather than read every verdict as UNKNOWN.
-  for fn in debate_receipt_read debate_critic_verdict; do
-    command -v "$fn" >/dev/null 2>&1 || {
-      echo "ERROR: update debate-conductor; debate-result.sh must define $fn" >&2
+  # task is popped, rather than read every verdict as UNKNOWN. Likewise one whose
+  # debate.sh does not say it ends options at `--`: a topic that looks like an
+  # option would fail there, or be dropped for the prompt path.
+  for fn in "${DEBATE_LIB_FNS[@]}"; do
+    declare -F "$fn" >/dev/null || {
+      echo "ERROR: update debate-conductor; debate-result.sh must define $fn" >&2 || :
       exit 2
     }
   done
@@ -291,7 +301,7 @@ while :; do
 
   # Run the debate
   if [ "$DRY_RUN" = "1" ]; then
-    ralph_log "  [dry-run] would run: debate.sh -n $ROUNDS \"$TASK\""
+    ralph_log "  [dry-run] would run: debate.sh -n $ROUNDS -- \"$TASK\""
     VERDICT="STRENGTHEN"
     DEBATE_DIR=""
   else
@@ -329,9 +339,9 @@ while :; do
     fi
     DEBATE_RC=0
     if [ -n "$PROMPT_FILE" ]; then
-      ( cd "$WORK_DIR" && AGENT_TEAM="$TEAM" DEBATE_LOG_DIR="$DEBATE_LOG_BASE" DEBATE_RECEIPT="$DEBATE_RECEIPT" "$DEBATE_SH" -n "$ROUNDS" ${DEBATE_MODEL_ARGS[@]+"${DEBATE_MODEL_ARGS[@]}"} "$TASK" "$PROMPT_FILE" >&2 ) || DEBATE_RC=$?
+      ( cd "$WORK_DIR" && AGENT_TEAM="$TEAM" DEBATE_LOG_DIR="$DEBATE_LOG_BASE" DEBATE_RECEIPT="$DEBATE_RECEIPT" "$DEBATE_SH" -n "$ROUNDS" ${DEBATE_MODEL_ARGS[@]+"${DEBATE_MODEL_ARGS[@]}"} -- "$TASK" "$PROMPT_FILE" >&2 ) || DEBATE_RC=$?
     else
-      ( cd "$WORK_DIR" && AGENT_TEAM="$TEAM" DEBATE_LOG_DIR="$DEBATE_LOG_BASE" DEBATE_RECEIPT="$DEBATE_RECEIPT" "$DEBATE_SH" -n "$ROUNDS" ${DEBATE_MODEL_ARGS[@]+"${DEBATE_MODEL_ARGS[@]}"} "$TASK" >&2 ) || DEBATE_RC=$?
+      ( cd "$WORK_DIR" && AGENT_TEAM="$TEAM" DEBATE_LOG_DIR="$DEBATE_LOG_BASE" DEBATE_RECEIPT="$DEBATE_RECEIPT" "$DEBATE_SH" -n "$ROUNDS" ${DEBATE_MODEL_ARGS[@]+"${DEBATE_MODEL_ARGS[@]}"} -- "$TASK" >&2 ) || DEBATE_RC=$?
     fi
     # What this invocation produced comes from its own receipt, never from the
     # team-wide `latest-debate` symlink: any other debate started in the same

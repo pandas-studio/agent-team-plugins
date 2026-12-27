@@ -228,3 +228,8 @@ debate_critic_verdict() {
     }
   ' "$1" 2>/dev/null
 }
+
+# Says that this plugin's debate.sh takes `--` as the end of its options, so a
+# caller can pass a topic that starts with a dash. ralph-debate requires it
+# before it takes a topic off the backlog.
+debate_accepts_end_of_options() { return 0; }

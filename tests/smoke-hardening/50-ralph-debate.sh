@@ -411,6 +411,35 @@ assert_eq "$( (cd "$DRV" && env PATH="$RD/bin:$ROOT/dev-trio/bin:$PATH" \
   >/dev/null 2>"$TMP/rd61kimi.err" </dev/null; echo "rc=$?") )" "rc=0"
 assert_eq "$(sed -n 's/^  verdict: *//p' "$TMP/rw61/log/smoke/latest-ralph-debate.log")" "STRENGTHEN"
 
+# A topic is data, also when it looks like an option: ralph-debate ends the
+# engine's options before it. A topic that is exactly `--` used to be dropped
+# with --prompt, so the prompt path was debated and the topic marked complete.
+# The verdict is asserted because OVERTURN and UNKNOWN also exit 0 and leave the
+# same backlog.
+for topic in -- -x --help; do
+  for prompt in '' PROMPT.md; do
+    printf -- '- [ ] %s\n' "$topic" > "$DRV/BACKLOG.md"
+    assert_eq "$( (cd "$DRV" && env PATH="$ROOT/debate-conductor/bin:$ROOT/dev-trio/bin:$PATH" \
+      AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/rwdash" \
+      DEBATE_LOG_DIR="$TMP/rddash" AGENT_TEAM_MODELS_CONFIG="$TMP/no-models.json" \
+      GENERATOR_CLI="$TMP/worker-cli/answer" CRITIC_CLI="$TMP/worker-cli/kimicrit" \
+      "$ROOT/ralph-trio/bin/ralph-debate.sh" --backlog BACKLOG.md --max-iter 1 \
+      --gen=agy --crit=codex ${prompt:+--prompt "$prompt"} \
+      >/dev/null 2>"$TMP/rddash.err" </dev/null; echo "topic=$topic prompt=$prompt rc=$?") )" \
+      "topic=$topic prompt=$prompt rc=0"
+    log="$TMP/rwdash/log/smoke/latest-ralph-debate.log"
+    assert_eq "$(sed -n 's/^  verdict: *//p' "$log")" "STRENGTHEN"
+    assert_eq "$(cat "$DRV/BACKLOG.md")" "- [x] $topic"
+    dir="$(sed -n 's/^  debate dir: *//p' "$log")"
+    assert_eq "$(cat "$dir/topic.txt")" "$topic"
+    if [ -n "$prompt" ]; then
+      assert_eq "$(cat "$dir/context.md")" "prompt"
+    else
+      assert_ok test ! -s "$dir/context.md"
+    fi
+  done
+done
+
 # A debate-conductor too old to ship the shared receipt library is refused up
 # front, not once per iteration.
 mkdir -p "$TMP/rd61old/bin" "$TMP/rd61old/lib"
@@ -438,6 +467,38 @@ assert_eq "$( (cd "$DRV" && env PATH="$TMP/rd61mid/bin:$ROOT/dev-trio/bin:$PATH"
   >/dev/null 2>"$TMP/rd61mid.err" </dev/null; echo "rc=$?") )" "rc=2"
 assert_ok grep -q 'update debate-conductor; debate-result.sh must define debate_critic_verdict' "$TMP/rd61mid.err"
 assert_eq "$(grep -c '^- \[ \] task mid$' "$DRV/BACKLOG.md")" "1"
+
+# So is one that does not say its debate.sh ends options at `--`. Only the
+# library can say it: a function of the same name from the environment, or a
+# program of that name on PATH, does not count, and a readonly function that the
+# library could not replace is refused before the library is read. The status is
+# 2 also when the message cannot be written under an inherited errexit.
+RDOLD="$TMP/rddashold"
+mkdir -p "$RDOLD/bin" "$RDOLD/lib" "$RDOLD/path"
+printf '#!/bin/sh\n: > "%s/engine-ran"\nexit 0\n' "$RDOLD" > "$RDOLD/bin/debate.sh"
+printf '#!/bin/sh\nexit 0\n' > "$RDOLD/path/debate_accepts_end_of_options"
+chmod +x "$RDOLD/bin/debate.sh" "$RDOLD/path/debate_accepts_end_of_options"
+printf 'debate_receipt_read() { return 1; }\ndebate_critic_verdict() { :; }\n' > "$RDOLD/lib/debate-result.sh"
+printf 'debate_accepts_end_of_options() { return 0; }\n' > "$RDOLD/inherited.sh"
+printf 'debate_accepts_end_of_options() { return 0; }\nreadonly -f debate_accepts_end_of_options\n' > "$RDOLD/readonly.sh"
+for before in none inherited readonly; do
+  for stderr in open closed; do
+    printf -- '- [ ] task dash\n' > "$DRV/BACKLOG.md"
+    [ "$before" = none ] && : > "$RDOLD/env.sh" || cp "$RDOLD/$before.sh" "$RDOLD/env.sh"
+    [ "$stderr" = open ] || printf 'set -e\nexec 2>&-\n' >> "$RDOLD/env.sh"
+    assert_eq "$( (cd "$DRV" && env PATH="$RDOLD/bin:$RDOLD/path:$ROOT/dev-trio/bin:$PATH" \
+      AGENT_TEAM=smoke TMUX="" RALPH_TRIO_WORKSPACE="$TMP/rwdashold" BASH_ENV="$RDOLD/env.sh" \
+      "$ROOT/ralph-trio/bin/ralph-debate.sh" --backlog BACKLOG.md --max-iter 1 \
+      >/dev/null 2>"$TMP/rddashold.err" </dev/null; echo "$before $stderr rc=$?") )" "$before $stderr rc=2"
+    if [ "$stderr" = open ]; then
+      want='update debate-conductor; debate-result.sh must define debate_accepts_end_of_options'
+      [ "$before" != readonly ] || want='a readonly function from the environment'
+      assert_ok grep -q "$want" "$TMP/rddashold.err"
+    fi
+    assert_eq "$(cat "$DRV/BACKLOG.md")" "- [ ] task dash"
+    assert_ok test ! -e "$RDOLD/engine-ran"
+  done
+done
 
 # #455: a BASH_ENV file runs before ralph-debate and can empty IFS; bash 3.2
 # then joins ${DEBATE_MODEL_ARGS[@]+...} into one word. The stub records the
@@ -468,9 +529,11 @@ for before in '' "$RD455/empty-ifs.sh"; do
       >/dev/null 2>"$TMP/rd455.err" </dev/null; echo "rc=$?") )" "rc=0"
     want="--primary-gen=gen 3|--primary-crit=crit 3"
     assert_eq "$(sed -n '4p;5p' "$RD455/argv" | paste -sd '|' -)" "$want"
-    # -n, ROUNDS, both model words, the task, and the prompt when one is given.
-    count=5; [ -z "$prompt" ] || count=6
+    # -n, ROUNDS, both model words, `--`, the task, and the prompt when given.
+    count=6; tail="--|task 455"
+    [ -z "$prompt" ] || { count=7; tail="$tail|$(cd "$DRV" && pwd)/PROMPT.md"; }
     assert_eq "$(sed -n 1p "$RD455/argv")" "$count"
+    assert_eq "$(sed -n '6,$p' "$RD455/argv" | paste -sd '|' -)" "$tail"
   done
 done
 
