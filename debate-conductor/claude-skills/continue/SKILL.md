@@ -73,7 +73,7 @@ this invocation passes explicit model flags/env vars. Start a fresh debate to
 change model pairs inside rotation or to change whether rotation is enabled.
 
 ```
-run-debate.sh --host=claude --context '<context_file>' --continue-from '<absolute-debate-dir>' -- -n '<EXTRA>' '<topic>'
+run-debate.sh --host=claude --context '<context_file>' --continue-from '<absolute-debate-dir>' -- -n '<EXTRA>' -- '<topic>'
 ```
 
 The topic and every other substituted value is one single-quoted word, and a

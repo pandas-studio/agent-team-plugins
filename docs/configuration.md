@@ -37,7 +37,7 @@ Config lives at `$AGENT_TEAM_MODELS_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}
 | `dev-trio.researcher` | `agy` | `DEV_TRIO_RESEARCHER_MODEL` |
 | `dev-trio.reviewer` | `codex`; under a Codex PM `ask-reviewer.sh` defaults to `claude` | `DEV_TRIO_REVIEWER_MODEL` |
 | `debate-conductor.generator` | `agy` from Claude/Codex, `claude` from agy | `DEBATE_GENERATOR_MODEL` |
-| `debate-conductor.critic` | `codex` from Claude/agy, `claude` from Codex | `DEBATE_CRITIC_MODEL` |
+| `debate-conductor.critic` | Claude: `codex`, or `agy` when the generator is `codex`. Codex: `claude`, or `agy` when the generator is `claude` or `claude-write`. agy: `codex`, or `claude` when the generator is `codex` | `DEBATE_CRITIC_MODEL` |
 | `langgraph-conductor.planner` | `claude` | `LANGGRAPH_CONDUCTOR_PLANNER_MODEL` |
 | `langgraph-conductor.coder` | `claude-write` | `LANGGRAPH_CONDUCTOR_CODER_MODEL` |
 | `langgraph-conductor.researcher` | `agy` | `LANGGRAPH_CONDUCTOR_RESEARCHER_MODEL` |
@@ -47,6 +47,8 @@ Config lives at `$AGENT_TEAM_MODELS_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}
 | `ralph-trio.coder` | `claude-write` from Claude, `codex-write` from Codex | `RALPH_TRIO_CODER_MODEL` |
 | `spec-trio.planner` | `claude` from Claude, `codex-plan` from Codex | `SPEC_TRIO_PLANNER_MODEL` |
 | `spec-trio.coder` | `claude-write` from Claude, `codex-write` from Codex | `SPEC_TRIO_CODER_MODEL` |
+
+`agent-team-models list` and `doctor` do not know which host you use. For a role on its built-in default they show the registry's default and name the other hosts' defaults beside it, for example `dev-trio.reviewer -> codex (built-in default; Codex host: claude)`. The critic also depends on the generator, so its rules follow as a list.
 
 ### Example: route reviews through Kimi Code
 

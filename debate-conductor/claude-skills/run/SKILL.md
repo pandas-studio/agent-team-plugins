@@ -82,12 +82,12 @@ does not count, and `--view=none` or a short run does not waive it. Only
 
 For a **topics/ reference**:
 ```
-run-debate.sh --host=claude --context '<context_file>' -- -n '<ROUNDS>' [model/mode flags] '<read topic-file content as one argument>' ['<context-file.md>']
+run-debate.sh --host=claude --context '<context_file>' -- -n '<ROUNDS>' [model/mode flags] -- '<read topic-file content as one argument>' ['<context-file.md>']
 ```
 
 For a **free-form topic**:
 ```
-run-debate.sh --host=claude --context '<context_file>' -- -n '<ROUNDS>' [model/mode flags] '<the user'\''s topic text, verbatim>' ['<context-file.md>']
+run-debate.sh --host=claude --context '<context_file>' -- -n '<ROUNDS>' [model/mode flags] -- '<the user'\''s topic text, verbatim>' ['<context-file.md>']
 ```
 
 Pass the topic as one argument: one single-quoted word, with a `'` inside it
@@ -101,8 +101,8 @@ For role rotation experiments, add `--rotate` (model alternates each pair of rou
 **Run until the debate converges** instead of a fixed count: add `--until-converged`. The debate then stops as soon as a Critic round returns `Verdict: STRENGTHEN`, and `-n` becomes the upper bound (a hard cap; default cap 6 if `-n` is omitted). Use this when the user asks to debate "합의/수렴할 때까지", "until they agree", or "keep going until the critic is satisfied". Reach for it instead of guessing a round count:
 
 ```
-run-debate.sh --host=claude --context '<context_file>' -- --until-converged '<topic>' ['<context-file.md>']       # cap 6
-run-debate.sh --host=claude --context '<context_file>' -- --until-converged -n 8 '<topic>' ['<context-file.md>']  # cap 8
+run-debate.sh --host=claude --context '<context_file>' -- --until-converged -- '<topic>' ['<context-file.md>']       # cap 6
+run-debate.sh --host=claude --context '<context_file>' -- --until-converged -n 8 -- '<topic>' ['<context-file.md>']  # cap 8
 ```
 
 A converged run prints `✓ Converged at round N`; hitting the cap without a STRENGTHEN prints a `⚠ Reached round cap` alert — surface whichever fired when you summarise.

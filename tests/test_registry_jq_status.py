@@ -12,6 +12,7 @@ diagnostic is what is asserted.
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -223,6 +224,131 @@ class ModelsCliTests(JqFixture):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.role_row(r.stdout, "dev-trio.researcher"),
                                  ["dev-trio.researcher", "->", "codex", "(?)"])
+
+
+class HostDefaultTests(JqFixture):
+    """`list` and `doctor` name, beside a built-in default, the model each host
+    really gets (#493). Expectations come from the plugins' own resolvers."""
+
+    HOSTS = {"Claude": "claude", "Codex": "codex", "Antigravity": "agy"}
+
+    def resolve(self, key, host, gen="", **env):
+        plugin, role = key.split(".")
+        lib = f". {shlex.quote(str(ROOT / plugin / 'lib'))}"
+        if plugin == "dev-trio":
+            var, call = "DEV_TRIO_PM_HOST", f"{lib}/registry.sh; {lib}/host.sh; dev_trio_resolve_role {role}"
+        elif plugin == "debate-conductor":
+            var = "DEBATE_CONDUCTOR_PM_HOST"
+            call = f'{lib}/registry.sh; {lib}/host.sh; debate_conductor_resolve_role {role} "" "{gen}"'
+        else:
+            var = plugin.upper().replace("-", "_") + "_PM_HOST"
+            call = f"PLUGIN_ROOT={shlex.quote(str(ROOT / plugin))}; {lib}/model-stage.sh; trio_resolve_model {plugin} {role}"
+        r = self.run_bash(SHELLS[0], call, **{var: host}, **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def hosts_of(self, key):
+        return ("Claude", "Codex", "Antigravity") if key.startswith("debate-conductor.") else ("Claude", "Codex")
+
+    def rows(self, out):
+        """{role: (model, label)} of list's or doctor's role lines."""
+        return {m[1]: (m[2], m[3]) for m in re.finditer(
+            r"^  (?:\[ok\]   |\[FAIL\] )?([a-z-]+\.[a-z]+) +-> (\S+) +\((.*?)\)", out, re.M)}
+
+    def test_built_in_defaults_match_the_resolvers_for_every_host(self):
+        for shell, plugin in self.copies(CLI_COPIES):
+            for command in ("list", "doctor"):
+                r = self.cli(shell, plugin, command)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                rows = self.rows(r.stdout)
+                self.assertEqual(len(rows), 13, r.stdout)
+                for key, (model, label) in rows.items():
+                    with self.subTest(shell=shell, plugin=plugin, command=command, role=key):
+                        if key.startswith("langgraph-conductor."):
+                            bound = self.registry(shell, plugin, f"registry_resolve_role {key.replace('.', ' ')} ''")
+                            self.assertEqual((model, label), (bound.stdout.strip(), "built-in default"))
+                            continue
+                        if key == "debate-conductor.critic":
+                            self.assertEqual(label, "built-in default; varies by host and generator, see below")
+                            self.assertEqual(model, self.resolve(key, "claude"))
+                            continue
+                        said = dict(re.findall(r"; (\w+) host: (\S+)", label))
+                        actual = {h: self.resolve(key, self.HOSTS[h]) for h in self.hosts_of(key)}
+                        self.assertEqual(actual.pop("Claude"), model)
+                        self.assertEqual(said, {h: m for h, m in actual.items() if m != model})
+
+    def test_critic_rules_match_the_resolver(self):
+        found = {(plugin, command): re.findall(
+            r"^    (\w+) host: (\S+), or (\S+) when the generator is (.+)$", self.cli(SHELLS[0], plugin, command).stdout, re.M)
+            for plugin in CLI_COPIES for command in ("list", "doctor")}
+        rules = found["dev-trio", "list"]
+        self.assertEqual(list(found.values()), [rules] * 4)
+        self.assertEqual([rule[0] for rule in rules], list(self.HOSTS))
+        for host, default, other, generators in rules:
+            for gen in ("agy", "codex", "codex-write", "codex-plan", "claude", "claude-write"):
+                with self.subTest(host=host, gen=gen):
+                    self.assertEqual(self.resolve("debate-conductor.critic", self.HOSTS[host], gen),
+                                     other if gen in generators.split(" or ") else default)
+
+    def test_a_chosen_model_carries_no_host_note(self):
+        roles = {"dev-trio.reviewer": "agy", "debate-conductor.critic": "claude", "spec-trio.coder": "codex-write"}
+        self.config.write_text(json.dumps({"roles": roles}))
+        for shell, plugin in self.copies(CLI_COPIES):
+            for command in ("list", "doctor"):
+                with self.subTest(shell=shell, plugin=plugin, command=command):
+                    r = self.cli(shell, plugin, command, DEBATE_GENERATOR_MODEL="codex")
+                    rows = self.rows(r.stdout)
+                    for key, model in roles.items():
+                        self.assertEqual(rows[key], (model, "config"))
+                    self.assertEqual(rows["debate-conductor.generator"], ("codex", "env DEBATE_GENERATOR_MODEL"))
+                    self.assertNotIn("built-in default by host", r.stdout)
+
+    def test_debate_role_values_match_the_resolver(self):
+        # The legacy variable, its place in the order, and the two aliases.
+        kimi = {"kimi-code": {"command": "kimi", "args": ["-p", "{prompt}"]}}
+        own = {"antigravity": {"command": "own", "args": ["{prompt}"]}, "kimi": {"command": "own", "args": ["{prompt}"]}}
+        legacy, current, critic = "DEBATE_PRIMARY_GEN", "DEBATE_GENERATOR_MODEL", "DEBATE_CRITIC_MODEL"
+        gen_key, critic_key = "debate-conductor.generator", "debate-conductor.critic"
+        cases = (  # models, roles, environment, expected model, source
+            ({}, {gen_key: "claude"}, {legacy: "codex"}, "codex", legacy),
+            ({}, {}, {legacy: "codex", current: "claude"}, "claude", current),
+            ({}, {}, {legacy: "antigravity"}, "agy", legacy),
+            ({}, {}, {critic: "antigravity"}, "agy", critic),
+            ({}, {gen_key: "antigravity"}, {}, "agy", "config"),
+            (kimi, {}, {current: "kimi"}, "kimi-code", current),
+            (kimi, {critic_key: "kimi"}, {}, "kimi-code", "config"),
+            (kimi | own, {}, {legacy: "kimi"}, "kimi", legacy),
+            (own, {critic_key: "antigravity"}, {}, "antigravity", "config"),
+            ({}, {}, {legacy: "kimi"}, "kimi", legacy),
+            (kimi, {}, {current: "missing:kimi"}, "missing:kimi", current),
+            ({}, {}, {critic: "missing:antigravity"}, "missing:antigravity", critic),
+        )
+        for models, roles, env, expected, source in cases:
+            key = critic_key if critic in env or critic_key in roles else gen_key
+            self.config.write_text(json.dumps({"models": models, "roles": roles}))
+            self.assertEqual(self.resolve(key, "claude", **env), expected)
+            known = expected in models or expected in ("agy", "codex", "claude")
+            label = source if source == "config" else f"env {source}"
+            for shell, plugin in self.copies(CLI_COPIES):
+                for command in ("list", "doctor"):
+                    with self.subTest(shell=shell, plugin=plugin, command=command, env=env, roles=roles):
+                        r = self.cli(shell, plugin, command, **env)
+                        self.assertEqual(self.rows(r.stdout)[key], (expected, label))
+                        self.assertEqual(r.returncode, 0 if known or command == "list" else 1, r.stdout)
+
+    def test_a_failed_alias_lookup_is_not_an_absent_model(self):
+        self.config.write_text(json.dumps({"models": {"antigravity": {"command": "own", "args": ["{prompt}"]}}}))
+        env = {"DEBATE_GENERATOR_MODEL": "antigravity"}
+        lookup = (".[$id] // null", "antigravity")
+        for shell, plugin in self.copies(CLI_COPIES):
+            with self.subTest(shell=shell, plugin=plugin):
+                self.fail_jq(lookup, mode="count")
+                r = self.cli(shell, plugin, "list", **env)
+                self.assertEqual(self.rows(r.stdout)["debate-conductor.generator"][0], "antigravity")
+                # The alias check is the last one to look this model up.
+                self.fail_jq(lookup, n=self.hits())
+                r = self.cli(shell, plugin, "list", **env)
+                self.assertEqual(self.rows(r.stdout)["debate-conductor.generator"][0], "?")
 
 
 class EnvCommandShadowTests(JqFixture):

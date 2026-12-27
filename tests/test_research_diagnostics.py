@@ -277,6 +277,9 @@ class ResearchDiagnosticsTests(unittest.TestCase):
     def test_smoke_only_ignores_the_callers_pm_host(self):
         result = self.run_script("dev-trio-doctor.sh", DEV_TRIO_PM_HOST="bogus")
         self.assertEqual(result.returncode, 2)
+        # A model only the user's own registry knows must not reach the smoke's (#493).
+        result = self.run_script("dev-trio-doctor.sh", "--smoke-only", DEBATE_PRIMARY_GEN="my-custom-model")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = self.run_script("dev-trio-doctor.sh", "--smoke-only", DEV_TRIO_PM_HOST="bogus")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

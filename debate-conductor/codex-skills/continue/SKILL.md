@@ -30,7 +30,7 @@ does not waive it. Only `present` permits saying the current panes are ready.
 Read `<debate-dir>/topic.txt` and run:
 
 ```bash
-'<plugin-root>/bin/run-debate.sh' --host=codex --context '<context_file>' --continue-from '<debate-dir>' -- -n '<extra-rounds>' '<topic>'
+'<plugin-root>/bin/run-debate.sh' --host=codex --context '<context_file>' --continue-from '<debate-dir>' -- -n '<extra-rounds>' -- '<topic>'
 ```
 
 Each substituted value, the topic read from `topic.txt` and the resolved path included, is one single-quoted
