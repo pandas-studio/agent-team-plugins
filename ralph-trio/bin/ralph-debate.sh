@@ -121,9 +121,9 @@ if [ "$DRY_RUN" != "1" ]; then
   DEBATE_BIN_DIR=$(dirname "$DEBATE_SH")
   # What the library must define, checked below. Dropped first, so a function
   # inherited from the environment cannot stand in for one an old library lacks.
-  # A readonly one cannot be dropped, nor replaced by the library. The names are
-  # written out here and below: bash 3.2 skips a loop over a variable that the
-  # environment made readonly, and goes on without the check.
+  # A readonly one cannot be dropped, nor replaced by the library. The checks
+  # below use no loop variable and no helper function: bash 3.2 goes on without
+  # the check when the environment made that name readonly.
   unset -f debate_receipt_read debate_critic_verdict debate_accepts_end_of_options 2>/dev/null || {
     echo "ERROR: a readonly function from the environment has the name of one in debate-conductor's debate-result.sh (debate_receipt_read, debate_critic_verdict or debate_accepts_end_of_options)" >&2 || :
     exit 2
@@ -138,15 +138,18 @@ if [ "$DRY_RUN" != "1" ]; then
   # task is popped, rather than read every verdict as UNKNOWN. Likewise one whose
   # debate.sh does not say it ends options at `--`: a topic that looks like an
   # option would fail there, or be dropped for the prompt path.
-  require_debate_fn() {
-    declare -F "$1" >/dev/null || {
-      echo "ERROR: update debate-conductor; debate-result.sh must define $1" >&2 || :
-      exit 2
-    }
+  declare -F debate_receipt_read >/dev/null || {
+    echo "ERROR: update debate-conductor; debate-result.sh must define debate_receipt_read" >&2 || :
+    exit 2
   }
-  require_debate_fn debate_receipt_read
-  require_debate_fn debate_critic_verdict
-  require_debate_fn debate_accepts_end_of_options
+  declare -F debate_critic_verdict >/dev/null || {
+    echo "ERROR: update debate-conductor; debate-result.sh must define debate_critic_verdict" >&2 || :
+    exit 2
+  }
+  declare -F debate_accepts_end_of_options >/dev/null || {
+    echo "ERROR: update debate-conductor; debate-result.sh must define debate_accepts_end_of_options" >&2 || :
+    exit 2
+  }
 fi
 [ "$ROUNDS" -lt 2 ] && { echo "--rounds must be >= 2 (need at least one critic round)" >&2; exit 2; }
 
