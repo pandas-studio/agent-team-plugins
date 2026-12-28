@@ -238,6 +238,7 @@ echo
 echo "2. Plugin layout"
 for rel in bin/ask-reviewer.sh bin/ask-researcher.sh bin/agent-team-models.sh \
            bin/dashboard.sh bin/team-layout.sh bin/review-ledger.sh \
+           bin/pr-context.sh bin/repo-fact.sh \
            lib/ledger-helpers.sh lib/review_ledger.py \
            lib/manifest.sh lib/registry.sh lib/runstate.sh lib/host.sh \
            lib/run-lifecycle.sh \

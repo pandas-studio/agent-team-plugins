@@ -101,8 +101,10 @@ detached tmux layout outside tmux and prints an attach command for a terminal.
 - Python 3.9+ for the policy installer and development tests
 - `jq` (1.6+) — required for the model registry and RFC 0004 run manifests
 - `gh` (GitHub CLI) authenticated — only for `pr-context.sh`, which also needs
-  `python3` for its git probes. In a partial clone (`--filter=…`) it needs
-  Git 2.45.0 or newer; an ordinary clone works with older Git
+  `python3` for its git probes, and for the `gh` forms of `repo-fact.sh`. In a
+  partial clone (`--filter=…`) `pr-context.sh` and the `log`, `show` and `file`
+  forms of `repo-fact.sh` need Git 2.45.0 or newer; an ordinary clone works with
+  older Git
 
 Models and CLI binaries are configurable — see [Model configuration](#model-configuration). Quick binary overrides still work: `AGY_CLI` / `RESEARCHER_CLI` (researcher), `CODEX_CLI` / `REVIEWER_CLI` (reviewer).
 
@@ -268,7 +270,7 @@ claude --plugin-dir ./agent-team-plugins/dev-trio
    ```
    /dev-trio:install-pm
    ```
-   This appends a marked block to `$PWD/CLAUDE.md` between `<!-- BEGIN dev-trio PM policy -->` / `<!-- END dev-trio PM policy -->`. Re-running upgrades in place; safe to run again after plugin updates. The block is a copy, so a plugin update does not reach it: after updating to 0.8.68, re-run it in each workspace and start a new session. A block from before 0.8.65 reads the full transcript and resolves PRs by hand; one from before 0.8.66 also trusts a result without comparing its `exit_code` with the wrapper's exit status; one from before 0.8.68 also puts the focus and reviewer questions in double quotes, where the shell still runs `$(...)`.
+   This appends a marked block to `$PWD/CLAUDE.md` between `<!-- BEGIN dev-trio PM policy -->` / `<!-- END dev-trio PM policy -->`. Re-running upgrades in place; safe to run again after plugin updates. The block is a copy, so a plugin update does not reach it: after updating to 0.8.117, re-run it in each workspace and start a new session. Under Codex the block is in `AGENTS.md`: re-run `$dev-trio:install-pm` there the same way. A block from before 0.8.117 tells the PM to run the commands a reviewer wrote; one from before 0.8.65 reads the full transcript and resolves PRs by hand; one from before 0.8.66 also trusts a result without comparing its `exit_code` with the wrapper's exit status; one from before 0.8.68 also puts the focus and reviewer questions in double quotes, where the shell still runs `$(...)`.
 
 4. Drive normally. The PM policy tells Claude when to dispatch:
    ```
@@ -287,7 +289,7 @@ claude --plugin-dir ./agent-team-plugins/dev-trio
 
    When calling `ask-reviewer.sh` directly, a long focus can be passed as `--focus-file <file>` instead of an argument. That works where a host refuses a computed `"$(cat angles.txt)"` argument, and it needs no shell quoting. `/dev-trio:review` itself takes the focus as text.
 
-   **Reviewers may run without network access** (Codex's sandbox disables it by default), so the PM supplies repository facts. For a PR, the PM resolves the base/head commits with `pr-context.sh` (below) and passes them as `--with-context <file>` with a `<merge-base>..<head>` range focus; a bare `"pr 55"` focus leaves a sandboxed reviewer unable to identify the commits. When a reviewer still needs a remote fact it returns a `## NEED CONTEXT` block of read-only commands; for a review whose parsed result is `ok` and whose exit status matches the result's `exit_code`, the PM runs them, writes the output to a new context file that starts with a copy of the old one, and re-reviews once with every original flag.
+   **Reviewers may run without network access** (Codex's sandbox disables it by default), so the PM supplies repository facts. For a PR, the PM resolves the base/head commits with `pr-context.sh` (below) and passes them as `--with-context <file>` with a `<merge-base>..<head>` range focus; a bare `"pr 55"` focus leaves a sandboxed reviewer unable to identify the commits. When a reviewer still needs a remote fact it returns a `## NEED CONTEXT` block of read-only commands; for a review whose parsed result is `ok` and whose exit status matches the result's `exit_code`, the PM fetches each fact with `repo-fact.sh` (below), writes the output to a new context file that starts with a copy of the old one, and re-reviews once with every original flag.
 
    `pr-context.sh` does that PR resolution in one call. It asks `gh` once, checks that the head and base commits are in this repository, takes their merge base, writes the context file and prints one JSON line with `context_file` and `focus`:
 
@@ -298,6 +300,8 @@ claude --plugin-dir ./agent-team-plugins/dev-trio
    ```
 
    It starts no review and never fetches: a head or base commit that is missing locally ends it with exit 4, what to fetch, and `(pr: 55, missing: head, rc=4)` as the last stderr line (`missing: base`, `missing: head base`). Head and base that share no history here end it with exit 4 and `missing: merge-base`, with nothing to fetch named. A usage error is exit 2 with the `--help` hint as the last line; any other failure it detects is exit 2 with `(pr: 55, failed: <reason>, rc=2)`. A signal, or a tool failing where no check expects it, ends it with that status and no marker. A readonly IFS is refused with exit 2 before any argument is read, also with no marker. Discard stdout whenever the exit status is not 0. A PR URL must name the repository `gh` selects in this directory. `gh` runs with no timeout of its own, so the caller's time limit bounds the call.
+
+   `repo-fact.sh` fetches one fact a reviewer asked for. A `## NEED CONTEXT` line is model output, so the PM never runs it: it picks a form, such as `repo-fact.sh pr-checks 55` or `repo-fact.sh show <commit> <path>`, and passes only the values. The script checks them and runs one fixed `gh` or `git` command, whose output and exit status it passes on. A value it refuses ends with exit 2 and `(repo-fact: refused: <reason>)` as the last stderr line, and the PM asks you. That includes branch names, `HEAD~3` and `A...B`: only commit IDs are taken. `repo-fact.sh --help` lists every form.
 
 ## Research troubleshooting
 
@@ -458,7 +462,7 @@ stub checks are not evidence of a successful live research call.
 | :--- | :--- |
 | `/dev-trio:bootstrap` | Optional, one-time per session: splits the current tmux pane into 3 and starts the researcher/reviewer dashboards. |
 | `/dev-trio:research <question>` | One-shot Antigravity lookup. Streaming output lands in the top-right pane; chat-side surfaces the lead + cited URLs. |
-| `/dev-trio:review [focus] [-m <id>[,<id>...]] [--with-research <file>] [--with-spec <file>] [--with-context <file>]` | One-shot Codex review (default = git-uncommitted scope); several `-m` ids run one review each, in parallel. A `pr N` or PR URL focus is resolved with `pr-context.sh` first; every review runs with `--summary`. Chat-side surfaces verdict (`SHIP / NEEDS-FIX / DISCUSS`) + Blocker/Major counts. Handles `## NEED RESEARCH` (via Antigravity) and `## NEED CONTEXT` (via the PM's read-only `gh`/`git`) blocks. |
+| `/dev-trio:review [focus] [-m <id>[,<id>...]] [--with-research <file>] [--with-spec <file>] [--with-context <file>]` | One-shot Codex review (default = git-uncommitted scope); several `-m` ids run one review each, in parallel. A `pr N` or PR URL focus is resolved with `pr-context.sh` first; every review runs with `--summary`. Chat-side surfaces verdict (`SHIP / NEEDS-FIX / DISCUSS`) + Blocker/Major counts. Handles `## NEED RESEARCH` (via Antigravity) and `## NEED CONTEXT` (via `repo-fact.sh`) blocks. |
 | `/dev-trio:install-pm` | Writes/upgrades the PM orchestration policy in the workspace's `CLAUDE.md` (idempotent, marker-guarded). |
 
 Claude skills carry `disable-model-invocation: true`; Codex skills use
@@ -1018,6 +1022,7 @@ dev-trio/
 │   ├── ask-researcher.sh             # Researcher wrapper
 │   ├── ask-reviewer.sh           # Reviewer wrapper
 │   ├── pr-context.sh          # PR → review range + context file (gh, no fetch)
+│   ├── repo-fact.sh           # one checked, read-only gh/git query for NEED CONTEXT
 │   ├── review-ledger.sh       # review runs kept as private records, by thread and round
 │   ├── agent-team-models.sh   # shared model-registry CLI (vendored)
 │   ├── dashboard.sh           # live dashboard (researcher|reviewer)

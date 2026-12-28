@@ -49,7 +49,7 @@ SILENT = {"debate-conductor/bin/announce-view.sh"}
 HELP_EXITS_ZERO = (
     "dev-trio/bin/agent-team-models.sh", "dev-trio/bin/ask-researcher.sh",
     "dev-trio/bin/ask-reviewer.sh", "dev-trio/bin/dev-trio-doctor.sh",
-    "dev-trio/bin/pr-context.sh", "dev-trio/bin/review-ledger.sh",
+    "dev-trio/bin/pr-context.sh", "dev-trio/bin/repo-fact.sh", "dev-trio/bin/review-ledger.sh",
     "dev-trio/bin/team-layout.sh",
     "debate-conductor/bin/agent-team-models.sh", "debate-conductor/bin/debate.sh",
     "debate-conductor/bin/open-view.sh", "debate-conductor/bin/run-debate.sh",
