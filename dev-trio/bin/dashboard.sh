@@ -136,7 +136,16 @@ LATEST_SHOWN=$(printf '%s' "$LATEST" | sanitize_line 120)
 DASH_TMPDIR=""   # set below; declared here so the traps are safe under set -u
 _dash_discard_snapshots() { [ -z "$DASH_TMPDIR" ] || rm -rf "$DASH_TMPDIR"; }
 cleanup() { _dash_discard_snapshots; printf '\033[?25h\033[H\033[2J'; exit 0; }
-trap cleanup INT TERM
+KEY_WAIT=0
+SIGNAL_PENDING=0
+handle_signal() {
+  # bash 3.2 runs a trap inside `read -t`, with that read's alarm still set.
+  # Cleaning up from there runs under the alarm; when it fires first, the shell
+  # crashes or spins. So during the key wait only record the signal.
+  if [ "$KEY_WAIT" = 1 ]; then SIGNAL_PENDING=1; return 0; fi
+  cleanup
+}
+trap handle_signal INT TERM
 trap _dash_discard_snapshots EXIT
 [ "$ONCE" = "1" ] || printf '\033[?25l'   # hide cursor
 
@@ -522,7 +531,12 @@ while true; do
   KEY=""
   if [ "$STDIN_LIVE" = "1" ]; then
     _tick=$SECONDS
-    if ! IFS= read -rs -t 1 -n 1 KEY 2>/dev/null; then
+    KEY_RC=0
+    KEY_WAIT=1
+    IFS= read -rs -t 1 -n 1 KEY 2>/dev/null || KEY_RC=$?
+    KEY_WAIT=0
+    [ "$SIGNAL_PENDING" = 0 ] || cleanup
+    if [ "$KEY_RC" != 0 ]; then
       if [ -z "$KEY" ] && [ ! -t 0 ] && [ "$SECONDS" = "$_tick" ]; then
         STDIN_INSTANT=$((STDIN_INSTANT + 1))
         [ "$STDIN_INSTANT" -lt 5 ] || STDIN_LIVE=0
