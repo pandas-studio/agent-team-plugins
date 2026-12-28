@@ -52,6 +52,7 @@ KILLPG_ALLOWED = {
     # Already ignores ProcessLookupError and PermissionError.
     ("test_here_layout.py", "kill_group"): 1,
     ("test_debate_viewer_controls.py", "end_viewer"): 1,
+    ("test_dashboard_controls.py", "end_dashboard"): 1,
     # Viewers in tmux panes, not children of the test: tmux or init reaps them.
     ("test_debate_views.py", "stop_server"): 1,
     # This module's own checks of os.killpg.

@@ -16,8 +16,12 @@ skill's location, not a saved plugin-cache path or an assumed PATH entry.
   user's authorized scope. Read the result and its final as the loaded review
   skill says (`--summary` on every call). Only a successful review's final
   routes follow-ups: if `NEED RESEARCH` requests evidence, obtain it through
-  research; if `NEED CONTEXT` lists repository commands, run the read-only
-  ones yourself. Repeat the review once with the same focus and every
+  research; if `NEED CONTEXT` lists repository commands, never run or paste
+  them: fetch each fact with `repo-fact.sh` from the loaded skill's plugin,
+  passing only single-quoted values, and follow that skill's `NEED CONTEXT`
+  rules for everything else. Ask the user when no form fits, when it refuses,
+  and before `git fetch`; if the script is missing, ask for an update and stop.
+  Repeat the review once with the same focus and every
   attachment, merged cumulatively.
 - For a pull request, resolve it with `pr-context.sh` from the loaded skill's
   plugin before dispatch and pass its context file and range focus; the
